@@ -195,5 +195,10 @@ export function toPublicListingCard(l: ListingFull, order: ApiLang[]) {
     sale: full.legal.sale,
     km: typeof full.est.km === "number" ? full.est.km : null,
     cover,
+    /** poster image for a video cover: its thumbnail, else the first photo (feed shows this before the video loads) */
+    posterUrl:
+      cover?.kind === "video"
+        ? (cover.thumbUrl ?? (full.media.find((m) => m.kind === "photo" && m.category !== "defects" && !m.category.startsWith("map")) ?? full.media.find((m) => m.kind === "photo"))?.url ?? null)
+        : null,
   };
 }

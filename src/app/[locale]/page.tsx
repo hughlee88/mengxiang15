@@ -1,0 +1,29 @@
+import { Suspense } from "react";
+import { notFound } from "next/navigation";
+import { isLocale, translator, type Locale } from "@/i18n";
+import { Footer, Header } from "@/components/customer/Header";
+import { AreaChips, Feed, FeedFallback } from "@/components/customer/Feed";
+
+/** 租房 tab (default): area chips + feed of approved rental listings. */
+export default async function RentPage({ params, searchParams }: PageProps<"/[locale]">) {
+  const { locale } = await params;
+  if (!isLocale(locale)) notFound();
+  const tr = translator(locale as Locale);
+  return (
+    <>
+      <Header locale={locale} active="rent" />
+      <main id="main">
+        <Suspense fallback={<AreaChips locale={locale} area={null} />}>
+          {searchParams.then((sp) => (
+            <AreaChips locale={locale} area={typeof sp.area === "string" ? sp.area : null} />
+          ))}
+        </Suspense>
+        <div className="note">{tr("rent.note")}</div>
+        <Suspense fallback={<FeedFallback locale={locale} />}>
+          <Feed locale={locale} sec="rent" searchParams={searchParams} />
+        </Suspense>
+      </main>
+      <Footer locale={locale} />
+    </>
+  );
+}

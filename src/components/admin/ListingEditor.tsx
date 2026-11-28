@@ -1,0 +1,379 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import {
+  DEAL_TYPES, DIRECTIONS, LEGAL_FIELDS, OBJ_TYPES, OFFICE_FIELDS, PROPERTY_TYPES, RENT_AREAS, TERMS_FIELDS, estFieldsFor,
+  type PropertyType, type RentArea,
+} from "@/lib/listing-fields";
+import { formatWon } from "@/lib/money";
+import type { toStaffListing } from "@/server/listings/serialize";
+import { api, ApiErr } from "./api";
+import { ErrorBox, MissingList } from "./ErrorBox";
+import { SEC_KO, STATUS_KO } from "./labels";
+import { MediaManager } from "./MediaManager";
+import { TranslationPanel } from "./TranslationPanel";
+import { useMe } from "./StaffShell";
+
+export type StaffListing = ReturnType<typeof toStaffListing>;
+type Vals = Record<string, string>;
+
+const OPTION_LABELS: Record<string, Record<string, { ko: string }>> = { objType: OBJ_TYPES, dealType: DEAL_TYPES, direction: DIRECTIONS };
+
+const str = (v: unknown) => (v === null || v === undefined ? "" : typeof v === "boolean" ? (v ? "1" : "0") : String(v));
+
+function initVals(l: StaffListing) {
+  const legal: Vals = {};
+  for (const f of LEGAL_FIELDS) legal[f.key] = str(l.legal[f.key]);
+  const terms: Vals = {};
+  for (const f of TERMS_FIELDS) terms[f.key] = str(l.terms[f.key]);
+  const est: Vals = {};
+  if (l.sec === "estate") for (const f of estFieldsFor(l)) est[f.key] = str(l.est[f.key]);
+  return { area: l.area ?? "", legal, terms, est };
+}
+
+class FormErr extends Error {}
+
+/** form string → API value for a field type. Throws FormErr with a Korean message. */
+function toApi(type: string, label: string, v: string): unknown {
+  const s = v.trim();
+  if (type === "money") {
+    const d = s.replace(/[,\s₩원]/g, "");
+    if (!d) return null;
+    if (!/^\d{1,15}$/.test(d)) throw new FormErr(`${label}: 숫자(원)만 입력하세요.`);
+    return d;
+  }
+  if (type === "int") {
+    if (!s) return null;
+    if (!/^\d{1,4}$/.test(s)) throw new FormErr(`${label}: 정수를 입력하세요.`);
+    return Number(s);
+  }
+  if (type === "b") return s === "" ? null : s === "1";
+  if (type === "n") {
+    if (!s) return null;
+    if (!/^\d+(\.\d{1,2})?$/.test(s)) throw new FormErr(`${label}: 숫자를 입력하세요 (소수점 2자리까지).`);
+    return s;
+  }
+  return s === "" ? null : s;
+}
+
+export function ListingEditor({ id }: { id: string }) {
+  const [l, setL] = useState<StaffListing | null>(null);
+  const [loadErr, setLoadErr] = useState<unknown>(null);
+  const [flash, setFlash] = useState<string | null>(null);
+
+  const reload = useCallback(async () => {
+    try {
+      setL(await api<StaffListing>(`/api/listings/${id}`));
+    } catch (e) {
+      setLoadErr(e);
+    }
+  }, [id]);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- initial fetch
+    reload();
+  }, [reload]);
+
+  if (loadErr) {
+    return (
+      <>
+        <ErrorBox error={loadErr} />
+        <Link className="mini" href="/admin">목록으로</Link>
+      </>
+    );
+  }
+  if (!l) return <div className="empty" role="status">불러오는 중…</div>;
+  return <EditorBody key={l.updatedAt} l={l} onChange={setL} flash={flash} setFlash={setFlash} />;
+}
+
+function EditorBody({ l, onChange, flash, setFlash }: { l: StaffListing; onChange: (l: StaffListing) => void; flash: string | null; setFlash: (s: string | null) => void }) {
+  const me = useMe();
+  const groups = new Set(l.editableGroups);
+  const can = (g: string) => groups.has(g as never);
+  const init = useMemo(() => initVals(l), [l]);
+  const [vals, setVals] = useState(init);
+  const [ko, setKo] = useState({ title: l.i18n.ko?.title ?? "", desc: l.i18n.ko?.desc ?? "", tags: (l.i18n.ko?.tags ?? []).join(", ") });
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
+  const ok = flash;
+  const setOk = setFlash;
+  const building = l.ptype !== "land";
+  const title = l.i18n.ko?.title || l.i18n["zh-CN"]?.title || "(제목 없음)";
+  const kindLabel = l.sec === "rent" ? "임대" : PROPERTY_TYPES[l.ptype as PropertyType]?.ko ?? "부동산";
+
+  const set = (grp: "legal" | "terms" | "est", k: string, v: string) => setVals((s) => ({ ...s, [grp]: { ...s[grp], [k]: v } }));
+
+  const editableFieldGroups = ["area", "legal", "terms", "est"].filter(can);
+  const koEditable = can("i18n:original");
+  const anyEditable = editableFieldGroups.length > 0 || koEditable;
+
+  async function save() {
+    setErr(null);
+    setOk(null);
+    const patch: Record<string, unknown> = {};
+    try {
+      if (can("area") && l.sec === "rent" && vals.area !== init.area) patch.area = vals.area || null;
+      if (can("legal")) {
+        const p: Record<string, unknown> = {};
+        for (const f of LEGAL_FIELDS) if (vals.legal[f.key] !== init.legal[f.key]) p[f.key] = toApi(f.type === "s" || f.type === "d" ? "t" : f.type, f.ko, vals.legal[f.key]!);
+        if (Object.keys(p).length) patch.legal = p;
+      }
+      if (can("terms")) {
+        const p: Record<string, unknown> = {};
+        for (const f of TERMS_FIELDS) if (vals.terms[f.key] !== init.terms[f.key]) p[f.key] = toApi(f.type, f.ko, vals.terms[f.key]!);
+        if (Object.keys(p).length) patch.terms = p;
+      }
+      if (can("est") && l.sec === "estate") {
+        const p: Record<string, unknown> = {};
+        for (const f of estFieldsFor(l)) if (vals.est[f.key] !== init.est[f.key]) p[f.key] = f.type === "n" ? toApi("n", f.ko, vals.est[f.key]!) : vals.est[f.key]!.trim() || null;
+        if (Object.keys(p).length) patch.est = p;
+      }
+    } catch (e) {
+      setErr(e);
+      return;
+    }
+    const koTags = ko.tags.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+    const koChanged = koEditable && (ko.title !== (l.i18n.ko?.title ?? "") || ko.desc !== (l.i18n.ko?.desc ?? "") || koTags.join("\u0000") !== (l.i18n.ko?.tags ?? []).join("\u0000"));
+    if (!Object.keys(patch).length && !koChanged) {
+      setOk("바뀐 내용이 없습니다.");
+      return;
+    }
+    if (koTags.length > 8) {
+      setErr(new FormErr("태그는 8개까지 입력할 수 있습니다."));
+      return;
+    }
+    setSaving(true);
+    try {
+      let next = l;
+      const before = l.status;
+      if (Object.keys(patch).length) next = await api<StaffListing>(`/api/listings/${l.id}`, { method: "PATCH", json: patch });
+      if (koChanged) next = await api<StaffListing>(`/api/listings/${l.id}/i18n/ko`, { method: "PUT", json: { title: ko.title, desc: ko.desc, tags: koTags } });
+      setSaving(false);
+      onChange(next);
+      setOk(next.status !== before ? `저장했습니다. 법정 항목·조건이 바뀌어 다시 승인 대기(${STATUS_KO[next.status]})로 바뀌었습니다.` : "저장했습니다.");
+    } catch (e) {
+      setSaving(false);
+      setErr(e);
+    }
+  }
+
+  function input(grp: "legal" | "terms" | "est", key: string, label: string, type: string, editable: boolean, options?: readonly string[]) {
+    const id = `f-${grp}-${key}`;
+    const v = vals[grp][key] ?? "";
+    const missing = grp === "legal" && l.missingLegal.some((m) => m.key === key);
+    const common = { id, disabled: !editable, "aria-invalid": missing || undefined } as const;
+    let el: React.ReactNode;
+    if (type === "s") {
+      el = (
+        <select {...common} value={v} onChange={(e) => set(grp, key, e.target.value)}>
+          <option value="">선택</option>
+          {options?.map((o) => <option key={o} value={o}>{OPTION_LABELS[key]?.[o]?.ko ?? o}</option>)}
+        </select>
+      );
+    } else if (type === "b") {
+      el = (
+        <select {...common} value={v} onChange={(e) => set(grp, key, e.target.value)}>
+          <option value="">선택</option>
+          <option value="1">예</option>
+          <option value="0">아니오</option>
+        </select>
+      );
+    } else {
+      el = (
+        <input
+          {...common}
+          type={type === "d" ? "date" : "text"}
+          inputMode={type === "money" || type === "int" ? "numeric" : type === "n" ? "decimal" : undefined}
+          value={v}
+          onChange={(e) => set(grp, key, e.target.value)}
+        />
+      );
+    }
+    return (
+      <label key={id} htmlFor={id} style={missing ? { color: "var(--errInk)" } : undefined}>
+        {label}{missing ? " *미입력" : ""}
+        {el}
+        {type === "money" && v && /^\d+$/.test(v.replace(/[,\s]/g, "")) && <span className="fine">{formatWon(Number(v.replace(/[,\s]/g, "")))}</span>}
+      </label>
+    );
+  }
+
+  const lock = (who: string) => <span className="lock">{who}</span>;
+
+  return (
+    <>
+      <div className="row" style={{ marginBottom: 10 }}>
+        <div>
+          <Link href="/admin" className="fine">← 매물 목록</Link>
+          <h1 style={{ fontSize: 20, margin: "4px 0" }}>{title}</h1>
+          <div className="badges">
+            <span className={`bd ${l.status}`}>{STATUS_KO[l.status]}</span>
+            <span className="bd">{l.sec === "rent" ? SEC_KO.rent : `${SEC_KO.estate} · ${kindLabel}`}</span>
+            <span className="bd">{l.id}</span>
+          </div>
+        </div>
+      </div>
+
+      <StatusPanel l={l} role={me.role} onChange={onChange} />
+
+      <section className="asec" aria-labelledby="s-area">
+        <h2 id="s-area">구분 {lock("플랫폼·중개사")}</h2>
+        <div className="grid2">
+          {l.sec === "rent" ? (
+            <label htmlFor="f-area">
+              지역(동)
+              <select id="f-area" value={vals.area} disabled={!can("area")} onChange={(e) => setVals((s) => ({ ...s, area: e.target.value }))}>
+                {(Object.keys(RENT_AREAS) as RentArea[]).map((a) => <option key={a} value={a}>{RENT_AREAS[a].ko}</option>)}
+              </select>
+            </label>
+          ) : (
+            <label>유형<input value={kindLabel} disabled /></label>
+          )}
+        </div>
+      </section>
+
+      <MediaManager l={l} canEdit={can("media")} onChange={onChange} />
+
+      <section className="asec" aria-labelledby="s-ko">
+        <h2 id="s-ko">한국어 소개 (원문) {lock("플랫폼·중개사")}</h2>
+        <div style={{ display: "grid", gap: 10 }}>
+          <label htmlFor="ko-title">제목<input id="ko-title" maxLength={100} value={ko.title} disabled={!koEditable} onChange={(e) => setKo({ ...ko, title: e.target.value })} /></label>
+          <label htmlFor="ko-desc">소개문<textarea id="ko-desc" rows={5} maxLength={3000} value={ko.desc} disabled={!koEditable} onChange={(e) => setKo({ ...ko, desc: e.target.value })} /></label>
+          <label htmlFor="ko-tags">태그 (쉼표로 구분, 8개까지)<input id="ko-tags" value={ko.tags} disabled={!koEditable} onChange={(e) => setKo({ ...ko, tags: e.target.value })} /></label>
+        </div>
+        <p className="fine">한국어 원문을 바꾸면 통역원이 중국어·영어 번역을 다시 확인합니다. 고객 화면에는 통역원이 &lsquo;공개&rsquo;로 검수한 번역만 표시됩니다.</p>
+      </section>
+
+      <section className="asec" aria-labelledby="s-legal">
+        <h2 id="s-legal">법정 표시사항 {lock("공인중개사 전용")}</h2>
+        {!can("legal") && <p className="fine">법정 표시 항목은 공인중개사만 입력·수정할 수 있습니다.</p>}
+        <div className="grid2">
+          {LEGAL_FIELDS.filter((f) => building || !f.buildingOnly).map((f) => input("legal", f.key, f.ko, f.type, can("legal"), f.options))}
+        </div>
+        <h3>중개사무소 · 개업공인중개사 <span className="lock">사무소 정보 (읽기 전용)</span></h3>
+        <div className="grid2">
+          {OFFICE_FIELDS.map((f) => {
+            const miss = l.missingLegal.some((m) => m.key === `office.${f.key}`);
+            return (
+              <label key={f.key} style={miss ? { color: "var(--errInk)" } : undefined}>
+                {f.ko}{miss ? " *미입력" : ""}
+                <input value={l.office[f.key] ?? ""} disabled aria-invalid={miss || undefined} />
+              </label>
+            );
+          })}
+        </div>
+        <p className="fine">사무소 정보는 매물마다 입력하지 않고 소속 중개사무소 정보에서 가져옵니다.</p>
+      </section>
+
+      {(l.sec === "rent" || building) && (
+        <section className="asec" aria-labelledby="s-terms">
+          <h2 id="s-terms">임대 조건 {lock("공인중개사 전용")}</h2>
+          <div className="grid2">{TERMS_FIELDS.map((f) => input("terms", f.key, f.ko, f.type, can("terms")))}</div>
+          <p className="fine">고객이 의향서에서 권장 인원보다 많은 인원을 고르면 이 내용이 팝업으로 표시됩니다. 체류일수가 최소 기간(개월 × 28일)보다 짧으면 제출할 수 없습니다.</p>
+        </section>
+      )}
+
+      {l.sec === "estate" && (
+        <section className="asec" aria-labelledby="s-est">
+          <h2 id="s-est">부동산 추가 표시 {lock("공인중개사 전용")}</h2>
+          <div className="grid2">{estFieldsFor(l).map((f) => input("est", f.key, f.ko, f.type === "n" ? "n" : "t", can("est")))}</div>
+          <p className="fine">시세·공시가격·평가가격은 자료가 있을 때만 입력합니다.</p>
+        </section>
+      )}
+
+      {anyEditable && (
+        <section className="asec" style={{ position: "sticky", bottom: 0, zIndex: 5 }}>
+          <div className="acts-row">
+            <button className="mini pri" onClick={save} disabled={saving} style={{ minWidth: 120 }}>{saving ? "저장 중…" : "저장"}</button>
+            {ok && <span className="msg-ok" role="status">{ok}</span>}
+          </div>
+          {err instanceof FormErr ? <div className="missing" role="alert">{err.message}</div> : <ErrorBox error={err} />}
+          {me.role === "BROKER" && l.status !== "draft" && l.status !== "pending" && (
+            <p className="fine">공개 중인 매물의 법정 항목·임대 조건을 바꾸면 다시 운영자 승인을 받아야 합니다.</p>
+          )}
+        </section>
+      )}
+
+      <TranslationPanel l={l} canTranslate={can("i18n:translation")} canReview={can("i18n:review")} onChange={onChange} />
+    </>
+  );
+}
+
+function StatusPanel({ l, role, onChange }: { l: StaffListing; role: string; onChange: (l: StaffListing) => void }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
+  const [reason, setReason] = useState("");
+  const [msg, setMsg] = useState<string | null>(null);
+
+  async function act(action: string, label: string) {
+    setErr(null);
+    setMsg(null);
+    if (action === "reject" && !reason.trim()) {
+      setErr(new ApiErr(400, "REASON_REQUIRED", "반려 사유를 입력하세요."));
+      return;
+    }
+    setBusy(true);
+    try {
+      const next = await api<StaffListing>(`/api/listings/${l.id}/transition`, { method: "POST", json: { action, ...(action === "reject" ? { reason } : {}) } });
+      onChange(next);
+      setMsg(`${label} 처리했습니다.`);
+    } catch (e) {
+      setErr(e);
+    }
+    setBusy(false);
+  }
+  async function remove() {
+    if (!window.confirm("이 작성 중 매물을 삭제할까요? 사진·영상도 함께 지워집니다.")) return;
+    setBusy(true);
+    try {
+      await api(`/api/listings/${l.id}`, { method: "DELETE" });
+      router.push("/admin");
+    } catch (e) {
+      setErr(e);
+      setBusy(false);
+    }
+  }
+
+  const s = l.status;
+  const buttons: React.ReactNode[] = [];
+  if (role === "BROKER") {
+    if (s === "draft") buttons.push(<button key="submit" className="mini acc" disabled={busy} onClick={() => act("submit", "승인 요청")}>승인 요청(제출)</button>);
+    if (s === "pending") buttons.push(<button key="wd" className="mini" disabled={busy} onClick={() => act("withdraw", "회수")}>요청 회수</button>);
+    if (s === "approved" || s === "hidden") buttons.push(<button key="wd" className="mini" disabled={busy} onClick={() => act("withdraw", "공개 중단")}>공개 중단하고 작성 중으로</button>);
+    if (s === "draft") buttons.push(<button key="del" className="mini" disabled={busy} onClick={remove}>삭제</button>);
+  }
+  if (role === "ADMIN") {
+    if (s === "pending") {
+      buttons.push(<button key="ap" className="mini pri" disabled={busy} onClick={() => act("approve", "승인")}>승인(공개)</button>);
+      buttons.push(
+        <span key="rj" className="acts-row">
+          <input aria-label="반려 사유" placeholder="반려 사유" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} style={{ width: 240 }} />
+          <button className="mini" disabled={busy} onClick={() => act("reject", "반려")}>반려</button>
+        </span>,
+      );
+    }
+    if (s === "approved") buttons.push(<button key="hide" className="mini" disabled={busy} onClick={() => act("hide", "숨김")}>숨기기</button>);
+    if (s === "hidden") buttons.push(<button key="unhide" className="mini pri" disabled={busy} onClick={() => act("unhide", "다시 공개")}>다시 공개</button>);
+  }
+  const blocked = l.missingLegal.length > 0;
+  const showMissing = blocked && !(err instanceof ApiErr && err.code === "LEGAL_INCOMPLETE");
+
+  return (
+    <section className="asec" aria-labelledby="s-status">
+      <h2 id="s-status">상태 · 승인</h2>
+      <p style={{ margin: "0 0 8px" }}>
+        현재 상태: <b>{STATUS_KO[s]}</b>
+        {l.submittedAt && <span className="fine"> · 요청 {new Date(l.submittedAt).toLocaleString("ko-KR")}</span>}
+        {l.approvedAt && <span className="fine"> · 승인 {new Date(l.approvedAt).toLocaleString("ko-KR")}</span>}
+      </p>
+      {l.rejectReason && <div className="missing">반려 사유: {l.rejectReason}</div>}
+      {buttons.length > 0 ? <div className="acts-row">{buttons}</div> : <p className="fine">이 계정에서 할 수 있는 상태 변경이 없습니다.</p>}
+      {showMissing && <MissingList items={l.missingLegal} title={role === "ADMIN" ? "승인 불가 · 미입력 법정 표시 항목" : "공개(승인) 전에 채워야 할 법정 표시 항목"} />}
+      {!blocked && <p className="fine">법정 표시 항목이 모두 입력되어 있습니다.</p>}
+      {msg && <p className="msg-ok" role="status">{msg}</p>}
+      <ErrorBox error={err} />
+    </section>
+  );
+}

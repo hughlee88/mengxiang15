@@ -1,0 +1,66 @@
+import Link from "next/link";
+import { translator, type Locale } from "@/i18n";
+import { FeedVideo } from "./FeedVideo";
+import { IconChat } from "./icons";
+import { priceLine, subLabel } from "./format";
+import type { PublicCard } from "./types";
+
+/** One feed post (demo postL): office header, 4:5 cover, actions, price/title/tags. Server component. */
+export function ListingPost({ card, locale, priority }: { card: PublicCard; locale: Locale; priority?: boolean }) {
+  const tr = translator(locale);
+  const href = `/${locale}/listings/${card.id}`;
+  const [p1, p2] = priceLine(card, tr);
+  const office = card.officeName || tr("feed.partnerOffice");
+  const where = card.sec === "estate" && card.km ? " · " + tr("feed.kmFromTower", { km: card.km }) : "";
+  const title = card.text.title;
+  const cover = card.cover;
+  const label = tr("feed.openDetail", { title });
+  return (
+    <article className="post" aria-label={title}>
+      <header className="ph">
+        <span className="av" aria-hidden="true">{office.slice(0, 1)}</span>
+        <div>
+          <b>{office}</b>
+          <small>{subLabel(card, tr)}{where}</small>
+        </div>
+      </header>
+      <div className="media">
+        {cover?.kind === "video" ? (
+          <FeedVideo src={cover.url} poster={card.posterUrl} label={label} />
+        ) : cover ? (
+          // eslint-disable-next-line @next/next/no-img-element -- own /api/media, no image optimizer
+          <img src={cover.url} alt={title} loading={priority ? "eager" : "lazy"} decoding="async" />
+        ) : (
+          <span className="nomedia">{tr("feed.noMedia")}</span>
+        )}
+        {/* full-cover link above the media so a tap anywhere opens the detail page */}
+        <Link href={href} aria-label={label} style={{ position: "absolute", inset: 0 }} />
+        {cover?.kind === "video" && <span className="chip">{tr("feed.videoChip")}</span>}
+      </div>
+      <div className="acts">
+        <Link className="ib" href={href} aria-label={label}>
+          <IconChat />
+        </Link>
+        <Link className="cta" href={`${href}#intent`}>
+          {tr("detail.submitIntent")}
+        </Link>
+      </div>
+      <div className="cap">
+        <div className="price">
+          {p1} {p2 && <small>{p2}</small>}
+        </div>
+        <div lang={card.text.lang}>{title}</div>
+        {card.text.tags.length > 0 && (
+          <div className="tags" lang={card.text.lang}>
+            {card.text.tags.map((tg) => (
+              <span key={tg}>{tg}</span>
+            ))}
+          </div>
+        )}
+        <Link className="more" href={href}>
+          {tr("feed.more")}
+        </Link>
+      </div>
+    </article>
+  );
+}
