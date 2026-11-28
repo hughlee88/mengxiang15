@@ -1,0 +1,1076 @@
+// mengxiang15 (梦想15分钟) database schema.
+//
+// Rules (see HANDOFF.md / backend-dev instructions):
+// - MONEY: integer KRW only, stored as BigInt (Postgres bigint). Never Float/Decimal for money.
+// - RATIOS: integer units only. Rates in basis points (1bp = 0.01%), split ratios in per-mille (1/1000).
+// - Fee rates, split ratios, incentive amounts, platform fee etc. live in `settings` / `fee_brackets`
+//   (versioned rows, append-only history) — never hardcoded.
+// - All tables exist from W1; business logic is implemented per week (W1 = auth, RBAC, rental listings).
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/server/db/generated"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────────── enums ─────────────────────────────
+
+enum Role {
+  ADMIN
+  BROKER
+  INTERPRETER
+  STORE
+  AGENCY
+  ADVERTISER
+  SELLER
+  CUSTOMER
+}
+
+enum UserStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum Lang {
+  zh_CN @map("zh-CN")
+  ko
+  en
+}
+
+enum ListingSec {
+  rent
+  estate
+}
+
+enum PropertyType {
+  apt
+  house
+  officetel
+  shop
+  land
+}
+
+enum ListingStatus {
+  draft
+  pending
+  approved
+  hidden
+}
+
+/// Rental area (demo AREAS): 老衡洞 / 莲洞 / 其他
+enum RentArea {
+  nohyeong
+  yeon
+  other
+}
+
+/// 중개대상물 종류 (demo OBJ)
+enum ObjType {
+  APT // 아파트
+  HOUSE // 단독주택
+  MULTIPLEX // 다세대·연립
+  MULTI_HOUSEHOLD // 다가구(원룸)
+  OFFICETEL // 오피스텔
+  SHOP // 상가
+  LAND // 토지
+}
+
+/// 거래 형태 (demo DEAL)
+enum DealType {
+  MONTHLY // 월세
+  JEONSE // 전세
+  SALE // 매매
+  LEASE // 임대
+}
+
+/// 방향 (demo DIR)
+enum Direction {
+  S
+  SE
+  SW
+  E
+  W
+  N
+  NE
+  NW
+}
+
+enum TranslationSource {
+  original
+  machine
+  human
+}
+
+enum ReviewStatus {
+  draft
+  reviewed
+  published
+}
+
+enum MediaOwnerType {
+  LISTING
+  SHOP_ITEM
+  TOUR
+  TRAVEL_PRODUCT
+  PARTNER
+  STORE
+}
+
+/// HANDOFF 3.5 categories (demo MC). Non-listing owners use `photo`/`video` generic categories.
+enum MediaCategory {
+  main
+  extra
+  exterior
+  entrance
+  room
+  living
+  bath
+  kitchen
+  balcony
+  view
+  items
+  defects
+  mapWide
+  mapDetail
+  photo
+  video
+}
+
+enum MediaKind {
+  video
+  photo
+}
+
+enum MediaProcessStatus {
+  uploaded
+  processing
+  ready
+  failed
+}
+
+/// 하자 정도: 중 / 보통 / 경미
+enum DefectLevel {
+  severe
+  moderate
+  minor
+}
+
+enum StoreStatus {
+  ACTIVE
+  SUSPENDED
+  CLOSED
+}
+
+enum InquiryKind {
+  RENT
+  ESTATE
+  SHOP
+  TOUR
+  TRAVEL
+  AD
+  ASK
+  REPORT
+}
+
+enum InquiryStatus {
+  NEW
+  CONTACTED
+  CONTRACTED
+  CLOSED
+}
+
+enum AttributionMethod {
+  AUTO_SINGLE
+  CUSTOMER_CHOICE
+  ADMIN_OVERRIDE
+  NONE
+}
+
+enum FeePropertyClass {
+  HOUSING
+  OFFICETEL
+  OTHER
+}
+
+enum FeeDealKind {
+  SALE // 매매·교환
+  LEASE // 임대차 등
+}
+
+enum FeeSide {
+  TENANT
+  LANDLORD
+  BUYER
+  SELLER
+}
+
+enum SplitParty {
+  BROKER
+  PLATFORM
+  STORE
+  INTERPRETER
+}
+
+enum IncentiveType {
+  CONSULT
+  CONTRACT
+}
+
+enum IncentiveStatus {
+  ESTIMATED
+  CONFIRMED
+  PAID
+  CANCELLED
+}
+
+enum OrderKind {
+  SHOP
+  TRAVEL
+}
+
+enum SalesCategory {
+  LUXURY
+  LIVING
+  SPECIAL
+  TRAVEL
+}
+
+enum SellerType {
+  PLATFORM
+  SELLER
+  AGENCY
+}
+
+enum PaymentStatus {
+  PENDING
+  CONFIRMED
+  PARTIALLY_REFUNDED
+  REFUNDED
+  CANCELLED
+}
+
+enum SettlementStatus {
+  DRAFT
+  CONFIRMED
+  PAID
+}
+
+enum PayeeType {
+  STORE
+  SELLER
+  AGENCY
+  BROKER_OFFICE
+  INTERPRETER
+}
+
+enum PayoutStatus {
+  PENDING
+  PAID
+  CANCELLED
+}
+
+enum ShopCategory {
+  luxury
+  living
+  special
+}
+
+enum ItemCondition {
+  NEW
+  USED
+}
+
+enum ContentStatus {
+  draft
+  pending
+  approved
+  hidden
+  sold
+}
+
+enum QaStatus {
+  OPEN
+  ANSWERED
+  CLOSED
+}
+
+enum NotificationChannel {
+  KAKAO
+  EMAIL
+}
+
+enum NotificationStatus {
+  QUEUED
+  SENT
+  FAILED
+  SKIPPED
+}
+
+// ───────────────────────────── accounts ─────────────────────────────
+
+model User {
+  id             String     @id @default(cuid())
+  role           Role
+  /// staff login (ADMIN, BROKER, INTERPRETER, STORE, AGENCY, ADVERTISER, SELLER)
+  email          String?    @unique
+  /// customer login (CUSTOMER). Stored as entered, matched case-sensitively after trim.
+  wechatId       String?    @unique @map("wechat_id")
+  passwordHash   String?    @map("password_hash")
+  pinHash        String?    @map("pin_hash")
+  name           String?
+  phone          String?
+  nickname       String?
+  officeId       String?    @map("office_id")
+  storeId        String?    @map("store_id")
+  agencyId       String?    @map("agency_id")
+  partnerId      String?    @map("partner_id")
+  /// 2FA (TOTP) for admins — later
+  totpSecret     String?    @map("totp_secret")
+  status         UserStatus @default(ACTIVE)
+  failedAttempts Int        @default(0) @map("failed_attempts")
+  lockedUntil    DateTime?  @map("locked_until")
+  lastLoginAt    DateTime?  @map("last_login_at")
+  createdAt      DateTime   @default(now()) @map("created_at")
+  updatedAt      DateTime   @updatedAt @map("updated_at")
+
+  office   BrokerOffice? @relation(fields: [officeId], references: [id])
+  store    Store?        @relation(fields: [storeId], references: [id])
+  agency   Agency?       @relation(fields: [agencyId], references: [id])
+  partner  Partner?      @relation(fields: [partnerId], references: [id])
+  sessions Session[]
+
+  @@index([role])
+  @@index([officeId])
+  @@index([storeId])
+  @@map("users")
+}
+
+model Session {
+  id         String   @id @default(cuid())
+  /// sha256(token) hex — raw token only lives in the cookie
+  tokenHash  String   @unique @map("token_hash")
+  userId     String   @map("user_id")
+  expiresAt  DateTime @map("expires_at")
+  createdAt  DateTime @default(now()) @map("created_at")
+  lastSeenAt DateTime @default(now()) @map("last_seen_at")
+  ip         String?
+  ua         String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model AuditLog {
+  id         BigInt   @id @default(autoincrement())
+  actorId    String?  @map("actor_id")
+  actorRole  Role?    @map("actor_role")
+  action     String
+  targetType String   @map("target_type")
+  targetId   String   @map("target_id")
+  before     Json?
+  after      Json?
+  ip         String?
+  at         DateTime @default(now())
+
+  @@index([targetType, targetId])
+  @@index([actorId])
+  @@index([at])
+  @@map("audit_logs")
+}
+
+/// Every read of personal data (wechatId, phone, name) by staff is logged here.
+model PiiAccessLog {
+  id         BigInt   @id @default(autoincrement())
+  actorId    String   @map("actor_id")
+  actorRole  Role     @map("actor_role")
+  targetType String   @map("target_type")
+  targetId   String   @map("target_id")
+  fields     String[]
+  purpose    String?
+  ip         String?
+  at         DateTime @default(now())
+
+  @@index([targetType, targetId])
+  @@index([actorId])
+  @@index([at])
+  @@map("pii_access_logs")
+}
+
+// ───────────────────────────── brokers / listings ─────────────────────────────
+
+/// 중개사무소 법정 표시 5항목: 명칭, 소재지, 연락처, 등록번호, 개업공인중개사 성명
+model BrokerOffice {
+  id         String   @id @default(cuid())
+  name       String   @default("")
+  addr       String   @default("")
+  tel        String   @default("")
+  regNo      String   @default("") @map("reg_no")
+  brokerName String   @default("") @map("broker_name")
+  active     Boolean  @default(true)
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  users     User[]
+  listings  Listing[]
+  inquiries Inquiry[]
+
+  @@map("broker_offices")
+}
+
+model Listing {
+  id       String        @id @default(cuid())
+  sec      ListingSec
+  ptype    PropertyType?
+  /// rental area (rent only)
+  area     RentArea?
+  officeId String        @map("office_id")
+  status   ListingStatus @default(draft)
+
+  // ── 법정 표시 항목 (HANDOFF 3.2 / demo LEG). ★ = building only (skipped for land)
+  addr         String? // 소재지
+  areaM2       Decimal?   @map("area_m2") @db.Decimal(10, 2) // 면적(㎡) — not money
+  objType      ObjType?   @map("obj_type") // 중개대상물 종류
+  dealType     DealType?  @map("deal_type") // 거래 형태
+  deposit      BigInt? // 보증금(원)
+  rent         BigInt? // 월 차임(원)
+  sale         BigInt? // 매매가(원)
+  mgmtFee      BigInt?    @map("mgmt_fee") // ★ 관리비(원/월)
+  mgmtItems    String?    @map("mgmt_items") // ★ 관리비 포함 항목
+  floorsTotal  Int?       @map("floors_total") // ★ 건물 총 층수
+  floor        String? // ★ 해당 층 (text, e.g. "6楼", "1–2楼")
+  approvalDate DateTime?  @map("approval_date") @db.Date // ★ 사용승인일(준공일)
+  direction    Direction? // ★ 방향
+  rooms        Int? // ★ 방 수
+  baths        Int? // ★ 욕실 수
+  moveIn       String?    @map("move_in") // ★ 입주 가능일 (text, e.g. "随时")
+  parking      String? // ★ 주차 대수 (text)
+
+  // ── 임대 조건 (HANDOFF 3.3 / demo TERMS)
+  minMonths Int?     @map("min_months")
+  maxPeople Int?     @map("max_people")
+  extraOk   Boolean? @map("extra_ok")
+  extraFee  BigInt?  @map("extra_fee") // 원/월 per extra person
+  penalty   BigInt? // 원
+
+  /// 부동산 추가 항목 (HANDOFF 3.4 / demo EST) — keys depend on ptype
+  est Json?
+
+  createdBy    String    @map("created_by")
+  updatedBy    String?   @map("updated_by")
+  submittedAt  DateTime? @map("submitted_at")
+  approvedBy   String?   @map("approved_by")
+  approvedAt   DateTime? @map("approved_at")
+  rejectReason String?   @map("reject_reason")
+  hiddenAt     DateTime? @map("hidden_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  office BrokerOffice  @relation(fields: [officeId], references: [id])
+  i18n   ListingI18n[]
+  media  Media[]
+
+  @@index([sec, status])
+  @@index([officeId])
+  @@map("listings")
+}
+
+model ListingI18n {
+  id           String            @id @default(cuid())
+  listingId    String            @map("listing_id")
+  lang         Lang
+  title        String            @default("")
+  desc         String            @default("")
+  tags         String[]          @default([])
+  source       TranslationSource @default(original)
+  reviewStatus ReviewStatus      @default(draft) @map("review_status")
+  reviewedBy   String?           @map("reviewed_by")
+  reviewedAt   DateTime?         @map("reviewed_at")
+  updatedBy    String?           @map("updated_by")
+  createdAt    DateTime          @default(now()) @map("created_at")
+  updatedAt    DateTime          @updatedAt @map("updated_at")
+
+  listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@unique([listingId, lang])
+  @@map("listing_i18n")
+}
+
+/// Generic translated text for non-listing content (shop items, tours, travel products, partners).
+model ContentI18n {
+  id           String            @id @default(cuid())
+  ownerType    MediaOwnerType    @map("owner_type")
+  ownerId      String            @map("owner_id")
+  lang         Lang
+  title        String            @default("")
+  desc         String            @default("")
+  tags         String[]          @default([])
+  extra        Json?
+  source       TranslationSource @default(original)
+  reviewStatus ReviewStatus      @default(draft) @map("review_status")
+  reviewedBy   String?           @map("reviewed_by")
+  reviewedAt   DateTime?         @map("reviewed_at")
+  createdAt    DateTime          @default(now()) @map("created_at")
+  updatedAt    DateTime          @updatedAt @map("updated_at")
+
+  @@unique([ownerType, ownerId, lang])
+  @@map("content_i18n")
+}
+
+model Media {
+  id            String             @id @default(cuid())
+  listingId     String?            @map("listing_id")
+  ownerType     MediaOwnerType     @map("owner_type")
+  ownerId       String             @map("owner_id")
+  category      MediaCategory
+  kind          MediaKind
+  storageKey    String             @map("storage_key")
+  thumbKey      String?            @map("thumb_key")
+  mime          String
+  sizeBytes     Int                @map("size_bytes")
+  durationSec   Int?               @map("duration_sec")
+  width         Int?
+  height        Int?
+  processStatus MediaProcessStatus @default(uploaded) @map("process_status")
+  /// set when the upload violates a soft rule (e.g. video > 40s) — needs trim in W3
+  flag          String?
+  defectLevel   DefectLevel?       @map("defect_level")
+  noteZh        String?            @map("note_zh")
+  sort          Int                @default(0)
+  uploadedBy    String             @map("uploaded_by")
+  createdAt     DateTime           @default(now()) @map("created_at")
+
+  listing Listing? @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@index([ownerType, ownerId])
+  @@index([listingId, category, sort])
+  @@map("media")
+}
+
+// ───────────────────────────── QR stores / visitors ─────────────────────────────
+
+model Store {
+  id            String      @id @default(cuid())
+  code          String      @unique
+  name          String
+  addr          String      @default("")
+  ownerName     String      @default("") @map("owner_name")
+  phone         String      @default("")
+  bankName      String      @default("") @map("bank_name")
+  bankAccount   String      @default("") @map("bank_account")
+  accountHolder String      @default("") @map("account_holder")
+  bizRegNo      String      @default("") @map("biz_reg_no")
+  industry      String      @default("")
+  memo          String      @default("")
+  photoKey      String?     @map("photo_key")
+  status        StoreStatus @default(ACTIVE)
+  createdAt     DateTime    @default(now()) @map("created_at")
+  updatedAt     DateTime    @updatedAt @map("updated_at")
+
+  users      User[]
+  scans      Scan[]
+  inquiries  Inquiry[]
+  incentives Incentive[]
+
+  @@map("stores")
+}
+
+model Visitor {
+  /// random id stored in the visitor cookie
+  id          String   @id
+  userId      String?  @map("user_id")
+  firstSeenAt DateTime @default(now()) @map("first_seen_at")
+  lastSeenAt  DateTime @default(now()) @map("last_seen_at")
+
+  scans Scan[]
+
+  @@index([userId])
+  @@map("visitors")
+}
+
+model Scan {
+  id        String   @id @default(cuid())
+  storeId   String   @map("store_id")
+  visitorId String   @map("visitor_id")
+  userId    String?  @map("user_id")
+  scannedAt DateTime @default(now()) @map("scanned_at")
+  /// HMAC(IP_HASH_SECRET, ip) — raw IP is not stored
+  ipHash    String?  @map("ip_hash")
+  ua        String?
+
+  store   Store   @relation(fields: [storeId], references: [id])
+  visitor Visitor @relation(fields: [visitorId], references: [id])
+
+  @@index([visitorId, scannedAt])
+  @@index([storeId, scannedAt])
+  @@map("scans")
+}
+
+// ───────────────────────────── inquiries ─────────────────────────────
+
+model Inquiry {
+  id         String        @id @default(cuid())
+  kind       InquiryKind
+  targetType String?       @map("target_type")
+  targetId   String?       @map("target_id")
+  visitorId  String?       @map("visitor_id")
+  userId     String?       @map("user_id")
+  wechatId   String        @map("wechat_id")
+  name       String
+  phone      String?
+  checkIn    DateTime?     @map("check_in") @db.Date
+  checkOut   DateTime?     @map("check_out") @db.Date
+  people     Int?
+  note       String        @default("")
+  flag       String?
+  lang       Lang          @default(zh_CN)
+  status     InquiryStatus @default(NEW)
+
+  /// 상담진행 시각 (consult incentive trigger)
+  consultedAt  DateTime? @map("consulted_at")
+  contractedAt DateTime? @map("contracted_at")
+  /// 대금집행 완료 시각 (contract incentive trigger)
+  paidAt       DateTime? @map("paid_at")
+  closedAt     DateTime? @map("closed_at")
+
+  deposit        BigInt? // 원
+  monthlyRent    BigInt? @map("monthly_rent") // 원
+  contractAmount BigInt? @map("contract_amount") // 원 (매매가 등)
+
+  officeId          String?           @map("office_id")
+  interpreterId     String?           @map("interpreter_id")
+  /// 귀속 매장
+  storeId           String?           @map("store_id")
+  attributionMethod AttributionMethod @default(NONE) @map("attribution_method")
+  /// snapshot of the scanned store ids at submission time
+  candidateStoreIds String[]          @default([]) @map("candidate_store_ids")
+
+  consentAt       DateTime  @map("consent_at")
+  consentVersion  String    @map("consent_version")
+  firstResponseAt DateTime? @map("first_response_at")
+  /// 15-minute no-response re-notification
+  reminderSentAt  DateTime? @map("reminder_sent_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  office             BrokerOffice?              @relation(fields: [officeId], references: [id])
+  store              Store?                     @relation(fields: [storeId], references: [id])
+  statusHistory      InquiryStatusHistory[]
+  attributionChanges InquiryAttributionChange[]
+  fees               BrokerageFee[]
+  incentives         Incentive[]
+
+  @@index([status, createdAt])
+  @@index([interpreterId])
+  @@index([officeId])
+  @@index([storeId])
+  @@index([userId])
+  @@map("inquiries")
+}
+
+model InquiryStatusHistory {
+  id        String         @id @default(cuid())
+  inquiryId String         @map("inquiry_id")
+  from      InquiryStatus?
+  to        InquiryStatus
+  changedBy String?        @map("changed_by")
+  note      String?
+  at        DateTime       @default(now())
+
+  inquiry Inquiry @relation(fields: [inquiryId], references: [id], onDelete: Cascade)
+
+  @@index([inquiryId, at])
+  @@map("inquiry_status_history")
+}
+
+model InquiryAttributionChange {
+  id          String            @id @default(cuid())
+  inquiryId   String            @map("inquiry_id")
+  fromStoreId String?           @map("from_store_id")
+  toStoreId   String?           @map("to_store_id")
+  method      AttributionMethod
+  changedBy   String?           @map("changed_by")
+  reason      String
+  at          DateTime          @default(now())
+
+  inquiry Inquiry @relation(fields: [inquiryId], references: [id], onDelete: Cascade)
+
+  @@index([inquiryId, at])
+  @@map("inquiry_attribution_changes")
+}
+
+// ───────────────────────────── settlement ─────────────────────────────
+
+/// Brokerage fee brackets (제주특별자치도 조례). Versioned: a bracket table version is the set of rows
+/// sharing `tableVersion`; the active version for a date is the highest effectiveFrom <= date.
+model FeeBracket {
+  id            String           @id @default(cuid())
+  tableVersion  Int              @map("table_version")
+  effectiveFrom DateTime         @map("effective_from")
+  propertyClass FeePropertyClass @map("property_class")
+  dealKind      FeeDealKind      @map("deal_kind")
+  /// inclusive lower bound (원)
+  minAmount     BigInt           @map("min_amount")
+  /// exclusive upper bound (원); null = no upper bound
+  maxAmount     BigInt?          @map("max_amount")
+  /// basis points (40 = 0.4%)
+  rateBp        Int              @map("rate_bp")
+  /// 한도액 (원); null = no cap
+  capAmount     BigInt?          @map("cap_amount")
+  note          String?
+  createdBy     String?          @map("created_by")
+  createdAt     DateTime         @default(now()) @map("created_at")
+
+  @@index([propertyClass, dealKind, effectiveFrom])
+  @@map("fee_brackets")
+}
+
+/// Versioned key/value settings. Never UPDATE a row: insert a new row with a later effectiveFrom.
+/// The row history is the change log.
+model Setting {
+  id            String   @id @default(cuid())
+  key           String
+  value         Json
+  effectiveFrom DateTime @map("effective_from")
+  changedBy     String?  @map("changed_by")
+  reason        String?
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@unique([key, effectiveFrom])
+  @@index([key, effectiveFrom])
+  @@map("settings")
+}
+
+model BrokerageFee {
+  id                String   @id @default(cuid())
+  inquiryId         String   @map("inquiry_id")
+  side              FeeSide
+  transactionAmount BigInt   @map("transaction_amount")
+  rateAppliedBp     Int?     @map("rate_applied_bp")
+  capAmount         BigInt?  @map("cap_amount")
+  feeAmount         BigInt   @map("fee_amount")
+  bracketId         String?  @map("bracket_id")
+  /// snapshot of setting row ids / values used for the computation
+  settingsVersion   Json?    @map("settings_version")
+  /// 매매: split ratio/amount entered manually per case
+  manual            Boolean  @default(false)
+  manualNote        String?  @map("manual_note")
+  createdBy         String?  @map("created_by")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  inquiry Inquiry    @relation(fields: [inquiryId], references: [id])
+  splits  FeeSplit[]
+
+  @@unique([inquiryId, side])
+  @@map("brokerage_fees")
+}
+
+model FeeSplit {
+  id      String     @id @default(cuid())
+  feeId   String     @map("fee_id")
+  party   SplitParty
+  partyId String?    @map("party_id")
+  /// per-mille of feeAmount (manual entries may set 0 and give amount directly)
+  ratioPm Int        @map("ratio_pm")
+  amount  BigInt
+
+  fee BrokerageFee @relation(fields: [feeId], references: [id], onDelete: Cascade)
+
+  @@unique([feeId, party])
+  @@map("fee_splits")
+}
+
+model Incentive {
+  id          String          @id @default(cuid())
+  storeId     String          @map("store_id")
+  inquiryId   String          @map("inquiry_id")
+  type        IncentiveType
+  amount      BigInt
+  earnedAt    DateTime        @map("earned_at")
+  /// YYYY-MM
+  settleMonth String          @map("settle_month")
+  status      IncentiveStatus @default(ESTIMATED)
+  payoutId    String?         @map("payout_id")
+  createdAt   DateTime        @default(now()) @map("created_at")
+  updatedAt   DateTime        @updatedAt @map("updated_at")
+
+  store   Store   @relation(fields: [storeId], references: [id])
+  inquiry Inquiry @relation(fields: [inquiryId], references: [id])
+  payout  Payout? @relation(fields: [payoutId], references: [id])
+
+  @@unique([inquiryId, type])
+  @@index([storeId, settleMonth])
+  @@map("incentives")
+}
+
+model Order {
+  id            String        @id @default(cuid())
+  kind          OrderKind
+  category      SalesCategory
+  itemId        String        @map("item_id")
+  sellerType    SellerType    @map("seller_type")
+  sellerId      String?       @map("seller_id")
+  userId        String?       @map("user_id")
+  visitorId     String?       @map("visitor_id")
+  /// QR store the customer came through — aggregation for ADMIN only, never shown to STORE
+  storeId       String?       @map("store_id")
+  qty           Int           @default(1)
+  unitPrice     BigInt        @map("unit_price")
+  amount        BigInt
+  platformFee   BigInt        @map("platform_fee")
+  vatOnFee      BigInt        @map("vat_on_fee")
+  netToSeller   BigInt        @map("net_to_seller")
+  paymentStatus PaymentStatus @default(PENDING) @map("payment_status")
+  confirmedBy   String?       @map("confirmed_by")
+  confirmedAt   DateTime?     @map("confirmed_at")
+  refundAmount  BigInt        @default(0) @map("refund_amount")
+  refundedAt    DateTime?     @map("refunded_at")
+  cancelledAt   DateTime?     @map("cancelled_at")
+  /// YYYY-MM
+  settleMonth   String?       @map("settle_month")
+  settlementId  String?       @map("settlement_id")
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+
+  settlement SellerSettlement? @relation(fields: [settlementId], references: [id])
+
+  @@index([sellerType, sellerId, settleMonth])
+  @@index([storeId, createdAt])
+  @@map("orders")
+}
+
+model SellerSettlement {
+  id           String           @id @default(cuid())
+  sellerType   SellerType       @map("seller_type")
+  sellerId     String           @map("seller_id")
+  month        String
+  grossAmount  BigInt           @map("gross_amount")
+  refundAmount BigInt           @map("refund_amount")
+  platformFee  BigInt           @map("platform_fee")
+  vatOnFee     BigInt           @map("vat_on_fee")
+  netAmount    BigInt           @map("net_amount")
+  status       SettlementStatus @default(DRAFT)
+  payoutId     String?          @map("payout_id")
+  createdAt    DateTime         @default(now()) @map("created_at")
+  updatedAt    DateTime         @updatedAt @map("updated_at")
+
+  orders Order[]
+  payout Payout? @relation(fields: [payoutId], references: [id])
+
+  @@unique([sellerType, sellerId, month])
+  @@map("seller_settlements")
+}
+
+model Payout {
+  id        String       @id @default(cuid())
+  payeeType PayeeType    @map("payee_type")
+  payeeId   String       @map("payee_id")
+  /// YYYY-MM (performance month)
+  month     String
+  total     BigInt
+  dueDate   DateTime     @map("due_date") @db.Date
+  status    PayoutStatus @default(PENDING)
+  paidAt    DateTime?    @map("paid_at")
+  paidBy    String?      @map("paid_by")
+  bankRef   String?      @map("bank_ref")
+  memo      String?
+  createdAt DateTime     @default(now()) @map("created_at")
+  updatedAt DateTime     @updatedAt @map("updated_at")
+
+  incentives  Incentive[]
+  settlements SellerSettlement[]
+
+  @@unique([payeeType, payeeId, month])
+  @@map("payouts")
+}
+
+// ───────────────────────────── commerce / content ─────────────────────────────
+
+model Agency {
+  id            String   @id @default(cuid())
+  name          String
+  contactName   String   @default("") @map("contact_name")
+  phone         String   @default("")
+  wechatId      String   @default("") @map("wechat_id")
+  bankName      String   @default("") @map("bank_name")
+  bankAccount   String   @default("") @map("bank_account")
+  accountHolder String   @default("") @map("account_holder")
+  bizRegNo      String   @default("") @map("biz_reg_no")
+  active        Boolean  @default(true)
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  users          User[]
+  tours          Tour[]
+  travelProducts TravelProduct[]
+
+  @@map("agencies")
+}
+
+model ShopItem {
+  id            String        @id @default(cuid())
+  cat           ShopCategory
+  cond          ItemCondition
+  price         BigInt
+  /// defect description (required for USED)
+  defect        String        @default("")
+  sellerType    SellerType    @map("seller_type")
+  sellerId      String?       @map("seller_id")
+  official      Boolean       @default(false)
+  /// 명품 정품 감정서 확인
+  authCertified Boolean       @default(false) @map("auth_certified")
+  status        ContentStatus @default(draft)
+  sort          Int           @default(0)
+  createdBy     String        @map("created_by")
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+
+  @@index([cat, status])
+  @@map("shop_items")
+}
+
+/// 관광지 (text in content_i18n, photos in media)
+model Tour {
+  id        String        @id @default(cuid())
+  agencyId  String?       @map("agency_id")
+  staffName String        @default("") @map("staff_name")
+  wechatId  String        @default("") @map("wechat_id")
+  status    ContentStatus @default(draft)
+  sort      Int           @default(0)
+  createdBy String        @map("created_by")
+  createdAt DateTime      @default(now()) @map("created_at")
+  updatedAt DateTime      @updatedAt @map("updated_at")
+
+  agency   Agency?         @relation(fields: [agencyId], references: [id])
+  products TravelProduct[]
+
+  @@map("tours")
+}
+
+model TravelProduct {
+  id        String        @id @default(cuid())
+  agencyId  String?       @map("agency_id")
+  tourId    String?       @map("tour_id")
+  price     BigInt
+  /// e.g. "per person", "per group"
+  unit      String        @default("per_person")
+  capacity  Int?
+  status    ContentStatus @default(draft)
+  sort      Int           @default(0)
+  createdBy String        @map("created_by")
+  createdAt DateTime      @default(now()) @map("created_at")
+  updatedAt DateTime      @updatedAt @map("updated_at")
+
+  agency Agency? @relation(fields: [agencyId], references: [id])
+  tour   Tour?   @relation(fields: [tourId], references: [id])
+
+  @@map("travel_products")
+}
+
+/// 제휴 상점(광고주)
+model Partner {
+  id        String        @id @default(cuid())
+  name      String
+  area      String        @default("")
+  phone     String        @default("")
+  status    ContentStatus @default(draft)
+  sort      Int           @default(0)
+  createdAt DateTime      @default(now()) @map("created_at")
+  updatedAt DateTime      @updatedAt @map("updated_at")
+
+  users User[]
+
+  @@map("partners")
+}
+
+model Favorite {
+  id         String   @id @default(cuid())
+  userId     String   @map("user_id")
+  targetType String   @map("target_type")
+  targetId   String   @map("target_id")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@unique([userId, targetType, targetId])
+  @@map("favorites")
+}
+
+model QaThread {
+  id        String   @id @default(cuid())
+  userId    String?  @map("user_id")
+  visitorId String?  @map("visitor_id")
+  inquiryId String?  @map("inquiry_id")
+  subject   String
+  status    QaStatus @default(OPEN)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  messages QaMessage[]
+
+  @@index([userId])
+  @@map("qa_threads")
+}
+
+model QaMessage {
+  id         String   @id @default(cuid())
+  threadId   String   @map("thread_id")
+  authorId   String?  @map("author_id")
+  authorRole Role?    @map("author_role")
+  body       String
+  at         DateTime @default(now())
+
+  thread QaThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+
+  @@index([threadId, at])
+  @@map("qa_messages")
+}
+
+model Notification {
+  id              String              @id @default(cuid())
+  channel         NotificationChannel
+  recipient       String
+  recipientUserId String?             @map("recipient_user_id")
+  template        String
+  payload         Json
+  status          NotificationStatus  @default(QUEUED)
+  attempts        Int                 @default(0)
+  relatedType     String?             @map("related_type")
+  relatedId       String?             @map("related_id")
+  sentAt          DateTime?           @map("sent_at")
+  error           String?
+  createdAt       DateTime            @default(now()) @map("created_at")
+
+  @@index([status, createdAt])
+  @@index([relatedType, relatedId])
+  @@map("notifications")
+}
+
+model PageView {
+  id        BigInt   @id @default(autoincrement())
+  visitorId String?  @map("visitor_id")
+  userId    String?  @map("user_id")
+  path      String
+  storeId   String?  @map("store_id")
+  lang      Lang?
+  at        DateTime @default(now())
+
+  @@index([at])
+  @@index([storeId, at])
+  @@map("page_views")
+}
+
+model FeatureFlag {
+  key         String   @id
+  enabled     Boolean  @default(false)
+  description String   @default("")
+  updatedBy   String?  @map("updated_by")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("feature_flags")
+}

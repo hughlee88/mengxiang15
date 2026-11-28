@@ -1,0 +1,83 @@
+/**
+ * Role → action table. This is the single source of truth for coarse permissions.
+ * Every API handler checks it server-side (via authed({ action })), and then checks ownership
+ * (src/server/rbac/ownership.ts). Hiding buttons in the UI is NOT a permission check.
+ */
+export type Role = "ADMIN" | "BROKER" | "INTERPRETER" | "STORE" | "AGENCY" | "ADVERTISER" | "SELLER" | "CUSTOMER";
+
+export const ACTIONS = [
+  // listings
+  "listing:read",
+  "listing:create",
+  "listing:update",
+  "listing:delete",
+  "listing:submit",
+  "listing:withdraw",
+  "listing:approve",
+  "listing:reject",
+  "listing:hide",
+  "listing:unhide",
+  "listing:media",
+  /** Korean original intro text/tags (shared ADMIN + BROKER) */
+  "listing:i18n:original",
+  /** zh-CN / en translations + review status (ADMIN + INTERPRETER) */
+  "listing:i18n:translate",
+  // offices & users
+  "office:read",
+  "office:manage",
+  "office:update_own",
+  "user:manage",
+  // settings / audit
+  "settings:read",
+  "settings:write",
+  "audit:read",
+  // inquiries (W2)
+  "inquiry:read",
+  "inquiry:update",
+  "inquiry:assign",
+  "inquiry:attribution_override",
+  // stores (W2/W4)
+  "store:manage",
+  "store:read_own",
+  /** shop/travel sales aggregated per QR store — ADMIN only, never STORE */
+  "stats:commerce",
+  "stats:read",
+  // commerce (W3/W4)
+  "shop:manage_own",
+  "tour:manage_own",
+  "partner:manage_own",
+  "settlement:manage",
+  // customer self-service
+  "me:favorites",
+  "me:history",
+] as const;
+
+export type Action = (typeof ACTIONS)[number];
+
+const ALL = ACTIONS.filter(
+  (a) =>
+    // ADMIN does not create listings nor edit an office as "own" (legal items are broker-only)
+    a !== "listing:create" && a !== "office:update_own" && !a.startsWith("me:") && !a.endsWith("_own"),
+);
+
+export const ROLE_PERMISSIONS: Record<Role, readonly Action[]> = {
+  ADMIN: ALL,
+  BROKER: [
+    "listing:read", "listing:create", "listing:update", "listing:delete", "listing:submit", "listing:withdraw",
+    "listing:media", "listing:i18n:original", "office:read", "office:update_own", "inquiry:read", "inquiry:update",
+  ],
+  INTERPRETER: ["listing:read", "listing:i18n:translate", "inquiry:read", "inquiry:update"],
+  STORE: ["store:read_own"],
+  AGENCY: ["tour:manage_own"],
+  ADVERTISER: ["partner:manage_own"],
+  SELLER: ["shop:manage_own"],
+  CUSTOMER: ["me:favorites", "me:history"],
+};
+
+const sets = Object.fromEntries(Object.entries(ROLE_PERMISSIONS).map(([r, a]) => [r, new Set(a)])) as Record<Role, Set<Action>>;
+
+export function can(role: Role, action: Action): boolean {
+  return sets[role]?.has(action) ?? false;
+}
+
+export const STAFF_ROLES: readonly Role[] = ["ADMIN", "BROKER", "INTERPRETER", "STORE", "AGENCY", "ADVERTISER", "SELLER"];

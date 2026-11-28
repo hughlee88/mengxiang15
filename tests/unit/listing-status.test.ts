@@ -1,0 +1,56 @@
+import { describe, expect, it } from "vitest";
+import { planTransition, statusAfterEdit } from "@/server/listings/status";
+import { ApiError } from "@/server/errors";
+import type { MissingItem } from "@/lib/legal";
+
+const none: MissingItem[] = [];
+const missing: MissingItem[] = [{ key: "direction", label: "방향" }];
+
+function err(fn: () => unknown): ApiError {
+  try {
+    fn();
+  } catch (e) {
+    return e as ApiError;
+  }
+  throw new Error("expected throw");
+}
+
+describe("listing status transitions", () => {
+  it("draft → pending → approved → hidden → approved", () => {
+    expect(planTransition("BROKER", "submit", "draft", { missing })).toBe("pending");
+    expect(planTransition("ADMIN", "approve", "pending", { missing: none })).toBe("approved");
+    expect(planTransition("ADMIN", "hide", "approved", { missing: none })).toBe("hidden");
+    expect(planTransition("ADMIN", "unhide", "hidden", { missing: none })).toBe("approved");
+  });
+  it("approve is blocked while legal items are missing", () => {
+    const e = err(() => planTransition("ADMIN", "approve", "pending", { missing }));
+    expect(e.status).toBe(422);
+    expect(e.code).toBe("LEGAL_INCOMPLETE");
+    expect(e.message).toContain("방향");
+    expect(err(() => planTransition("ADMIN", "unhide", "hidden", { missing })).code).toBe("LEGAL_INCOMPLETE");
+  });
+  it("only ADMIN approves / rejects / hides", () => {
+    for (const a of ["approve", "reject", "hide"] as const) expect(err(() => planTransition("BROKER", a, a === "hide" ? "approved" : "pending", { missing: none, reason: "x" })).status).toBe(403);
+    expect(err(() => planTransition("INTERPRETER", "submit", "draft", { missing: none })).status).toBe(403);
+  });
+  it("reject needs a reason and returns to draft", () => {
+    expect(err(() => planTransition("ADMIN", "reject", "pending", { missing: none, reason: "  " })).code).toBe("REASON_REQUIRED");
+    expect(planTransition("ADMIN", "reject", "pending", { missing: none, reason: "사진 부족" })).toBe("draft");
+  });
+  it("invalid source states", () => {
+    expect(err(() => planTransition("ADMIN", "approve", "draft", { missing: none })).code).toBe("INVALID_TRANSITION");
+    expect(err(() => planTransition("BROKER", "submit", "approved", { missing: none })).code).toBe("INVALID_TRANSITION");
+    expect(err(() => planTransition("ADMIN", "hide", "pending", { missing: none })).code).toBe("INVALID_TRANSITION");
+  });
+  it("withdraw back to draft from pending/approved/hidden", () => {
+    for (const s of ["pending", "approved", "hidden"] as const) expect(planTransition("BROKER", "withdraw", s, { missing: none })).toBe("draft");
+    expect(err(() => planTransition("BROKER", "withdraw", "draft", { missing: none })).code).toBe("INVALID_TRANSITION");
+  });
+  it("broker edits of legal/terms/est on a published listing require re-approval", () => {
+    expect(statusAfterEdit("BROKER", "approved", ["legal"])).toBe("pending");
+    expect(statusAfterEdit("BROKER", "hidden", ["terms"])).toBe("pending");
+    expect(statusAfterEdit("BROKER", "approved", ["area", "media"])).toBe("approved");
+    expect(statusAfterEdit("BROKER", "draft", ["legal"])).toBe("draft");
+    expect(statusAfterEdit("ADMIN", "approved", ["area"])).toBe("approved");
+  });
+});

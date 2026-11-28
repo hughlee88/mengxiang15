@@ -1,0 +1,80 @@
+import { createHash, randomBytes } from "node:crypto";
+import type { NextRequest, NextResponse } from "next/server";
+import { AUTH, COOKIES, isProd } from "../config";
+import { getDb, type Role } from "../db";
+
+export interface SessionUser {
+  id: string;
+  role: Role;
+  officeId: string | null;
+  storeId: string | null;
+  agencyId: string | null;
+  partnerId: string | null;
+  name: string | null;
+  nickname: string | null;
+  email: string | null;
+  wechatId: string | null;
+  sessionId: string;
+}
+
+export function hashToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+export function newToken(): string {
+  return randomBytes(32).toString("base64url");
+}
+
+export function sessionTtlMs(role: Role): number {
+  return role === "CUSTOMER" ? AUTH.CUSTOMER_SESSION_DAYS * 86_400_000 : AUTH.STAFF_SESSION_HOURS * 3_600_000;
+}
+
+export async function createSession(userId: string, role: Role, ip: string | null, ua: string | null) {
+  const token = newToken();
+  const expiresAt = new Date(Date.now() + sessionTtlMs(role));
+  await getDb().session.create({
+    data: { tokenHash: hashToken(token), userId, expiresAt, ip, ua: ua?.slice(0, 300) ?? null },
+  });
+  return { token, expiresAt };
+}
+
+export function setSessionCookie(res: NextResponse, token: string, expiresAt: Date) {
+  res.cookies.set(COOKIES.session, token, {
+    httpOnly: true,
+    secure: isProd(),
+    sameSite: "lax",
+    path: "/",
+    expires: expiresAt,
+  });
+}
+
+export function clearSessionCookie(res: NextResponse) {
+  res.cookies.set(COOKIES.session, "", { httpOnly: true, secure: isProd(), sameSite: "lax", path: "/", maxAge: 0 });
+}
+
+export async function getSessionUser(req: NextRequest): Promise<SessionUser | null> {
+  const token = req.cookies.get(COOKIES.session)?.value;
+  if (!token || token.length > 100) return null;
+  const db = getDb();
+  const s = await db.session.findUnique({ where: { tokenHash: hashToken(token) }, include: { user: true } });
+  if (!s) return null;
+  const now = Date.now();
+  if (s.expiresAt.getTime() <= now || s.user.status !== "ACTIVE") {
+    if (s.expiresAt.getTime() <= now) await db.session.delete({ where: { id: s.id } }).catch(() => {});
+    return null;
+  }
+  if (now - s.lastSeenAt.getTime() > AUTH.SESSION_TOUCH_MINUTES * 60_000) {
+    await db.session.update({ where: { id: s.id }, data: { lastSeenAt: new Date(now) } }).catch(() => {});
+  }
+  const u = s.user;
+  return {
+    id: u.id, role: u.role, officeId: u.officeId, storeId: u.storeId, agencyId: u.agencyId, partnerId: u.partnerId,
+    name: u.name, nickname: u.nickname, email: u.email, wechatId: u.wechatId, sessionId: s.id,
+  };
+}
+
+export async function destroySession(req: NextRequest) {
+  const token = req.cookies.get(COOKIES.session)?.value;
+  if (!token) return;
+  await getDb().session.deleteMany({ where: { tokenHash: hashToken(token) } });
+}
