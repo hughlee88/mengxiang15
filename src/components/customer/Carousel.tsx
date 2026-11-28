@@ -36,7 +36,7 @@ export function Carousel({ items, slideLabel }: { items: CarouselItem[]; slideLa
       >
         {items.map((m, k) =>
           m.kind === "video" ? (
-            <video key={m.id} src={m.url} poster={m.poster ?? undefined} controls muted playsInline preload="metadata" aria-label={m.alt} />
+            <video key={m.id} src={m.url} poster={m.poster ?? undefined} controls muted playsInline preload={k === 0 ? "metadata" : "none"} aria-label={m.alt} />
           ) : (
             // eslint-disable-next-line @next/next/no-img-element -- own /api/media
             <img key={m.id} src={m.url} alt={m.alt} loading={k === 0 ? "eager" : "lazy"} decoding="async" />

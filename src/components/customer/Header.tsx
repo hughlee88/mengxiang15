@@ -26,13 +26,13 @@ export function Header({ locale, active }: { locale: Locale; active: TabKey | nu
         </Link>
         <span className="sp" />
         <LangSwitcher locale={locale} label={tr("lang.label")} names={{ "zh-CN": tr("lang.zh-CN"), ko: tr("lang.ko"), en: tr("lang.en") }} />
-        <Link className="ib" href={`/${locale}/login`} aria-label={tr("nav.login")}>
+        <Link className="ib" href={`/${locale}/login`} prefetch={false} aria-label={tr("nav.login")}>
           <IconUser />
         </Link>
       </div>
       <nav className="tabs" aria-label={tr("nav.tabs")}>
         {TABS.map((tb) => (
-          <Link key={tb.key} href={`/${locale}${tb.path}`} aria-current={active === tb.key ? "page" : undefined}>
+          <Link key={tb.key} href={`/${locale}${tb.path}`} prefetch={false} aria-current={active === tb.key ? "page" : undefined}>
             {tr(`tab.${tb.key}`)}
           </Link>
         ))}

@@ -25,7 +25,7 @@ ARG NODE_VERSION=22
 # Dependency install scripts are re-run in the builder via `npm rebuild`.
 FROM node:${NODE_VERSION}-bookworm-slim AS deps
 WORKDIR /app
-ENV NEXT_TELEMETRY_DISABLED=1
+ENV NEXT_TELEMETRY_DISABLED=1 CHECKPOINT_DISABLE=1
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts --no-audit --no-fund
 
@@ -59,7 +59,7 @@ RUN --mount=type=cache,target=/root/.npm \
 ############################
 FROM node:${NODE_VERSION}-bookworm-slim AS builder
 WORKDIR /app
-ENV NEXT_TELEMETRY_DISABLED=1
+ENV NEXT_TELEMETRY_DISABLED=1 CHECKPOINT_DISABLE=1
 # Placeholder only, so `prisma generate` / config loading does not fail at
 # build time. Not a secret; the real value is supplied at runtime.
 ENV DATABASE_URL=postgresql://build:build@localhost:5432/build

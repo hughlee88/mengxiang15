@@ -38,6 +38,7 @@ jobs:
       # Throwaway CI database only — not a real secret.
       DATABASE_URL: postgresql://ci:ci@localhost:5432/mengxiang15_test
       NEXT_TELEMETRY_DISABLED: "1"
+      CHECKPOINT_DISABLE: "1"
       TZ: Asia/Seoul
     steps:
       - uses: actions/checkout@v4

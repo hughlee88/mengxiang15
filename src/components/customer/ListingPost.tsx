@@ -34,14 +34,14 @@ export function ListingPost({ card, locale, priority }: { card: PublicCard; loca
           <span className="nomedia">{tr("feed.noMedia")}</span>
         )}
         {/* full-cover link above the media so a tap anywhere opens the detail page */}
-        <Link href={href} aria-label={label} style={{ position: "absolute", inset: 0 }} />
+        <Link prefetch={false} href={href} aria-label={label} style={{ position: "absolute", inset: 0 }} />
         {cover?.kind === "video" && <span className="chip">{tr("feed.videoChip")}</span>}
       </div>
       <div className="acts">
-        <Link className="ib" href={href} aria-label={label}>
+        <Link className="ib" href={href} prefetch={false} aria-label={label}>
           <IconChat />
         </Link>
-        <Link className="cta" href={`${href}#intent`}>
+        <Link className="cta" href={`${href}#intent`} prefetch={false}>
           {tr("detail.submitIntent")}
         </Link>
       </div>
@@ -57,7 +57,7 @@ export function ListingPost({ card, locale, priority }: { card: PublicCard; loca
             ))}
           </div>
         )}
-        <Link className="more" href={href}>
+        <Link className="more" href={href} prefetch={false}>
           {tr("feed.more")}
         </Link>
       </div>
