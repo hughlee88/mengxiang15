@@ -1,0 +1,120 @@
+# syntax=docker/dockerfile:1.7
+#
+# mengxiang15 — app + worker image (same image, different command)
+#
+#   docker build -t mengxiang15:local .
+#   docker run --rm -p 3000:3000 --env-file deploy/.env mengxiang15:local
+#
+# Requirements on the app side (not owned by devops):
+#   - next.config.ts must set `output: "standalone"` (build fails with a clear
+#     message otherwise).
+#   - `prisma migrate deploy` runs from this image at deploy time. If `prisma`
+#     and `dotenv` are devDependencies, the prod-deps stage adds them at the
+#     versions pinned in package-lock.json (moving them to "dependencies" is cleaner).
+#
+# NEXT_PUBLIC_* variables are inlined at build time. Pass them as build args
+# if the app ever needs them (none required today).
+
+ARG NODE_VERSION=22
+
+############################
+# 1) deps: full install (dev deps needed for build)
+############################
+# Install scripts are skipped here (only package.json/lock are in this layer,
+# so a root `postinstall: prisma generate` would fail without prisma/).
+# Dependency install scripts are re-run in the builder via `npm rebuild`.
+FROM node:${NODE_VERSION}-bookworm-slim AS deps
+WORKDIR /app
+ENV NEXT_TELEMETRY_DISABLED=1
+COPY package.json package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts --no-audit --no-fund
+
+############################
+# 2) prod-deps: runtime node_modules only (worker, prisma migrate)
+############################
+FROM node:${NODE_VERSION}-bookworm-slim AS prod-deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+# `prisma migrate deploy` runs inside this image at deploy time. It needs the
+# prisma CLI and dotenv (imported by prisma.config.ts). If they are only
+# devDependencies (so not installed above), add them at the exact versions
+# pinned in package-lock.json.
+RUN --mount=type=cache,target=/root/.npm \
+    pkgs="$(node -e ' \
+      const l = require("./package-lock.json").packages || {}; \
+      const out = []; \
+      for (const n of ["prisma", "dotenv"]) { \
+        const p = l["node_modules/" + n]; \
+        const installed = require("fs").existsSync("node_modules/" + n + "/package.json"); \
+        if (p && !installed) out.push(n + "@" + p.version); \
+      } \
+      console.log(out.join(" "));')" \
+ && if [ -n "$pkgs" ]; then echo "adding runtime tools: $pkgs"; \
+      npm install --no-save --omit=dev --ignore-scripts --no-audit --no-fund $pkgs; fi \
+ && if [ -d node_modules/@prisma/engines ]; then npm rebuild @prisma/engines prisma; fi
+
+############################
+# 3) builder: next build (standalone)
+############################
+FROM node:${NODE_VERSION}-bookworm-slim AS builder
+WORKDIR /app
+ENV NEXT_TELEMETRY_DISABLED=1
+# Placeholder only, so `prisma generate` / config loading does not fail at
+# build time. Not a secret; the real value is supplied at runtime.
+ENV DATABASE_URL=postgresql://build:build@localhost:5432/build
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
+RUN npm rebuild
+RUN if [ -f prisma/schema.prisma ] || [ -d prisma/schema ]; then npx --no-install prisma generate; fi
+RUN npm run build
+RUN test -f .next/standalone/server.js || { \
+      echo 'ERROR: .next/standalone/server.js not found.'; \
+      echo 'Add  output: "standalone"  to next.config.ts.'; exit 1; }
+# Stage everything the runtime needs into /out so optional paths
+# (prisma/, prisma.config.ts, worker/) never break a COPY.
+RUN mkdir -p /out/.next /out/public \
+ && cp -a .next/standalone/. /out/ \
+ && cp -a .next/static /out/.next/static \
+ && { [ -d public ] && cp -a public/. /out/public/ || true; } \
+ && { [ -d prisma ] && cp -a prisma /out/prisma || true; } \
+ && { [ -f prisma.config.ts ] && cp -a prisma.config.ts /out/ || true; } \
+ && { [ -d worker ] && cp -a worker /out/worker || true; } \
+ && { [ -d src/server/db/generated ] && mkdir -p /out/src/server/db && cp -a src/server/db/generated /out/src/server/db/generated || true; }
+
+############################
+# 4) runtime
+############################
+FROM node:${NODE_VERSION}-bookworm-slim AS runtime
+WORKDIR /app
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    PORT=3000 \
+    HOSTNAME=0.0.0.0
+
+# ffmpeg: video transcoding/thumbnail in the worker (W3).
+# tini: proper signal handling (graceful shutdown on SIGTERM).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ffmpeg ca-certificates openssl tini \
+ && rm -rf /var/lib/apt/lists/*
+
+# Full production node_modules first (worker, prisma CLI), then the traced
+# standalone output on top (server.js + its node_modules subset).
+# Code stays root-owned (read-only for the app user); only cache/tmp are writable.
+COPY --from=prod-deps /app/node_modules ./node_modules
+COPY --from=builder   /out/ ./
+COPY package.json ./package.json
+
+ARG GIT_SHA=unknown
+ENV APP_VERSION=${GIT_SHA}
+LABEL org.opencontainers.image.revision=${GIT_SHA} \
+      org.opencontainers.image.title="mengxiang15"
+
+# Writable dirs for the non-root user (Next cache, temp files for ffmpeg)
+RUN mkdir -p /app/.next/cache /tmp/media && chown -R node:node /app/.next/cache /tmp/media
+
+USER node
+EXPOSE 3000
+ENTRYPOINT ["/usr/bin/tini", "--"]
+# Worker overrides this (see deploy/docker-compose.yml).
+CMD ["node", "server.js"]

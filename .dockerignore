@@ -1,0 +1,39 @@
+# dependencies / build output (rebuilt inside the image)
+node_modules
+.next
+out
+build
+coverage
+*.tsbuildinfo
+
+# VCS / editor / agent files
+.git
+.gitignore
+.github
+.claude
+.vscode
+.idea
+.DS_Store
+
+# secrets — never bake into an image
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# not part of the app image
+demo
+storage
+media
+index.html
+.nojekyll
+docs
+deploy
+HANDOFF.md
+PROGRESS.md
+test-results
+playwright-report
+Dockerfile
+.dockerignore
+npm-debug.log*

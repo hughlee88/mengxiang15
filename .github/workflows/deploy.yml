@@ -1,0 +1,138 @@
+name: Deploy
+
+# Inert until the server exists: every job is guarded by
+#   repository variable DEPLOY_ENABLED == 'true'
+# (Settings > Secrets and variables > Actions > Variables).
+#
+# Repository VARIABLES (not secret):
+#   DEPLOY_ENABLED   'true' to turn deploys on
+#   REGISTRY         e.g. <registry-name>.kr.ncr.ntruss.com   (NCP Container Registry)
+#   IMAGE_NAME       optional, default mengxiang15
+#   DEPLOY_PORT      optional, default 22
+#   DEPLOY_PATH      optional, default /opt/mengxiang15
+# Repository SECRETS (environment "production" recommended):
+#   REGISTRY_USERNAME / REGISTRY_PASSWORD   NCP sub-account API access key / secret key (push-only scope)
+#   DEPLOY_HOST, DEPLOY_USER                server public IP/hostname, deploy user
+#   DEPLOY_SSH_KEY                          private key (ed25519) for DEPLOY_USER, deploy-only
+#   DEPLOY_KNOWN_HOSTS                      output of: ssh-keyscan -t ed25519 <host>  (verify fingerprint!)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "deploy = build+deploy this commit; redeploy = deploy an existing tag; rollback = previous tag"
+        type: choice
+        options: [deploy, redeploy, rollback]
+        default: deploy
+      tag:
+        description: "Image tag for redeploy/rollback (git SHA). Empty rollback = previous tag."
+        required: false
+        default: ""
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ${{ vars.REGISTRY }}/${{ vars.IMAGE_NAME || 'mengxiang15' }}
+  DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/mengxiang15' }}
+
+jobs:
+  ci:
+    if: vars.DEPLOY_ENABLED == 'true' && (github.event_name == 'push' || inputs.action == 'deploy')
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: ci
+    if: vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: echo "tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ vars.REGISTRY }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          # Immutable SHA tag is what gets deployed (and rolled back to).
+          # "main" is a moving convenience tag only.
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}
+            ${{ env.IMAGE }}:main
+          build-args: GIT_SHA=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+
+  deploy:
+    needs: [build]
+    # Runs after a successful build, or directly for redeploy/rollback.
+    if: >-
+      always() && vars.DEPLOY_ENABLED == 'true' &&
+      (needs.build.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' && inputs.action != 'deploy'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up SSH
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host server
+            HostName ${{ secrets.DEPLOY_HOST }}
+            User ${{ secrets.DEPLOY_USER }}
+            Port ${{ vars.DEPLOY_PORT || '22' }}
+            IdentityFile ~/.ssh/id_deploy
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+          EOF
+
+      - name: Sync deploy files (never touches the server .env)
+        run: |
+          scp deploy/docker-compose.yml deploy/Caddyfile deploy/deploy.sh deploy/backup.sh deploy/.env.example \
+              "server:${DEPLOY_PATH}/"
+          ssh server "chmod +x ${DEPLOY_PATH}/deploy.sh ${DEPLOY_PATH}/backup.sh"
+
+      - name: Deploy / rollback on server
+        env:
+          ACTION: ${{ inputs.action || 'deploy' }}
+          INPUT_TAG: ${{ inputs.tag }}
+          BUILT_TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for t in "$INPUT_TAG" "$BUILT_TAG"; do
+            [ -z "$t" ] || [[ "$t" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || { echo "invalid tag: $t"; exit 1; }
+          done
+          case "$ACTION" in
+            deploy)   ssh server "${DEPLOY_PATH}/deploy.sh deploy ${BUILT_TAG}" ;;
+            redeploy) test -n "$INPUT_TAG" || { echo "tag is required for redeploy"; exit 1; }
+                      ssh server "${DEPLOY_PATH}/deploy.sh deploy ${INPUT_TAG}" ;;
+            rollback) ssh server "${DEPLOY_PATH}/deploy.sh rollback ${INPUT_TAG}" ;;
+          esac
+          ssh server "${DEPLOY_PATH}/deploy.sh status"
+
+      - name: Clean up key
+        if: always()
+        run: rm -f ~/.ssh/id_deploy

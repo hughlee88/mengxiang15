@@ -1,0 +1,92 @@
+name: CI
+
+# Does not touch GitHub Pages: Pages deploys the main branch root
+# ("Deploy from a branch") independently of this workflow.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_call: {}   # reused by deploy.yml so deploys only happen after CI passes
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: mengxiang15_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ci -d mengxiang15_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      # Throwaway CI database only — not a real secret.
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/mengxiang15_test
+      NEXT_TELEMETRY_DISABLED: "1"
+      TZ: Asia/Seoul
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Prisma generate + migrate (if schema exists)
+        run: |
+          if [ -f prisma/schema.prisma ] || [ -d prisma/schema ]; then
+            npx --no-install prisma generate
+            if [ -d prisma/migrations ]; then
+              npx --no-install prisma migrate deploy
+            else
+              echo "no prisma/migrations yet; skipping migrate deploy"
+            fi
+          else
+            echo "no prisma schema yet; skipping"
+          fi
+
+      - name: Lint
+        run: npm run lint --if-present
+
+      - name: Typecheck
+        run: npm run typecheck --if-present
+
+      - name: Test
+        run: npm run test --if-present
+
+      - name: Build
+        run: npm run build
+
+  docker:
+    # Catches Dockerfile breakage early. Builds only; nothing is pushed.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: mengxiang15:ci
+          build-args: GIT_SHA=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

@@ -1,0 +1,128 @@
+# mengxiang15 — single-server stack (NCP Server, KR region)
+#
+# Always run through deploy/deploy.sh, or with both env files:
+#   docker compose --env-file .env --env-file release.env up -d
+#
+#   .env         secrets + settings (from deploy/.env.example, chmod 600, never committed)
+#   release.env  APP_TAG=<image tag currently deployed>  (written by deploy.sh)
+#
+# Profiles:
+#   db  -> run PostgreSQL 16 on this server (production default, see README).
+#          Set COMPOSE_PROFILES=db in .env. Remove it when using NCP Cloud DB.
+
+name: mengxiang15
+
+x-app-common: &app-common
+  image: ${APP_IMAGE:?set APP_IMAGE in .env}:${APP_TAG:?set APP_TAG (release.env)}
+  restart: unless-stopped
+  init: false            # tini is the image ENTRYPOINT
+  env_file:
+    - .env
+  environment:
+    NODE_ENV: production
+    TZ: Asia/Seoul
+  networks: [internal]
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "10"
+  depends_on:
+    postgres:
+      condition: service_healthy
+      required: false    # postgres only exists with the `db` profile
+
+services:
+  app:
+    <<: *app-common
+    command: ["node", "server.js"]
+    expose: ["3000"]
+    stop_grace_period: 30s
+    healthcheck:
+      # Requires a GET ${HEALTHCHECK_PATH} route that returns 200 (ask backend: /api/health).
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000'+(process.env.HEALTHCHECK_PATH||'/api/health')).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # W3: background worker (pg-boss + ffmpeg). Same image, different command.
+  # Enable when the worker entrypoint exists, e.g. by adding `worker` to COMPOSE_PROFILES.
+  worker:
+    <<: *app-common
+    profiles: ["worker"]
+    # command: ["node", "worker/index.js"]   # W3 — set the real entrypoint here
+    command: ["node", "-e", "console.error('worker not implemented yet (W3)'); process.exit(1)"]
+    stop_grace_period: 60s   # let an in-flight ffmpeg job finish or be re-queued
+    tmpfs:
+      - /tmp/media:size=2g,uid=1000,gid=1000
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"   # HTTP/3
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data        # certificates — keep this volume
+      - caddy_config:/config
+      - caddy_logs:/var/log/caddy
+    networks: [internal]
+    depends_on:
+      app:
+        condition: service_started
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["db"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mengxiang15}
+      POSTGRES_USER: ${POSTGRES_USER:-mengxiang15}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}   # required with the db profile (postgres refuses to start if empty)
+      TZ: Asia/Seoul
+      PGTZ: Asia/Seoul
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - max_connections=100
+      - -c
+      - log_min_duration_statement=1000
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # No published port: reachable only from the compose network.
+    networks: [internal]
+    shm_size: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+networks:
+  internal:
+    # Fixed name so deploy/backup.sh can attach its one-off containers.
+    name: mengxiang15_net
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
+  caddy_logs:
