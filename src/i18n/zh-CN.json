@@ -77,6 +77,7 @@
   "detail.distance": "距梦想大厦 {km} km · 开车约 {min} 分钟",
   "detail.landReport": "如需开发可能性法规审查报告及投资价值意见书，可另行付费申请。",
   "detail.notFound": "房源不存在或已下架。",
+  "detail.askBroker": "请咨询中介",
   "detail.submitIntent": "提交意向",
   "detail.intentHint": "不需要付款，也不代表签约。中文顾问会通过微信联系您。",
   "intent.soonTitle": "意向表即将开放",

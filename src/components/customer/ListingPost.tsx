@@ -10,7 +10,9 @@ export function ListingPost({ card, locale, priority }: { card: PublicCard; loca
   const tr = translator(locale);
   const href = `/${locale}/listings/${card.id}`;
   const [p1, p2] = priceLine(card, tr);
-  const office = card.officeName || tr("feed.partnerOffice");
+  // translated office name; Korean official name when the translation is missing
+  const office = card.officeName || card.officeNameOriginal || tr("feed.partnerOffice");
+  const officeLang = card.officeName ? undefined : card.officeNameOriginal ? "ko" : undefined;
   const where = card.sec === "estate" && card.km ? " · " + tr("feed.kmFromTower", { km: card.km }) : "";
   const title = card.text.title;
   const cover = card.cover;
@@ -20,7 +22,7 @@ export function ListingPost({ card, locale, priority }: { card: PublicCard; loca
       <header className="ph">
         <span className="av" aria-hidden="true">{office.slice(0, 1)}</span>
         <div>
-          <b>{office}</b>
+          <b lang={officeLang}>{office}</b>
           <small>{subLabel(card, tr)}{where}</small>
         </div>
       </header>

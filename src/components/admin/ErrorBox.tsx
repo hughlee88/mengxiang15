@@ -5,7 +5,8 @@ import { fieldLabel } from "./labels";
 
 /**
  * Shows a server error in Korean. Server messages are already Korean; details are expanded:
- *  FORBIDDEN details.fields → field labels · LEGAL_INCOMPLETE details.missing → list · VALIDATION issues → per field
+ *  FORBIDDEN details.fields → field labels · LEGAL_INCOMPLETE / TRANSLATION_INCOMPLETE details.missing → list ·
+ *  VALIDATION issues → per field
  */
 export function ErrorBox({ error }: { error: unknown }) {
   if (!error) return null;
@@ -21,6 +22,9 @@ export function ErrorBox({ error }: { error: unknown }) {
     );
   } else if (error.code === "LEGAL_INCOMPLETE" && d && !Array.isArray(d) && Array.isArray(d.missing)) {
     return <MissingList items={d.missing as { key: string; label: string }[]} title="승인할 수 없습니다 · 미입력 법정 표시 항목" />;
+  } else if (error.code === "TRANSLATION_INCOMPLETE" && d && !Array.isArray(d) && Array.isArray(d.missing)) {
+    const items = (d.missing as { key: string; label: string; source?: string }[]).map((m) => ({ key: m.key, label: m.source ? `${m.label} — ${m.source}` : m.label }));
+    return <MissingList items={items} title="공개할 수 없습니다 · 번역되지 않은 항목" />;
   } else if (error.code === "VALIDATION" && Array.isArray(d)) {
     extra = (
       <ul>
@@ -40,10 +44,11 @@ export function ErrorBox({ error }: { error: unknown }) {
   );
 }
 
-export function MissingList({ items, title }: { items: { key: string; label: string }[]; title: string }) {
+/** `live=false` for a standing checklist that changes while typing (no alert announcements). */
+export function MissingList({ items, title, live = true }: { items: { key: string; label: string }[]; title: string; live?: boolean }) {
   if (!items.length) return null;
   return (
-    <div className="missing" role="alert">
+    <div className="missing" role={live ? "alert" : undefined}>
       <b>{title} ({items.length})</b>
       <ul>{items.map((m) => <li key={m.key}>{m.label}</li>)}</ul>
     </div>

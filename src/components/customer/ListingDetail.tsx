@@ -17,7 +17,8 @@ import { LangSwitcher } from "./LangSwitcher";
 import { priceLine, subLabel } from "./format";
 import type { PublicListing } from "./types";
 
-type Row = [label: string, value: string];
+/** value "" → row hidden · original → Korean official text shown in parentheses (zh-CN / en) */
+type Row = [label: string, value: string, original?: string];
 
 export function DetailHeader({ locale }: { locale: Locale }) {
   const tr = translator(locale);
@@ -42,10 +43,20 @@ function Kv({ rows }: { rows: Row[] }) {
   if (!r.length) return null;
   return (
     <dl className="kv">
-      {r.map(([k, v]) => (
+      {r.map(([k, v, orig]) => (
         <div key={k} style={{ display: "contents" }}>
           <dt>{k}</dt>
-          <dd>{v}</dd>
+          <dd>
+            {orig && v !== orig ? (
+              <>
+                {v} <span className="orig" lang="ko">({orig})</span>
+              </>
+            ) : orig ? (
+              <span lang="ko">{orig}</span>
+            ) : (
+              v
+            )}
+          </dd>
         </div>
       ))}
     </dl>
@@ -64,7 +75,21 @@ function enumLabel(locale: Locale, table: Record<string, { ko: string; zh: strin
   return translator(locale)(`${prefix}.${v}` as MsgKey);
 }
 
+/**
+ * Free-text value for the customer language (server already localized it):
+ *  - translation + Korean original for official text (legal.addr, office.*) → "value (original)"
+ *  - translation missing: official text → the original only; anything else → "ask the broker" placeholder
+ */
+function textCell(l: PublicListing, key: string, v: string | number | null | undefined, tr: ReturnType<typeof translator>): [string, string?] {
+  const orig = (l.originals as Record<string, string>)[key];
+  const val = v === null || v === undefined ? "" : String(v);
+  if (orig) return [val || orig, orig];
+  if (!val && l.untranslated.includes(key)) return [tr("detail.askBroker")];
+  return [val];
+}
+
 function legalRows(l: PublicListing, locale: Locale): Row[] {
+  const tr = translator(locale);
   const g = l.legal;
   const building = l.ptype !== "land";
   const sale = g.dealType === "SALE";
@@ -77,6 +102,7 @@ function legalRows(l: PublicListing, locale: Locale): Row[] {
       else if (f.key === "dealType") s = enumLabel(locale, DEAL_TYPES, "deal", g.dealType);
       else if (f.key === "direction") s = enumLabel(locale, DIRECTIONS, "dir", g.direction);
       else if (f.type === "money") s = v === null || v === undefined ? "" : formatWon(v as number);
+      else if (f.type === "t") return [fieldLabel(locale, f, `legal.${f.key}`), ...textCell(l, `legal.${f.key}`, v as string | null, tr)];
       else s = v === null || v === undefined ? "" : String(v);
       return [fieldLabel(locale, f, `legal.${f.key}`), s];
     });
@@ -108,6 +134,7 @@ export async function ListingDetail({ locale, id }: { locale: Locale; id: string
   const cats = mediaCategoriesFor(l).filter((k) => !["main", "extra", "defects"].includes(k) && (l.sec === "rent" || !k.startsWith("map")));
   const carousel: CarouselItem[] = (videos.length ? videos : cats.flatMap(by)).map((m) => ({
     id: m.id, kind: m.kind as "photo" | "video", url: m.url, poster: m.thumbUrl ?? firstPhoto, alt: `${title} · ${mediaLabel(l, m.category as MediaCategory, locale)}`,
+    caption: m.kind === "photo" ? mediaLabel(l, m.category as MediaCategory, locale) : undefined,
   }));
   const groups: GalleryGroup[] = videos.length
     ? cats
@@ -131,7 +158,11 @@ export async function ListingDetail({ locale, id }: { locale: Locale; id: string
     l.sec === "estate"
       ? estFieldsFor(l)
           .filter((f) => f.key !== "km" && f.key !== "min")
-          .map((f): Row => [fieldLabel(locale, f, `est.${f.key}` as MsgKey), E[f.key] === undefined ? "" : f.key === "landArea" ? `${E[f.key]}㎡` : String(E[f.key])])
+          .map((f): Row =>
+            f.type === "t"
+              ? [fieldLabel(locale, f, `est.${f.key}` as MsgKey), ...textCell(l, `est.${f.key}`, E[f.key], tr)]
+              : [fieldLabel(locale, f, `est.${f.key}` as MsgKey), E[f.key] === undefined ? "" : f.key === "landArea" ? `${E[f.key]}㎡` : String(E[f.key])],
+          )
       : [];
 
   return (
@@ -195,7 +226,13 @@ export async function ListingDetail({ locale, id }: { locale: Locale; id: string
           <h2>{tr("detail.legal")}</h2>
           <Kv rows={legalRows(l, locale)} />
           <h3>{tr("detail.office")}</h3>
-          <Kv rows={OFFICE_FIELDS.map((f): Row => [fieldLabel(locale, f, `office.${f.key}`), l.office[f.key] ?? ""])} />
+          <Kv
+            rows={OFFICE_FIELDS.map((f): Row =>
+              f.key === "name" || f.key === "addr" || f.key === "brokerName"
+                ? [fieldLabel(locale, f, `office.${f.key}`), ...textCell(l, `office.${f.key}`, l.office[f.key], tr)]
+                : [fieldLabel(locale, f, `office.${f.key}`), l.office[f.key] ?? ""],
+            )}
+          />
           <p className="fine" style={{ marginTop: 8 }}>{tr("detail.legalFoot")}</p>
         </section>
       </main>

@@ -126,6 +126,7 @@ export function ListingList() {
                     <span className={`bd ${r.status}`}>{STATUS_KO[r.status]}</span>
                     {r.missingLegalCount > 0 && <span className="bd miss">법정 표시 미입력 {r.missingLegalCount}</span>}
                     <span className={`bd ${r.zhReviewStatus === "published" ? "pub" : ""}`}>중국어 {r.zhReviewStatus ? REVIEW_KO[r.zhReviewStatus] : "없음"}</span>
+                    {r.zhStale && <span className="bd pending">중국어 원문 변경됨 · 재검수 필요</span>}
                     {r.rejectReason && r.status === "draft" && <span className="bd miss">반려됨</span>}
                   </div>
                 </div>

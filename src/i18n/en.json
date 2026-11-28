@@ -77,6 +77,7 @@
   "detail.distance": "{km} km from Dream Tower · about {min} min by car",
   "detail.landReport": "A legal development-feasibility review and an investment-value opinion are available for a separate fee.",
   "detail.notFound": "This listing does not exist or is no longer available.",
+  "detail.askBroker": "Ask the broker",
   "detail.submitIntent": "Send interest",
   "detail.intentHint": "No payment and no contract. An adviser will contact you on WeChat.",
   "intent.soonTitle": "Interest form coming soon",

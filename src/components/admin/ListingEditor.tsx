@@ -13,7 +13,8 @@ import { api, ApiErr } from "./api";
 import { ErrorBox, MissingList } from "./ErrorBox";
 import { SEC_KO, STATUS_KO } from "./labels";
 import { MediaManager } from "./MediaManager";
-import { TranslationPanel } from "./TranslationPanel";
+import { StaleBadge, TranslationPanel } from "./TranslationPanel";
+import { FlashProvider, useFlash } from "./flash";
 import { useMe } from "./StaffShell";
 
 export type StaffListing = ReturnType<typeof toStaffListing>;
@@ -61,7 +62,6 @@ function toApi(type: string, label: string, v: string): unknown {
 export function ListingEditor({ id }: { id: string }) {
   const [l, setL] = useState<StaffListing | null>(null);
   const [loadErr, setLoadErr] = useState<unknown>(null);
-  const [flash, setFlash] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     try {
@@ -84,10 +84,15 @@ export function ListingEditor({ id }: { id: string }) {
     );
   }
   if (!l) return <div className="empty" role="status">불러오는 중…</div>;
-  return <EditorBody key={l.updatedAt} l={l} onChange={setL} flash={flash} setFlash={setFlash} />;
+  // success messages live in FlashProvider, outside the subtree that remounts on every save (key=updatedAt)
+  return (
+    <FlashProvider>
+      <EditorBody key={l.updatedAt} l={l} onChange={setL} />
+    </FlashProvider>
+  );
 }
 
-function EditorBody({ l, onChange, flash, setFlash }: { l: StaffListing; onChange: (l: StaffListing) => void; flash: string | null; setFlash: (s: string | null) => void }) {
+function EditorBody({ l, onChange }: { l: StaffListing; onChange: (l: StaffListing) => void }) {
   const me = useMe();
   const groups = new Set(l.editableGroups);
   const can = (g: string) => groups.has(g as never);
@@ -96,8 +101,7 @@ function EditorBody({ l, onChange, flash, setFlash }: { l: StaffListing; onChang
   const [ko, setKo] = useState({ title: l.i18n.ko?.title ?? "", desc: l.i18n.ko?.desc ?? "", tags: (l.i18n.ko?.tags ?? []).join(", ") });
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<unknown>(null);
-  const ok = flash;
-  const setOk = setFlash;
+  const [ok, setOk] = useFlash("editor");
   const building = l.ptype !== "land";
   const title = l.i18n.ko?.title || l.i18n["zh-CN"]?.title || "(제목 없음)";
   const kindLabel = l.sec === "rent" ? "임대" : PROPERTY_TYPES[l.ptype as PropertyType]?.ko ?? "부동산";
@@ -211,6 +215,7 @@ function EditorBody({ l, onChange, flash, setFlash }: { l: StaffListing; onChang
             <span className={`bd ${l.status}`}>{STATUS_KO[l.status]}</span>
             <span className="bd">{l.sec === "rent" ? SEC_KO.rent : `${SEC_KO.estate} · ${kindLabel}`}</span>
             <span className="bd">{l.id}</span>
+            <StaleBadge show={!!(l.i18n["zh-CN"]?.stale || l.i18n.en?.stale || l.officeI18n["zh-CN"]?.stale || l.officeI18n.en?.stale)} />
           </div>
         </div>
       </div>
@@ -295,7 +300,13 @@ function EditorBody({ l, onChange, flash, setFlash }: { l: StaffListing; onChang
         </section>
       )}
 
-      <TranslationPanel l={l} canTranslate={can("i18n:translation")} canReview={can("i18n:review")} onChange={onChange} />
+      <TranslationPanel
+        l={l}
+        canTranslate={can("i18n:translation")}
+        canReview={can("i18n:review")}
+        canTranslateOffice={me.permissions.includes("office:i18n:translate")}
+        onChange={onChange}
+      />
     </>
   );
 }
@@ -305,7 +316,7 @@ function StatusPanel({ l, role, onChange }: { l: StaffListing; role: string; onC
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
   const [reason, setReason] = useState("");
-  const [msg, setMsg] = useState<string | null>(null);
+  const [msg, setMsg] = useFlash("status");
 
   async function act(action: string, label: string) {
     setErr(null);

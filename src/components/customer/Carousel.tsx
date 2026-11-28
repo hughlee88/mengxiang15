@@ -8,6 +8,8 @@ export interface CarouselItem {
   url: string;
   poster: string | null;
   alt: string;
+  /** visible category label for photo slides ("建筑外观") */
+  caption?: string;
 }
 
 /**
@@ -38,8 +40,11 @@ export function Carousel({ items, slideLabel }: { items: CarouselItem[]; slideLa
           m.kind === "video" ? (
             <video key={m.id} src={m.url} poster={m.poster ?? undefined} controls muted playsInline preload={k === 0 ? "metadata" : "none"} aria-label={m.alt} />
           ) : (
-            // eslint-disable-next-line @next/next/no-img-element -- own /api/media
-            <img key={m.id} src={m.url} alt={m.alt} loading={k === 0 ? "eager" : "lazy"} decoding="async" />
+            <figure key={m.id}>
+              {/* eslint-disable-next-line @next/next/no-img-element -- own /api/media */}
+              <img src={m.url} alt={m.alt} loading={k === 0 ? "eager" : "lazy"} decoding="async" />
+              {m.caption && <figcaption className="chip" aria-hidden="true">{m.caption}</figcaption>}
+            </figure>
           ),
         )}
       </div>
