@@ -419,8 +419,35 @@ model BrokerOffice {
   users     User[]
   listings  Listing[]
   inquiries Inquiry[]
+  i18n      OfficeI18n[]
 
   @@map("broker_offices")
+}
+
+/// Translations of the office's free-text display fields (name, addr, brokerName). Korean raw values on
+/// broker_offices stay the official (legal) text; zh-CN/en are edited by ADMIN/INTERPRETER and shown to
+/// customers only when published. `ko` rows are never stored (ko uses the raw values).
+model OfficeI18n {
+  id              String            @id @default(cuid())
+  officeId        String            @map("office_id")
+  lang            Lang
+  name            String            @default("")
+  addr            String            @default("")
+  brokerName      String            @default("") @map("broker_name")
+  source          TranslationSource @default(human)
+  reviewStatus    ReviewStatus      @default(draft) @map("review_status")
+  reviewedBy      String?           @map("reviewed_by")
+  reviewedAt      DateTime?         @map("reviewed_at")
+  /// set when the Korean source (office name/addr/brokerName) changed after this row was reviewed; cleared on re-save
+  sourceChangedAt DateTime?         @map("source_changed_at")
+  updatedBy       String?           @map("updated_by")
+  createdAt       DateTime          @default(now()) @map("created_at")
+  updatedAt       DateTime          @updatedAt @map("updated_at")
+
+  office BrokerOffice @relation(fields: [officeId], references: [id], onDelete: Cascade)
+
+  @@unique([officeId, lang])
+  @@map("office_i18n")
 }
 
 model Listing {
@@ -481,19 +508,25 @@ model Listing {
 }
 
 model ListingI18n {
-  id           String            @id @default(cuid())
-  listingId    String            @map("listing_id")
-  lang         Lang
-  title        String            @default("")
-  desc         String            @default("")
-  tags         String[]          @default([])
-  source       TranslationSource @default(original)
-  reviewStatus ReviewStatus      @default(draft) @map("review_status")
-  reviewedBy   String?           @map("reviewed_by")
-  reviewedAt   DateTime?         @map("reviewed_at")
-  updatedBy    String?           @map("updated_by")
-  createdAt    DateTime          @default(now()) @map("created_at")
-  updatedAt    DateTime          @updatedAt @map("updated_at")
+  id              String            @id @default(cuid())
+  listingId       String            @map("listing_id")
+  lang            Lang
+  title           String            @default("")
+  desc            String            @default("")
+  tags            String[]          @default([])
+  /// zh-CN/en only: translations of the listing's free-text legal/est values, e.g. {"addr": "...", "mgmtItems": "...",
+  /// "est.nearby": "..."} (keys: src/lib/translatable.ts). Published together with title/desc. ko rows keep {}.
+  fields          Json              @default("{}")
+  source          TranslationSource @default(original)
+  reviewStatus    ReviewStatus      @default(draft) @map("review_status")
+  reviewedBy      String?           @map("reviewed_by")
+  reviewedAt      DateTime?         @map("reviewed_at")
+  /// set when the Korean source (ko title/desc/tags or free-text legal/est values) changed after this row was
+  /// reviewed/published. The row stays published; staff UI shows it as stale. Cleared when ADMIN/INTERPRETER re-saves.
+  sourceChangedAt DateTime?         @map("source_changed_at")
+  updatedBy       String?           @map("updated_by")
+  createdAt       DateTime          @default(now()) @map("created_at")
+  updatedAt       DateTime          @updatedAt @map("updated_at")
 
   listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
 

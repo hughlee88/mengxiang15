@@ -35,17 +35,24 @@ interface SeedListing {
   id: string;
   status: "approved" | "pending";
   area: "nohyeong" | "yeon" | "other";
+  /** broker's Korean original (listing_i18n ko row, source=original — stays draft; public ko uses it directly) */
+  ko: { title: string; desc: string; tags: string[] };
   zh: { title: string; desc: string; tags: string[] };
+  /** zh-CN translations of the Korean free-text legal values (listing_i18n.fields) */
+  zhFields: Record<string, string>;
   legal: Omit<Prisma.ListingUncheckedCreateInput, "sec" | "officeId" | "createdBy">;
   media: SeedMedia[];
 }
 
-// Derived from demo/index.html seeds r1–r4 (values kept as in the demo, incl. Chinese text fields).
+// Derived from demo/index.html seeds r1–r4. Raw free-text legal values are KOREAN (as brokers type them);
+// zh-CN translations live in listing_i18n.fields and are published with the zh-CN text.
 const LISTINGS: SeedListing[] = [
   {
     id: "seed_r1", status: "approved", area: "nohyeong",
+    ko: { title: "노형동 풀옵션 원룸(분리형)", desc: "조용한 분리형 원룸입니다. 침실과 거실이 분리되어 있고 주방에서 요리할 수 있습니다. 1층에 편의점이 있고 드림타워까지 걸어서 약 8분입니다.", tags: ["드림타워 도보 8분", "취사 가능", "세탁기"] },
     zh: { title: "老衡洞 精装一居室", desc: "安静的精装一居室，卧室和客厅分开，厨房可做饭。楼下有便利店，步行到梦想大厦约 8 分钟。", tags: ["步行8分钟到梦想大厦", "可做饭", "洗衣机"] },
-    legal: { addr: "济州市 老衡洞（示例）", areaM2: "33", objType: "MULTI_HOUSEHOLD", dealType: "MONTHLY", deposit: BigInt(1000000), rent: BigInt(850000), mgmtFee: BigInt(70000), mgmtItems: "水费、网络", floorsTotal: 8, floor: "6楼", approvalDate: new Date("2016-05-20"), direction: "S", rooms: 1, baths: 1, moveIn: "12月1日起", parking: "1辆", minMonths: 1, maxPeople: 2, extraOk: true, extraFee: BigInt(150000), penalty: BigInt(300000) },
+    zhFields: { addr: "济州市 老衡洞（示例）", mgmtItems: "水费、网络", floor: "6楼", moveIn: "12月1日起", parking: "1辆" },
+    legal: { addr: "제주시 노형동 (예시)", areaM2: "33", objType: "MULTI_HOUSEHOLD", dealType: "MONTHLY", deposit: BigInt(1000000), rent: BigInt(850000), mgmtFee: BigInt(70000), mgmtItems: "수도, 인터넷", floorsTotal: 8, floor: "6층", approvalDate: new Date("2016-05-20"), direction: "S", rooms: 1, baths: 1, moveIn: "12월 1일부터", parking: "1대", minMonths: 1, maxPeople: 2, extraOk: true, extraFee: BigInt(150000), penalty: BigInt(300000) },
     media: [
       { cat: "main", file: "r1.mp4" }, { cat: "room", file: "r1-1.jpg" }, { cat: "living", file: "r1-2.jpg" }, { cat: "view", file: "r1-3.jpg" }, { cat: "items", file: "r1-2.jpg" },
       { cat: "defects", file: "r1-3.jpg", lv: "minor", note: "窗框有轻微划痕" }, { cat: "defects", file: "r1-2.jpg", lv: "moderate", note: "沙发扶手有磨损" },
@@ -53,27 +60,35 @@ const LISTINGS: SeedListing[] = [
   },
   {
     id: "seed_r2", status: "approved", area: "nohyeong",
+    ko: { title: "노형동 조용한 원룸", desc: "혼자 살기 좋은 원룸으로 욕실이 따로 있고 드림타워와 가장 가깝습니다. 주변에 식당과 마트가 많습니다.", tags: ["드림타워 도보 6분", "개별 욕실"] },
     zh: { title: "老衡洞 安静单间", desc: "一个人住刚刚好的单间，独立卫浴，离梦想大厦最近。附近餐厅和超市多。", tags: ["步行6分钟到梦想大厦", "独立卫浴"] },
-    legal: { addr: "济州市 老衡洞（示例）", areaM2: "20", objType: "MULTI_HOUSEHOLD", dealType: "MONTHLY", deposit: BigInt(500000), rent: BigInt(650000), mgmtFee: BigInt(50000), mgmtItems: "水费", floorsTotal: 5, floor: "3楼", approvalDate: new Date("2012-09-01"), direction: "E", rooms: 1, baths: 1, moveIn: "随时", parking: "无", minMonths: 1, maxPeople: 1, extraOk: false, extraFee: null, penalty: BigInt(200000) },
+    zhFields: { addr: "济州市 老衡洞（示例）", mgmtItems: "水费", floor: "3楼", moveIn: "随时", parking: "无" },
+    legal: { addr: "제주시 노형동 (예시)", areaM2: "20", objType: "MULTI_HOUSEHOLD", dealType: "MONTHLY", deposit: BigInt(500000), rent: BigInt(650000), mgmtFee: BigInt(50000), mgmtItems: "수도", floorsTotal: 5, floor: "3층", approvalDate: new Date("2012-09-01"), direction: "E", rooms: 1, baths: 1, moveIn: "즉시 입주", parking: "없음", minMonths: 1, maxPeople: 1, extraOk: false, extraFee: null, penalty: BigInt(200000) },
     media: [{ cat: "main", file: "r2.mp4" }, { cat: "room", file: "r2-1.jpg" }, { cat: "living", file: "r2-2.jpg" }, { cat: "view", file: "r2-3.jpg" }, { cat: "items", file: "r2-2.jpg" }],
   },
   {
     id: "seed_r3", status: "approved", area: "yeon",
+    ko: { title: "연동 투룸 아파트", desc: "친구나 가족이 함께 살기 좋은 투룸입니다. 방 2개와 거실, 엘리베이터가 있습니다. 연동 상권에 식당이 많습니다.", tags: ["2~3인 적합", "엘리베이터", "취사 가능"] },
     zh: { title: "莲洞 两居室公寓", desc: "朋友或家人一起住的两居室，两间卧室加客厅，带电梯。莲洞商圈餐厅多。", tags: ["适合2–3人", "有电梯", "可做饭"] },
-    legal: { addr: "济州市 莲洞（示例）", areaM2: "52", objType: "MULTIPLEX", dealType: "MONTHLY", deposit: BigInt(1500000), rent: BigInt(1100000), mgmtFee: BigInt(90000), mgmtItems: "水费、网络、公共电费", floorsTotal: 10, floor: "9楼", approvalDate: new Date("2018-03-15"), direction: "SW", rooms: 2, baths: 1, moveIn: "12月10日起", parking: "1辆", minMonths: 1, maxPeople: 3, extraOk: true, extraFee: BigInt(100000), penalty: BigInt(300000) },
+    zhFields: { addr: "济州市 莲洞（示例）", mgmtItems: "水费、网络、公共电费", floor: "9楼", moveIn: "12月10日起", parking: "1辆" },
+    legal: { addr: "제주시 연동 (예시)", areaM2: "52", objType: "MULTIPLEX", dealType: "MONTHLY", deposit: BigInt(1500000), rent: BigInt(1100000), mgmtFee: BigInt(90000), mgmtItems: "수도, 인터넷, 공용 전기", floorsTotal: 10, floor: "9층", approvalDate: new Date("2018-03-15"), direction: "SW", rooms: 2, baths: 1, moveIn: "12월 10일부터", parking: "1대", minMonths: 1, maxPeople: 3, extraOk: true, extraFee: BigInt(100000), penalty: BigInt(300000) },
     media: [{ cat: "main", file: "r3.mp4" }, { cat: "room", file: "r3-1.jpg" }, { cat: "living", file: "r3-2.jpg" }, { cat: "view", file: "r3-3.jpg" }, { cat: "items", file: "r3-2.jpg" }],
   },
   {
     id: "seed_r4", status: "approved", area: "other",
+    ko: { title: "도두동 햇살 좋은 원룸", desc: "남향 원룸으로 낮에 햇빛이 잘 듭니다. 건물 앞에 버스 정류장이 있어 공항과 시내 가기 편합니다.", tags: ["남향", "버스 정류장 근처"] },
     zh: { title: "道头洞 阳光单间", desc: "朝南单间，白天阳光好。公交站在楼下，去机场和市区都方便。", tags: ["朝南", "近公交"] },
-    legal: { addr: "济州市 道头洞（示例）", areaM2: "23", objType: "MULTI_HOUSEHOLD", dealType: "MONTHLY", deposit: BigInt(1000000), rent: BigInt(700000), mgmtFee: BigInt(60000), mgmtItems: "水费、网络", floorsTotal: 6, floor: "5楼", approvalDate: new Date("2015-11-02"), direction: "S", rooms: 1, baths: 1, moveIn: "随时", parking: "无", minMonths: 2, maxPeople: 1, extraOk: false, extraFee: null, penalty: BigInt(200000) },
+    zhFields: { addr: "济州市 道头洞（示例）", mgmtItems: "水费、网络", floor: "5楼", moveIn: "随时", parking: "无" },
+    legal: { addr: "제주시 도두동 (예시)", areaM2: "23", objType: "MULTI_HOUSEHOLD", dealType: "MONTHLY", deposit: BigInt(1000000), rent: BigInt(700000), mgmtFee: BigInt(60000), mgmtItems: "수도, 인터넷", floorsTotal: 6, floor: "5층", approvalDate: new Date("2015-11-02"), direction: "S", rooms: 1, baths: 1, moveIn: "즉시 입주", parking: "없음", minMonths: 2, maxPeople: 1, extraOk: false, extraFee: null, penalty: BigInt(200000) },
     media: [{ cat: "main", file: "r4.mp4" }, { cat: "room", file: "r4-1.jpg" }, { cat: "living", file: "r4-2.jpg" }, { cat: "view", file: "r4-3.jpg" }, { cat: "items", file: "r4-2.jpg" }],
   },
   {
     // pending, missing legal fields (사용승인일, 방향) → approve must be blocked
     id: "seed_r5_pending", status: "pending", area: "yeon",
+    ko: { title: "연동 리모델링 원룸(심사 중)", desc: "예시: 사용승인일과 방향이 비어 있어 승인할 수 없습니다.", tags: ["예시"] },
     zh: { title: "莲洞 新装修单间（审核中）", desc: "示例：缺少使用批准日和朝向，无法通过审核。", tags: ["示例"] },
-    legal: { addr: "济州市 莲洞（示例）", areaM2: "25.5", objType: "MULTI_HOUSEHOLD", dealType: "MONTHLY", deposit: BigInt(1000000), rent: BigInt(750000), mgmtFee: BigInt(50000), mgmtItems: "水费", floorsTotal: 4, floor: "2楼", approvalDate: null, direction: null, rooms: 1, baths: 1, moveIn: "随时", parking: "无", minMonths: 1, maxPeople: 1, extraOk: false, penalty: BigInt(200000) },
+    zhFields: { addr: "济州市 莲洞（示例）", mgmtItems: "水费", floor: "2楼", moveIn: "随时", parking: "无" },
+    legal: { addr: "제주시 연동 (예시)", areaM2: "25.5", objType: "MULTI_HOUSEHOLD", dealType: "MONTHLY", deposit: BigInt(1000000), rent: BigInt(750000), mgmtFee: BigInt(50000), mgmtItems: "수도", floorsTotal: 4, floor: "2층", approvalDate: null, direction: null, rooms: 1, baths: 1, moveIn: "즉시 입주", parking: "없음", minMonths: 1, maxPeople: 1, extraOk: false, penalty: BigInt(200000) },
     media: [{ cat: "room", file: "r2-1.jpg" }],
   },
 ];
@@ -93,11 +108,9 @@ async function main() {
   const pwHash = await hash(DEV_PASSWORD);
   const pinHash = await hash(DEV_PIN);
 
-  await db.brokerOffice.upsert({
-    where: { id: OFFICE_ID },
-    create: { id: OFFICE_ID, name: "示例公认中介事务所", addr: "济州市 老衡洞（示例地址）", tel: "064-000-0000", regNo: "示例-00000", brokerName: "示例 中介师" },
-    update: {},
-  });
+  // Office raw values are Korean (official/legal text, as brokers type them); zh-CN translation published below.
+  const office = { name: "드림 공인중개사사무소 (예시)", addr: "제주시 노형동 (예시 주소)", tel: "064-000-0000", regNo: "50110-2026-00000", brokerName: "김예시" };
+  await db.brokerOffice.upsert({ where: { id: OFFICE_ID }, create: { id: OFFICE_ID, ...office }, update: office });
   await db.store.upsert({
     where: { id: STORE_ID },
     create: { id: STORE_ID, code: "S0001", name: "示例 便利店 (개발용)", addr: "제주시 노형동 (예시)", ownerName: "홍길동", phone: "010-0000-0000", bankName: "예시은행", bankAccount: "000-0000-0000", accountHolder: "홍길동", bizRegNo: "000-00-00000", industry: "편의점", memo: "seed" },
@@ -105,6 +118,8 @@ async function main() {
   });
 
   const admin = await upsertStaff("admin@m15.local", "ADMIN", "운영자(개발)", {}, pwHash);
+  const officeZh = { name: "梦想公认中介事务所（示例）", addr: "济州市 老衡洞（示例地址）", brokerName: "金例示", source: "human" as const, reviewStatus: "published" as const, reviewedBy: admin.id, reviewedAt: new Date(), sourceChangedAt: null };
+  await db.officeI18n.upsert({ where: { officeId_lang: { officeId: OFFICE_ID, lang: "zh_CN" } }, create: { officeId: OFFICE_ID, lang: "zh_CN", ...officeZh }, update: officeZh });
   const broker1 = await upsertStaff("broker1@m15.local", "BROKER", "중개사 대표(개발)", { officeId: OFFICE_ID }, pwHash);
   await upsertStaff("broker2@m15.local", "BROKER", "중개사 직원(개발)", { officeId: OFFICE_ID }, pwHash);
   await upsertStaff("interp1@m15.local", "INTERPRETER", "통역원1(개발)", {}, pwHash);
@@ -139,8 +154,13 @@ async function main() {
         submittedAt: new Date(now - 86_400_000), approvedAt: approved ? new Date(now - i * 60_000) : null, approvedBy: approved ? admin.id : null,
       },
     });
+    // ko = broker's original (source=original, stays draft — public ko shows it once the listing is approved)
+    await db.listingI18n.create({ data: { listingId: s.id, lang: "ko", ...s.ko, source: "original", reviewStatus: "draft", updatedBy: broker1.id } });
     await db.listingI18n.create({
-      data: { listingId: s.id, lang: "zh_CN", ...s.zh, source: "human", reviewStatus: approved ? "published" : "draft", reviewedBy: approved ? admin.id : null, reviewedAt: approved ? new Date() : null },
+      data: {
+        listingId: s.id, lang: "zh_CN", ...s.zh, fields: s.zhFields, source: "human",
+        reviewStatus: approved ? "published" : "draft", reviewedBy: approved ? admin.id : null, reviewedAt: approved ? new Date() : null,
+      },
     });
     const sortByCat: Record<string, number> = {};
     for (const [k, m] of s.media.entries()) {

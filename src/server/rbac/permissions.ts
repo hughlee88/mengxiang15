@@ -26,6 +26,8 @@ export const ACTIONS = [
   "office:read",
   "office:manage",
   "office:update_own",
+  /** zh-CN / en translations of office name/addr/brokerName (ADMIN + INTERPRETER) */
+  "office:i18n:translate",
   "user:manage",
   // settings / audit
   "settings:read",
@@ -66,7 +68,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Action[]> = {
     "listing:read", "listing:create", "listing:update", "listing:delete", "listing:submit", "listing:withdraw",
     "listing:media", "listing:i18n:original", "office:read", "office:update_own", "inquiry:read", "inquiry:update",
   ],
-  INTERPRETER: ["listing:read", "listing:i18n:translate", "inquiry:read", "inquiry:update"],
+  INTERPRETER: ["listing:read", "listing:i18n:translate", "office:i18n:translate", "inquiry:read", "inquiry:update"],
   STORE: ["store:read_own"],
   AGENCY: ["tour:manage_own"],
   ADVERTISER: ["partner:manage_own"],

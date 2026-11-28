@@ -1,14 +1,15 @@
 import { defaultLegalFor, type ListingStatus } from "@/lib/listing-fields";
 import { fallbackOrder, toDbLang, type ApiLang } from "@/lib/lang";
+import { cleanFields, snapshotsDiffer, textSourceSnapshot } from "@/lib/translatable";
 import { writeAudit } from "../audit";
 import { ApiError, forbidden, notFound } from "../errors";
-import { getDb, Prisma } from "../db";
+import { getDb, Prisma, type Tx } from "../db";
 import { canEditGroup, forbiddenListingFields, i18nGroupFor, type ListingFieldGroup } from "../rbac/fields";
 import { assertListingAccess, listingScope, type Actor } from "../rbac/ownership";
 import { can } from "../rbac/permissions";
 import { getSetting } from "../settings";
 import { getStorage } from "../storage";
-import { listingInclude, missingFor, toPublicListing, toPublicListingCard, toStaffListing, toStaffListingRow, type ListingFull } from "./serialize";
+import { legalOf, listingInclude, missingFor, toPublicListing, toPublicListingCard, toStaffListing, toStaffListingRow, translationMissingFor, type ListingFull } from "./serialize";
 import { planTransition, statusAfterEdit, type TransitionAction } from "./status";
 import { i18nPutSchema, listingCreateSchema, listingPatchSchema, parseEst, type ListingPatch } from "./validate";
 import type { z } from "zod";
@@ -45,6 +46,21 @@ function patchToData(patch: ListingPatch, current: { ptype: ListingFull["ptype"]
     groups.push("est");
   }
   return { data, groups };
+}
+
+/**
+ * F4: the Korean source changed → mark already reviewed/published translations stale.
+ * They stay public (not unpublished); the flag is cleared when ADMIN/INTERPRETER saves that language again.
+ */
+export async function markTranslationsStale(tx: Tx, listingId: string, at = new Date()) {
+  return tx.listingI18n.updateMany({
+    where: { listingId, lang: { not: "ko" }, reviewStatus: { in: ["reviewed", "published"] } },
+    data: { sourceChangedAt: at },
+  });
+}
+
+function sourceSnapshotOf(l: { sec: ListingFull["sec"]; ptype: ListingFull["ptype"]; est: unknown } & Parameters<typeof legalOf>[0]) {
+  return textSourceSnapshot({ sec: l.sec, ptype: l.ptype, legal: legalOf(l), est: (l.est as Record<string, unknown> | null) ?? {} });
 }
 
 function pick(l: ListingFull, data: Record<string, unknown>) {
@@ -148,7 +164,8 @@ export async function updateListing(actor: Actor, id: string, body: unknown, ip:
   data.updatedBy = actor.id;
   const db = getDb();
   await db.$transaction(async (tx) => {
-    await tx.listing.update({ where: { id }, data });
+    const updated = await tx.listing.update({ where: { id }, data });
+    if (snapshotsDiffer(sourceSnapshotOf(l!), sourceSnapshotOf(updated))) await markTranslationsStale(tx, id);
     await writeAudit(tx, {
       actor,
       action: nextStatus !== l!.status ? "listing.edit.reapproval" : "listing.edit",
@@ -215,22 +232,36 @@ export async function putListingI18n(actor: Actor, id: string, lang: ApiLang, bo
 
   const dbLang = toDbLang(lang);
   const existing = l!.i18n.find((r) => r.lang === dbLang) ?? null;
-  const contentChanged =
+  if (lang === "ko" && input.fields && Object.keys(cleanFields(input.fields)).length)
+    throw new ApiError(400, "FIELDS_NOT_ALLOWED", "한국어 원문에는 번역 항목(fields)이 없습니다. 법정 표시 항목은 매물 정보에서 수정하세요.");
+  const prevFields = cleanFields(existing?.fields);
+  const fields = lang === "ko" ? {} : input.fields !== undefined ? cleanFields(input.fields) : prevFields;
+  const textChanged =
     !existing || existing.title !== input.title || existing.desc !== input.desc || existing.tags.join("\u0000") !== input.tags.join("\u0000");
+  const contentChanged = textChanged || JSON.stringify(Object.entries(prevFields).sort()) !== JSON.stringify(Object.entries(fields).sort());
   let reviewStatus = input.reviewStatus ?? existing?.reviewStatus ?? "draft";
   // non-reviewer edits invalidate a previous review
   if (!reviewer && contentChanged) reviewStatus = "draft";
   const source = lang === "ko" ? "original" : (input.source === "original" ? "human" : input.source ?? (existing?.source === "machine" && !contentChanged ? "machine" : "human"));
   const reviewedNow = reviewer && input.reviewStatus && input.reviewStatus !== "draft";
   if (reviewStatus === "published" && !input.title.trim()) throw new ApiError(400, "TITLE_REQUIRED", "제목 없이 공개할 수 없습니다.");
+  if (reviewStatus === "published" && lang !== "ko") {
+    // every Korean free-text value (listing legal/est + office name/addr/brokerName) needs a translation first
+    const missing = translationMissingFor(l!, lang, fields);
+    if (missing.length)
+      throw new ApiError(422, "TRANSLATION_INCOMPLETE", "번역되지 않은 항목이 있어 공개할 수 없습니다: " + missing.map((m) => m.label).join(", "), { lang, missing });
+  }
 
   const data = {
     title: input.title,
     desc: input.desc,
     tags: input.tags,
+    fields,
     source,
     reviewStatus,
     updatedBy: actor.id,
+    // a translator (re)saving this language has looked at the current source → no longer stale
+    ...(lang !== "ko" ? { sourceChangedAt: null } : {}),
     ...(reviewedNow ? { reviewedBy: actor.id, reviewedAt: new Date() } : {}),
   } as const;
   const db = getDb();
@@ -240,6 +271,7 @@ export async function putListingI18n(actor: Actor, id: string, lang: ApiLang, bo
       create: { listingId: id, lang: dbLang, ...data },
       update: data,
     });
+    if (lang === "ko" && existing && textChanged) await markTranslationsStale(tx, id);
     await writeAudit(tx, { actor, action: "listing.i18n", targetType: "listing", targetId: id, before: existing, after: row, ip });
   });
   return getListing(actor, id);
@@ -250,10 +282,13 @@ export async function putListingI18n(actor: Actor, id: string, lang: ApiLang, bo
 export async function listPublicListings(q: { sec: "rent" | "estate"; area?: string; ptype?: string; lang: ApiLang; take?: number; cursor?: string }) {
   const order = fallbackOrder(q.lang);
   const take = Math.min(Math.max(q.take ?? 20, 1), 50);
+  // must match pickPublicText(): published zh-CN/en, or (for ko) the ko original with a title
+  const textOk: Prisma.ListingI18nWhereInput[] = [{ reviewStatus: "published", lang: { in: order.map(toDbLang) } }];
+  if (q.lang === "ko") textOk.push({ lang: "ko", title: { not: "" } });
   const where: Prisma.ListingWhereInput = {
     status: "approved",
     sec: q.sec,
-    i18n: { some: { reviewStatus: "published", lang: { in: order.map(toDbLang) } } },
+    i18n: { some: { OR: textOk } },
   };
   if (q.area) where.area = q.area as never;
   if (q.ptype) where.ptype = q.ptype as never;
@@ -266,7 +301,7 @@ export async function listPublicListings(q: { sec: "rent" | "estate"; area?: str
   });
   const page = rows.slice(0, take);
   return {
-    items: page.map((l) => toPublicListingCard(l, order)).filter(Boolean),
+    items: page.map((l) => toPublicListingCard(l, q.lang)).filter(Boolean),
     nextCursor: rows.length > take ? page[page.length - 1]!.id : null,
   };
 }
@@ -274,7 +309,7 @@ export async function listPublicListings(q: { sec: "rent" | "estate"; area?: str
 export async function getPublicListing(id: string, lang: ApiLang) {
   const l = await load(id);
   if (!l || l.status !== "approved") throw notFound();
-  const out = toPublicListing(l, fallbackOrder(lang));
+  const out = toPublicListing(l, lang);
   if (!out) throw notFound();
   return out;
 }

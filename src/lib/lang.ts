@@ -18,7 +18,11 @@ export function fromDbLang(l: DbLang): ApiLang {
   return l === "zh_CN" ? "zh-CN" : l;
 }
 
-/** Public read fallback order: requested → zh-CN */
+/**
+ * Public read fallback order: requested → zh-CN.
+ * Which row of each language qualifies is decided by pickPublicText() (server/listings/serialize.ts):
+ * zh-CN/en need reviewStatus=published; ko (the broker's original) only needs a non-empty title.
+ */
 export function fallbackOrder(requested: ApiLang): ApiLang[] {
   return requested === "zh-CN" ? ["zh-CN"] : [requested, "zh-CN"];
 }

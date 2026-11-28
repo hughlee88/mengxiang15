@@ -1,14 +1,20 @@
 import { missingLegal, type LegalValues } from "@/lib/legal";
-import { fromDbLang, type ApiLang } from "@/lib/lang";
+import { fallbackOrder, fromDbLang, type ApiLang } from "@/lib/lang";
 import { moneyToApi } from "@/lib/money";
-import type { BrokerOffice, Listing, ListingI18n, Media } from "../db";
+import { estFieldsFor, LEGAL_FIELDS } from "@/lib/listing-fields";
+import {
+  cleanFields, hasHangul, localizeValue, missingFieldTranslations, missingOfficeTranslations, OFFICE_TEXT_KEYS,
+  SHOW_ORIGINAL_KEYS, translatableFields, type MissingTranslation, type OfficeText,
+} from "@/lib/translatable";
+import type { BrokerOffice, Listing, ListingI18n, Media, OfficeI18n } from "../db";
 import { editableGroups } from "../rbac/fields";
 import type { Role } from "../rbac/permissions";
 
-export type ListingFull = Listing & { office: BrokerOffice; i18n: ListingI18n[]; media: Media[] };
+export type OfficeWithI18n = BrokerOffice & { i18n: OfficeI18n[] };
+export type ListingFull = Listing & { office: OfficeWithI18n; i18n: ListingI18n[]; media: Media[] };
 
 export const listingInclude = {
-  office: true,
+  office: { include: { i18n: true } },
   i18n: true,
   media: { orderBy: [{ category: "asc" as const }, { sort: "asc" as const }] },
 };
@@ -79,18 +85,64 @@ function i18nOf(r: ListingI18n) {
     title: r.title,
     desc: r.desc,
     tags: r.tags,
+    /** zh-CN/en: translations of free-text legal/est values ({} for ko) */
+    fields: cleanFields(r.fields),
     source: r.source,
     reviewStatus: r.reviewStatus,
     reviewedBy: r.reviewedBy,
     reviewedAt: r.reviewedAt?.toISOString() ?? null,
+    /** Korean source changed after this translation was reviewed/published (still public; needs re-check) */
+    stale: r.sourceChangedAt !== null,
+    sourceChangedAt: r.sourceChangedAt?.toISOString() ?? null,
     updatedAt: r.updatedAt.toISOString(),
   };
+}
+
+export function officeTextOf(o: BrokerOffice): OfficeText {
+  return { name: o.name, addr: o.addr, brokerName: o.brokerName };
+}
+
+export function officeI18nOf(r: OfficeI18n) {
+  return {
+    lang: fromDbLang(r.lang),
+    name: r.name,
+    addr: r.addr,
+    brokerName: r.brokerName,
+    source: r.source,
+    reviewStatus: r.reviewStatus,
+    reviewedBy: r.reviewedBy,
+    reviewedAt: r.reviewedAt?.toISOString() ?? null,
+    stale: r.sourceChangedAt !== null,
+    sourceChangedAt: r.sourceChangedAt?.toISOString() ?? null,
+    updatedAt: r.updatedAt.toISOString(),
+  };
+}
+
+/** Published office translation for a language (null when none). */
+export function publishedOfficeText(o: OfficeWithI18n, lang: ApiLang): OfficeText | null {
+  const r = o.i18n.find((x) => fromDbLang(x.lang) === lang && x.reviewStatus === "published");
+  return r ? { name: r.name, addr: r.addr, brokerName: r.brokerName } : null;
+}
+
+function textSourceOf(l: Listing) {
+  return { sec: l.sec, ptype: l.ptype, legal: legalOf(l), est: (l.est as Record<string, unknown> | null) ?? {} };
+}
+
+/**
+ * What a zh-CN/en row would still lack to be published: listing free-text values (key "addr", "est.nearby")
+ * without a translation in `fields`, plus office fields ("office.name") without a published office translation.
+ */
+export function translationMissingFor(l: Listing & { office: OfficeWithI18n }, lang: ApiLang, fields: Record<string, string>): MissingTranslation[] {
+  if (lang === "ko") return [];
+  return [...missingFieldTranslations(textSourceOf(l), fields), ...missingOfficeTranslations(officeTextOf(l.office), publishedOfficeText(l.office, lang))];
 }
 
 /** Staff (ADMIN/BROKER/INTERPRETER) view. */
 export function toStaffListing(l: ListingFull, viewerRole: Role) {
   const i18n: Partial<Record<ApiLang, ReturnType<typeof i18nOf>>> = {};
   for (const r of l.i18n) i18n[fromDbLang(r.lang)] = i18nOf(r);
+  const officeI18n: Record<"zh-CN" | "en", ReturnType<typeof officeI18nOf> | null> = { "zh-CN": null, en: null };
+  for (const r of l.office.i18n) if (r.lang !== "ko") officeI18n[fromDbLang(r.lang) as "zh-CN" | "en"] = officeI18nOf(r);
   return {
     id: l.id,
     sec: l.sec,
@@ -103,6 +155,15 @@ export function toStaffListing(l: ListingFull, viewerRole: Role) {
     terms: termsOf(l),
     est: (l.est as Record<string, string | number> | null) ?? {},
     i18n,
+    /** non-empty free-text legal/est values of this listing (Korean source) that translators translate into i18n[lang].fields */
+    translatableFields: translatableFields(textSourceOf(l)),
+    /** what blocks publishing each translation (same check as PUT …/i18n/:lang → 422 TRANSLATION_INCOMPLETE) */
+    translationMissing: {
+      "zh-CN": translationMissingFor(l, "zh-CN", cleanFields(l.i18n.find((r) => r.lang === "zh_CN")?.fields)),
+      en: translationMissingFor(l, "en", cleanFields(l.i18n.find((r) => r.lang === "en")?.fields)),
+    },
+    /** office name/addr/brokerName translations (edit via GET/PUT /api/offices/:id/i18n/:lang) */
+    officeI18n,
     media: l.media.map((m) => ({ ...mediaOf(m), processStatus: m.processStatus, flag: m.flag, sizeBytes: m.sizeBytes, createdAt: m.createdAt.toISOString() })),
     missingLegal: missingFor(l),
     /** UI hint only; the server enforces field permissions independently */
@@ -135,6 +196,8 @@ export function toStaffListingRow(l: ListingFull) {
     titleKo: ko?.title ?? null,
     titleZh: zh?.title ?? null,
     zhReviewStatus: zh?.reviewStatus ?? null,
+    /** Korean source changed after the zh-CN translation was reviewed/published */
+    zhStale: zh ? zh.sourceChangedAt !== null : false,
     dealType: l.dealType,
     deposit: moneyToApi(l.deposit),
     rent: moneyToApi(l.rent),
@@ -148,38 +211,104 @@ export function toStaffListingRow(l: ListingFull) {
   };
 }
 
-/** Pick the published text in fallback order (requested → zh-CN). */
-export function pickPublishedText(rows: ListingI18n[], order: ApiLang[]) {
-  for (const lang of order) {
-    const r = rows.find((x) => fromDbLang(x.lang) === lang && x.reviewStatus === "published");
-    if (r) return { lang, title: r.title, desc: r.desc, tags: r.tags };
+/**
+ * Customer text in fallback order: requested language → zh-CN.
+ *  - zh-CN / en rows must be published (translator-reviewed).
+ *  - the ko row is the broker's original: usable whenever it has a title (no translation review needed).
+ *    The caller guarantees the listing itself is approved.
+ */
+export function pickPublicText(rows: Pick<ListingI18n, "lang" | "title" | "desc" | "tags" | "reviewStatus">[], requested: ApiLang) {
+  for (const lang of fallbackOrder(requested)) {
+    const r = rows.find((x) => fromDbLang(x.lang) === lang);
+    if (!r) continue;
+    if (r.reviewStatus === "published" || (lang === "ko" && r.title.trim())) return { lang, title: r.title, desc: r.desc, tags: r.tags };
   }
   return null;
 }
 
-/** Customer-facing view: approved listings only, published text only, no internal/staff fields. */
-export function toPublicListing(l: ListingFull, order: ApiLang[]) {
-  const text = pickPublishedText(l.i18n, order);
+/**
+ * Free-text values for the customer language.
+ *  - ko: raw (Korean) values.
+ *  - zh-CN/en: translation from the published i18n row that supplied the text (and the published office translation
+ *    of that language). Values without Hangul are shown raw. Missing translations → null, key listed in `untranslated`.
+ *  - `originals`: Korean official text for legal.addr / office.name / office.addr / office.brokerName
+ *    (UI shows "translation (original)"); only for zh-CN/en and only when the raw value contains Hangul.
+ */
+export function localizePublic(l: ListingFull, requested: ApiLang, textLang: ApiLang) {
+  const korean = requested === "ko";
+  const row = korean ? null : l.i18n.find((r) => fromDbLang(r.lang) === textLang && r.reviewStatus === "published");
+  const fields = cleanFields(row?.fields);
+  const officeT = korean ? null : publishedOfficeText(l.office, textLang);
+  const untranslated: string[] = [];
+  const originals: Record<string, string> = {};
+  const loc = (key: string, raw: string | null, t: string | null | undefined) => {
+    const r = localizeValue(raw, t, korean);
+    if (r.missing) untranslated.push(key);
+    if (!korean && raw && hasHangul(raw) && SHOW_ORIGINAL_KEYS.includes(key)) originals[key] = raw;
+    return r.value;
+  };
+
+  const legal = legalOf(l);
+  const building = l.ptype !== "land";
+  for (const f of LEGAL_FIELDS) {
+    if (f.type !== "t") continue;
+    const k = f.key as "addr" | "mgmtItems" | "floor" | "moveIn" | "parking";
+    if (!building && f.buildingOnly) {
+      if (!korean && hasHangul(legal[k])) legal[k] = null; // not shown for land; never leak Korean
+      continue;
+    }
+    legal[k] = loc(`legal.${k}`, legal[k], fields[k]);
+  }
+
+  const rawEst = (l.est as Record<string, string | number> | null) ?? {};
+  const est: Record<string, string | number> = {};
+  const defs = l.sec === "estate" ? estFieldsFor(l) : [];
+  for (const [k, v] of Object.entries(rawEst)) {
+    const d = defs.find((x) => x.key === k);
+    if (!d) continue;
+    if (d.type === "n" || typeof v === "number") {
+      est[k] = v;
+      continue;
+    }
+    const val = loc(`est.${k}`, v, fields[`est.${k}`]);
+    if (val !== null) est[k] = val;
+  }
+
+  const raw = officeOf(l.office);
+  const office: { name: string | null; addr: string | null; tel: string; regNo: string; brokerName: string | null } = { ...raw };
+  for (const k of OFFICE_TEXT_KEYS) office[k] = loc(`office.${k}`, raw[k], officeT?.[k]);
+
+  return { legal, est, office, originals, untranslated };
+}
+
+/** Customer-facing view: approved listings only, public text only, no internal/staff fields, no untranslated Korean. */
+export function toPublicListing(l: ListingFull, requested: ApiLang) {
+  const text = pickPublicText(l.i18n, requested);
   if (!text) return null;
   const media = l.media.filter((m) => !m.flag && m.processStatus !== "failed").map(mediaOf);
+  const loc = localizePublic(l, requested, text.lang);
   return {
     id: l.id,
     sec: l.sec,
     ptype: l.ptype,
     area: l.area,
     text,
-    office: officeOf(l.office),
-    legal: legalOf(l),
+    office: loc.office,
+    legal: loc.legal,
     terms: termsOf(l),
-    est: (l.est as Record<string, string | number> | null) ?? {},
+    est: loc.est,
+    /** Korean official text keyed "legal.addr" | "office.name" | "office.addr" | "office.brokerName" (zh-CN/en only) */
+    originals: loc.originals,
+    /** keys ("legal.mgmtItems", "est.nearby", "office.name", …) whose translation is missing → value is null/absent */
+    untranslated: loc.untranslated,
     media,
     approvedAt: l.approvedAt?.toISOString() ?? null,
   };
 }
 
 /** Feed card. */
-export function toPublicListingCard(l: ListingFull, order: ApiLang[]) {
-  const full = toPublicListing(l, order);
+export function toPublicListingCard(l: ListingFull, requested: ApiLang) {
+  const full = toPublicListing(l, requested);
   if (!full) return null;
   const cover = full.media.find((m) => m.category === "main") ?? full.media.find((m) => m.category === "exterior") ?? full.media.find((m) => m.category === "mapWide") ?? full.media[0] ?? null;
   return {
@@ -188,7 +317,10 @@ export function toPublicListingCard(l: ListingFull, order: ApiLang[]) {
     ptype: full.ptype,
     area: full.area,
     text: full.text,
+    /** translated office name (null when the translation is missing; then show officeNameOriginal) */
     officeName: full.office.name,
+    /** Korean official office name (zh-CN/en only, when it contains Hangul) */
+    officeNameOriginal: full.originals["office.name"] ?? null,
     dealType: full.legal.dealType,
     deposit: full.legal.deposit,
     rent: full.legal.rent,

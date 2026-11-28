@@ -2,6 +2,7 @@ import { z } from "zod";
 import { moneyFromApi } from "@/lib/money";
 import { DEAL_TYPES, DIRECTIONS, OBJ_TYPES, RENT_AREAS, estFieldsFor, type PropertyType } from "@/lib/listing-fields";
 import { LANGS } from "@/lib/lang";
+import { TRANSLATABLE_KEYS } from "@/lib/translatable";
 
 const keys = <T extends Record<string, unknown>>(o: T) => Object.keys(o) as [keyof T & string, ...(keyof T & string)[]];
 
@@ -143,6 +144,26 @@ export const i18nPutSchema = z
     reviewStatus: z.enum(["draft", "reviewed", "published"]).optional(),
     /** zh-CN/en only: 'machine' (auto draft, W3) or 'human' */
     source: z.enum(["original", "machine", "human"]).optional(),
+    /**
+     * zh-CN/en only: translations of free-text legal/est values, keyed like listing_i18n.fields
+     * ("addr", "mgmtItems", "floor", "moveIn", "parking", "est.<key>"). Omit to keep the stored map;
+     * when given it REPLACES the map (empty strings are dropped).
+     */
+    fields: z.record(z.string(), z.string().max(300)).optional(),
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    for (const k of Object.keys(v.fields ?? {}))
+      if (!TRANSLATABLE_KEYS.includes(k)) ctx.addIssue({ code: "custom", path: ["fields", k], message: `번역할 수 없는 항목입니다: ${k}` });
+  });
+
+export const officeI18nPutSchema = z
+  .object({
+    name: z.string().trim().max(100).default(""),
+    addr: z.string().trim().max(200).default(""),
+    brokerName: z.string().trim().max(60).default(""),
+    reviewStatus: z.enum(["draft", "reviewed", "published"]).optional(),
+    source: z.enum(["machine", "human"]).optional(),
   })
   .strict();
 

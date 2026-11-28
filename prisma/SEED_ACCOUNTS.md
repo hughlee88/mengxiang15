@@ -17,7 +17,8 @@ Staff log in at `POST /api/auth/login` (email + password); customers at `POST /a
 (wechatId + PIN, wechatId is case-insensitive).
 
 Seeded data
-- Broker office `seed_office_1` (5 legal office fields filled, demo sample values)
+- Broker office `seed_office_1` (5 legal office fields filled with KOREAN sample values + published zh-CN office translation)
+- Listings: raw free-text legal values (addr, mgmtItems, floor, moveIn, parking) are Korean; each listing has a ko original row (draft) and a zh-CN row whose `fields` hold the translations (published for approved listings)
 - Rental listings `seed_r1`–`seed_r4`: approved, zh-CN text published, media copied from `demo/media` into `./storage`
 - `seed_r5_pending`: pending, 사용승인일·방향 missing → approval is blocked (LEGAL_INCOMPLETE)
 - Fee bracket table v1: one EXAMPLE row only (주택 임대차 5천만~1억, 0.4%, 한도 30만 원) — the full table must be

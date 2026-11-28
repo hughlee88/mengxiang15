@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { writeAudit } from "./audit";
-import { forbidden, notFound } from "./errors";
-import { getDb, type BrokerOffice } from "./db";
+import { ApiError, forbidden, notFound } from "./errors";
+import { getDb, type BrokerOffice, type OfficeI18n } from "./db";
+import { fromDbLang, toDbLang, type ApiLang } from "@/lib/lang";
+import { hasHangul, missingOfficeTranslations, OFFICE_TEXT_KEYS } from "@/lib/translatable";
+import { officeI18nOf, officeTextOf } from "./listings/serialize";
+import { officeI18nPutSchema } from "./listings/validate";
 import { canAccessOffice, type Actor } from "./rbac/ownership";
 import { can } from "./rbac/permissions";
 
@@ -58,7 +62,83 @@ export async function updateOffice(actor: Actor, id: string, body: unknown, ip: 
   if (!before) throw notFound();
   return db.$transaction(async (tx) => {
     const o = await tx.brokerOffice.update({ where: { id }, data: input });
+    // F4: Korean source changed → reviewed/published translations become stale (stay public)
+    if (OFFICE_TEXT_KEYS.some((k) => before[k] !== o[k]))
+      await tx.officeI18n.updateMany({ where: { officeId: id, reviewStatus: { in: ["reviewed", "published"] } }, data: { sourceChangedAt: new Date() } });
     await writeAudit(tx, { actor, action: "office.update", targetType: "office", targetId: id, before, after: o, ip });
     return officeView(o);
   });
+}
+
+// ───────────── office translations (name / addr / brokerName) ─────────────
+
+type TransLang = Exclude<ApiLang, "ko">;
+
+function assertTransLang(lang: ApiLang): asserts lang is TransLang {
+  if (lang === "ko") throw new ApiError(400, "LANG_NOT_TRANSLATABLE", "한국어는 원문(사무소 정보)을 직접 수정하세요.");
+}
+
+function canReadOfficeI18n(actor: Actor, officeId: string) {
+  return actor.role === "ADMIN" || actor.role === "INTERPRETER" || (actor.role === "BROKER" && canAccessOffice(actor, officeId, "read"));
+}
+
+function officeI18nView(o: BrokerOffice & { i18n: OfficeI18n[] }, lang: TransLang) {
+  const raw = officeTextOf(o);
+  const row = o.i18n.find((r) => fromDbLang(r.lang) === lang) ?? null;
+  return {
+    officeId: o.id,
+    lang,
+    /** Korean official values */
+    original: raw,
+    /** fields whose original contains Hangul → must be translated before publish */
+    needsTranslation: OFFICE_TEXT_KEYS.filter((k) => hasHangul(raw[k])),
+    translation: row ? officeI18nOf(row) : null,
+  };
+}
+
+/** GET /api/offices/:id/i18n/:lang — ADMIN, INTERPRETER, BROKER (own office, read-only) */
+export async function getOfficeI18n(actor: Actor, id: string, lang: ApiLang) {
+  if (!canReadOfficeI18n(actor, id)) throw notFound();
+  assertTransLang(lang);
+  const o = await getDb().brokerOffice.findUnique({ where: { id }, include: { i18n: true } });
+  if (!o) throw notFound();
+  return officeI18nView(o, lang);
+}
+
+/** PUT /api/offices/:id/i18n/:lang — ADMIN / INTERPRETER. Publish requires every Hangul field to be translated. */
+export async function putOfficeI18n(actor: Actor, id: string, lang: ApiLang, body: unknown, ip: string) {
+  if (!can(actor.role, "office:i18n:translate")) throw actor.role === "BROKER" ? forbidden("사무소 번역은 운영자·통역원만 수정할 수 있습니다.") : forbidden();
+  assertTransLang(lang);
+  const input = officeI18nPutSchema.parse(body);
+  const db = getDb();
+  const o = await db.brokerOffice.findUnique({ where: { id }, include: { i18n: true } });
+  if (!o) throw notFound();
+  const dbLang = toDbLang(lang);
+  const existing = o.i18n.find((r) => r.lang === dbLang) ?? null;
+  const reviewStatus = input.reviewStatus ?? existing?.reviewStatus ?? "draft";
+  if (reviewStatus === "published") {
+    const missing = missingOfficeTranslations(officeTextOf(o), input);
+    if (missing.length)
+      throw new ApiError(422, "TRANSLATION_INCOMPLETE", "번역되지 않은 항목이 있어 공개할 수 없습니다: " + missing.map((m) => m.label).join(", "), { lang, missing });
+  }
+  const changed = !existing || existing.name !== input.name || existing.addr !== input.addr || existing.brokerName !== input.brokerName;
+  const data = {
+    name: input.name,
+    addr: input.addr,
+    brokerName: input.brokerName,
+    source: input.source ?? (existing?.source === "machine" && !changed ? "machine" : "human"),
+    reviewStatus,
+    updatedBy: actor.id,
+    sourceChangedAt: null,
+    ...(input.reviewStatus && input.reviewStatus !== "draft" ? { reviewedBy: actor.id, reviewedAt: new Date() } : {}),
+  } as const;
+  await db.$transaction(async (tx) => {
+    const row = await tx.officeI18n.upsert({
+      where: { officeId_lang: { officeId: id, lang: dbLang } },
+      create: { officeId: id, lang: dbLang, ...data },
+      update: data,
+    });
+    await writeAudit(tx, { actor, action: "office.i18n", targetType: "office", targetId: id, before: existing, after: row, ip });
+  });
+  return getOfficeI18n(actor, id, lang);
 }
