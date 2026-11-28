@@ -35,8 +35,8 @@ export const PROPERTY_TYPES: Record<PropertyType, Label> = {
 export const OBJ_TYPES: Record<ObjType, Label> = {
   APT: { ko: "아파트", zh: "公寓" },
   HOUSE: { ko: "단독주택", zh: "独栋住宅" },
-  MULTIPLEX: { ko: "다세대·연립", zh: "多户住宅" },
-  MULTI_HOUSEHOLD: { ko: "다가구(원룸)", zh: "单间/多户" },
+  MULTIPLEX: { ko: "다세대·연립", zh: "低层公寓（多世代·联立）" },
+  MULTI_HOUSEHOLD: { ko: "다가구(원룸)", zh: "多户住宅（单间）" },
   OFFICETEL: { ko: "오피스텔", zh: "商住公寓" },
   SHOP: { ko: "상가", zh: "商铺" },
   LAND: { ko: "토지", zh: "土地" },
@@ -128,15 +128,15 @@ export const LEGAL_FIELDS: readonly LegalFieldDef[] = [
   { key: "rent", ko: "월 차임(원)", zh: "月租", type: "money" },
   { key: "sale", ko: "매매가(원)", zh: "售价", type: "money" },
   { key: "mgmtFee", ko: "관리비(원/월)", zh: "管理费（每月）", type: "money", buildingOnly: true },
-  { key: "mgmtItems", ko: "관리비 포함 항목", zh: "管理费包含", type: "t", buildingOnly: true },
+  { key: "mgmtItems", ko: "관리비 포함 항목", zh: "管理费包含项目", type: "t", buildingOnly: true },
   { key: "floorsTotal", ko: "건물 총 층수", zh: "总楼层", type: "int", buildingOnly: true },
   { key: "floor", ko: "해당 층", zh: "所在楼层", type: "t", buildingOnly: true },
-  { key: "approvalDate", ko: "사용승인일(준공일)", zh: "使用批准日（竣工）", type: "d", buildingOnly: true },
+  { key: "approvalDate", ko: "사용승인일(준공일)", zh: "使用批准日（竣工日期）", type: "d", buildingOnly: true },
   { key: "direction", ko: "방향", zh: "朝向", type: "s", options: Object.keys(DIRECTIONS), buildingOnly: true },
   { key: "rooms", ko: "방 수", zh: "房间数", type: "int", buildingOnly: true },
   { key: "baths", ko: "욕실 수", zh: "卫生间数", type: "int", buildingOnly: true },
   { key: "moveIn", ko: "입주 가능일", zh: "可入住日期", type: "t", buildingOnly: true },
-  { key: "parking", ko: "주차 대수", zh: "停车位", type: "t", buildingOnly: true },
+  { key: "parking", ko: "주차 대수", zh: "停车位数量", type: "t", buildingOnly: true },
 ];
 
 export const LEGAL_KEYS = LEGAL_FIELDS.map((f) => f.key);
@@ -145,11 +145,11 @@ export type OfficeKey = "name" | "addr" | "tel" | "regNo" | "brokerName";
 
 /** 중개사무소 표시 5항목 — demo OFF (demo key `broker` = brokerName) */
 export const OFFICE_FIELDS: readonly { key: OfficeKey; ko: string; zh: string }[] = [
-  { key: "name", ko: "중개사무소 명칭", zh: "中介事务所" },
+  { key: "name", ko: "중개사무소 명칭", zh: "中介事务所名称" },
   { key: "addr", ko: "사무소 소재지", zh: "事务所地址" },
   { key: "tel", ko: "연락처", zh: "联系电话" },
-  { key: "regNo", ko: "등록번호", zh: "开设登记号" },
-  { key: "brokerName", ko: "개업공인중개사 성명", zh: "代表持证中介" },
+  { key: "regNo", ko: "등록번호", zh: "开设登记编号" },
+  { key: "brokerName", ko: "개업공인중개사 성명", zh: "持证中介姓名" },
 ];
 
 export type TermsKey = "minMonths" | "maxPeople" | "extraOk" | "extraFee" | "penalty";
@@ -173,9 +173,9 @@ export interface EstFieldDef {
 
 const E = (key: string, ko: string, type: "n" | "t"): EstFieldDef => ({ key, ko, zh: EST_ZH[key] ?? "", type });
 const EST_ZH: Record<string, string> = {
-  km: "距梦想大厦", min: "车程", nearby: "周边行情", official: "公示价格", appraisal: "评估价格", landArea: "大地面积",
-  zoning: "用途地域·地区", bNearby: "建筑物 周边行情", bOfficial: "建筑物 公示价格", bAppraisal: "建筑物 评估价格",
-  lNearby: "土地 周边行情", lOfficial: "土地 公示价格", lAppraisal: "土地 评估价格", lot: "地番",
+  km: "到梦想大厦距离", min: "车程", nearby: "周边行情", official: "公示价格", appraisal: "评估价格", landArea: "土地面积",
+  zoning: "城市规划用途地域·地区", bNearby: "建筑物周边行情", bOfficial: "建筑物公示价格", bAppraisal: "建筑物评估价格",
+  lNearby: "土地周边行情", lOfficial: "土地公示价格", lAppraisal: "土地评估价格", lot: "地号",
 };
 
 /** 부동산 추가 항목 — demo EST */

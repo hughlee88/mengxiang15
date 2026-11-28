@@ -52,16 +52,14 @@ function Kv({ rows }: { rows: Row[] }) {
   );
 }
 
-/** Label for a legal/office/est field: zh → listing-fields zh, ko → listing-fields ko, en → dictionary. */
+/** Label for a legal/office/est field: ko → listing-fields ko, zh-CN/en → dictionary (zh copy reviewed in i18n files). */
 function fieldLabel(locale: Locale, def: { ko: string; zh: string }, enKey: MsgKey): string {
-  if (locale === "zh-CN") return def.zh || translator(locale)(enKey);
   if (locale === "ko") return def.ko.replace(/\((원|원\/월)\)$/, "");
   return translator(locale)(enKey);
 }
 
 function enumLabel(locale: Locale, table: Record<string, { ko: string; zh: string }>, prefix: "obj" | "deal" | "dir", v: string | null): string {
   if (!v) return "";
-  if (locale === "zh-CN") return table[v]?.zh ?? v;
   if (locale === "ko") return table[v]?.ko ?? v;
   return translator(locale)(`${prefix}.${v}` as MsgKey);
 }
