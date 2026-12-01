@@ -109,7 +109,23 @@ export async function getContractSubmission(db: Db, actor: Actor, inquiryId: str
   if (!can(actor.role, "contract:read")) throw forbidden();
   const { inq, listing } = await loadInquiryScope(db, actor, inquiryId);
   const s = await loadSubmission(db, inquiryId);
-  return { inquiryId: inq.id, listingId: listing.id, listingNo: listing.listingNo, submission: s ? serializeSubmission(s) : null };
+  let contract: (ReturnType<typeof serializeContract> & { confirmNote: string | null }) | null = null;
+  if (s?.contractId) {
+    const c = await db.contract.findUnique({
+      where: { id: s.contractId },
+      select: { id: true, createdAt: true, supersedesId: true, payeeSnapshot: true, feeRuleVersion: { select: { version: true } } },
+    });
+    if (c) {
+      const log = await db.auditLog.findFirst({
+        where: { action: "contract.submission.confirm", targetType: "contract_submission", targetId: s.id },
+        orderBy: { at: "desc" },
+        select: { after: true },
+      });
+      const after = (log?.after ?? null) as { note?: string | null } | null;
+      contract = { ...serializeContract(c), confirmNote: after?.note ?? null };
+    }
+  }
+  return { inquiryId: inq.id, listingId: listing.id, listingNo: listing.listingNo, submission: s ? serializeSubmission(s) : null, contract };
 }
 
 /** POST /api/inquiries/:id/contract-submission — BROKER (own office listing). One per inquiry. */

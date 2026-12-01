@@ -32,7 +32,8 @@ interface Submission {
   editable: boolean;
   updatedAt: string;
 }
-interface View { inquiryId: string; listingId: string; listingNo: string; submission: Submission | null }
+interface ContractInfo { id: string; feeRuleVersion: number; createdAt: string; supersedesId: string | null; confirmNote: string | null }
+interface View { inquiryId: string; listingId: string; listingNo: string; submission: Submission | null; contract?: ContractInfo | null }
 
 const STATUS_KO: Record<Submission["status"], string> = { SUBMITTED: "운영자 확인 대기", CONFIRMED: "운영자 확인 완료", REJECTED: "반려됨 · 수정 후 다시 제출" };
 const STATUS_BD: Record<Submission["status"], string> = { SUBMITTED: "pending", CONFIRMED: "approved", REJECTED: "miss" };
@@ -83,7 +84,7 @@ function MoneyInput({ id, label, value, onChange, required, disabled }: { id: st
         aria-required={required || undefined}
         onChange={(e) => onChange(digits(e.target.value))}
       />
-      {value && <span className="fine">{formatWon(BigInt(value))} 원</span>}
+      {value && <span className="fine">{formatWon(BigInt(value))}</span>}
     </label>
   );
 }
@@ -125,6 +126,7 @@ export function ContractSubmissionPage({ inquiryId }: { inquiryId: string }) {
     setV({ ...v, submission: next });
     setOkMsg(msg);
     setWarnings(w);
+    void load(); // 확인 후 계약·규칙 버전 정보를 다시 받아 온다
   };
 
   return (
@@ -136,6 +138,10 @@ export function ContractSubmissionPage({ inquiryId }: { inquiryId: string }) {
         {s ? <span className={`bd ${STATUS_BD[s.status]}`}>{STATUS_KO[s.status]}</span> : <span className="bd">아직 제출 안 함</span>}
         {s?.payable && <span className="bd approved">정산 지급 대상 (계약 확인 + 대금 집행 완료)</span>}
         {s?.contractId && <span className="bd">계약 {s.contractId}</span>}
+        {v?.contract && (
+          <span className="bd" title="확인 시점에 저장된 배분 규칙 스냅샷">배분 규칙 버전 {v.contract.feeRuleVersion} 적용 · 확인 {new Date(v.contract.createdAt).toLocaleString("ko-KR")}</span>
+        )}
+        {v?.contract?.confirmNote && <p className="fine">확인 메모: {v.contract.confirmNote}</p>}
       </p>
       {okMsg && <p className="msg-ok" role="status">{okMsg}</p>}
       {warnings.length > 0 && (

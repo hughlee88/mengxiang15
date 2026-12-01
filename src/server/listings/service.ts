@@ -130,10 +130,33 @@ export async function getListing(actor: Actor, id: string) {
 /** GET /api/listings/by-no/:listingNo — same access rules as getListing (404 when not visible). */
 export async function getListingByNo(actor: Actor, listingNo: string) {
   const parsed = parseListingNo(listingNo);
-  if (!parsed) throw notFound();
-  const l = await getDb().listing.findUnique({ where: { listingNo: parsed.listingNo }, include: listingInclude });
-  assertListingAccess(actor, l, "read");
-  return toStaffListing(l!, actor.role);
+  if (parsed) {
+    const l = await getDb().listing.findUnique({ where: { listingNo: parsed.listingNo }, include: listingInclude });
+    assertListingAccess(actor, l, "read");
+    return toStaffListing(l!, actor.role);
+  }
+  // 숫자만 입력한 경우(예: "9", "00009"): 임대(R)·부동산(E) 중 이 사용자가 볼 수 있는 것을 찾는다.
+  const digits = /^\s*0*(\d{1,9})\s*$/.exec(listingNo ?? "");
+  if (!digits) throw notFound();
+  const visible = [];
+  for (const prefix of ["R", "E"]) {
+    const cand = parseListingNo(`${prefix}-${digits[1]}`);
+    if (!cand) continue;
+    const l = await getDb().listing.findUnique({ where: { listingNo: cand.listingNo }, include: listingInclude });
+    try {
+      assertListingAccess(actor, l, "read");
+      visible.push(l!);
+    } catch {
+      /* not visible to this user */
+    }
+  }
+  if (visible.length === 0) throw notFound();
+  if (visible.length > 1) {
+    throw new ApiError(409, "LISTING_NO_AMBIGUOUS", "같은 숫자의 임대(R)·부동산(E) 물건이 모두 있습니다. R 또는 E를 붙여 입력하세요.", {
+      candidates: visible.map((x) => x.listingNo),
+    });
+  }
+  return toStaffListing(visible[0]!, actor.role);
 }
 
 export async function createListing(actor: Actor, body: unknown, ip: string) {
