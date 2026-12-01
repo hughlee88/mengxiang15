@@ -202,8 +202,8 @@ async function main() {
     consentAt: new Date(now - 7_200_000), consentVersion: "2026-12-v1", firstResponseAt: new Date(now - 7_000_000), reminderSentAt: null,
   };
   await db.inquiry.upsert({ where: { id: INQUIRY_ID }, create: { id: INQUIRY_ID, ...inquiry }, update: inquiry });
-  if (await db.contract.findUnique({ where: { inquiryId: INQUIRY_ID } }))
-    console.warn(`note: ${INQUIRY_ID} already has a contract (snapshot is immutable) — confirming a new submission updates its amounts`);
+  if (await db.contract.findUnique({ where: { currentForInquiryId: INQUIRY_ID } }))
+    console.warn(`note: ${INQUIRY_ID} already has a contract (snapshot is immutable) — confirming a new submission supersedes it with a new contract row`);
 
   console.log(`Seeded: 7 staff users + 1 customer, office ${OFFICE_ID}, store ${STORE_ID}, shop item ${SHOP_ITEM_ID}, ${LISTINGS.length} listings, inquiry ${INQUIRY_ID}, media → ${STORAGE}`);
 }

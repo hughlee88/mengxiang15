@@ -1,7 +1,8 @@
 /**
  * 계약 내용 제출 (HANDOFF 공인중개사 업무 흐름 3): the broker records the signed contract (dates, amounts, payment
- * completion, 계약서 사본) on an inquiry of their office's listing; ADMIN confirms → the Contract is created / updated
- * with the fee rule snapshot in force at confirmation (createContract), and the inquiry gets contractedAt / paidAt.
+ * completion, 계약서 사본) on an inquiry of their office's listing; ADMIN confirms → a Contract is created with the fee
+ * rule snapshot and the payees in force at confirmation (createContract), and the inquiry gets contractedAt / paidAt.
+ * A legacy contract of the inquiry (no confirmed submission) is superseded, never edited; a confirmed one is final.
  * Settlement (W4) pays the split shares — incl. the QR store share — only for CONFIRMED submissions with payment done.
  */
 import { moneyToApi } from "@/lib/money";
@@ -11,7 +12,7 @@ import { Prisma, type ContractSubmission, type Db, type RawAsset, type Tx } from
 import { can } from "../rbac/permissions";
 import type { Actor } from "../rbac/ownership";
 import { serializeRawAsset } from "../raw/service";
-import { createContract } from "../settlement/contracts";
+import { createContract, type PayeeSnapshot } from "../settlement/contracts";
 import {
   confirmSchema, rejectSchema, submissionAdminPatchSchema, submissionCreateSchema, submissionPatchSchema, toDate, validateSubmissionValues,
   type SubmissionValues,
@@ -154,6 +155,11 @@ export async function patchContractSubmission(db: Db, actor: Actor, inquiryId: s
     const paid = b.paymentCompletedAt ? new Date(b.paymentCompletedAt) : null;
     validateSubmissionValues({ ...valuesOf(cur), paymentCompletedAt: paid });
     await db.$transaction(async (tx) => {
+      // W4 linkage: once any fee share of this contract is in a payout, the payment record that made it payable is fixed
+      if (cur.paymentCompletedAt && paid?.getTime() !== cur.paymentCompletedAt.getTime() && cur.contractId) {
+        const locked = await tx.feeSplit.count({ where: { payoutId: { not: null }, fee: { contractId: cur.contractId } } });
+        if (locked > 0) throw new ApiError(409, "PAYOUT_LOCKED", "이미 지급(정산)에 포함된 계약이라 대금 집행 시각을 바꾸거나 지울 수 없습니다.", { paidShares: locked });
+      }
       await tx.contractSubmission.update({ where: { id: cur.id }, data: { paymentCompletedAt: paid } });
       await tx.inquiry.update({ where: { id: inq.id }, data: { paidAt: paid } });
       await writeAudit(tx, { actor, action: "contract.submission.payment", targetType: "contract_submission", targetId: cur.id, before: { paymentCompletedAt: cur.paymentCompletedAt }, after: { paymentCompletedAt: paid, reason: b.reason }, ip });
@@ -193,10 +199,20 @@ export async function patchContractSubmission(db: Db, actor: Actor, inquiryId: s
   return serializeSubmission((await loadSubmission(db, inquiryId))!);
 }
 
+/** Contract → API shape for the confirm response (incl. the frozen payees). */
+function serializeContract(c: { id: string; createdAt: Date; supersedesId: string | null; payeeSnapshot: unknown; feeRuleVersion: { version: number } }) {
+  return { id: c.id, feeRuleVersion: c.feeRuleVersion.version, createdAt: c.createdAt.toISOString(), supersedesId: c.supersedesId, payees: (c.payeeSnapshot ?? null) as PayeeSnapshot | null };
+}
+
 /**
- * POST …/confirm — ADMIN. Creates the Contract with the fee rule snapshot in force NOW (or updates the amounts of an
- * existing contract of this inquiry; its snapshot stays frozen), links it, and sets the inquiry's contract fields.
- * A 계약서 사본 is required. Returns warnings from createContract (e.g. SALE_RULES_MISSING).
+ * POST …/confirm — ADMIN. Creates the Contract with the fee rule snapshot and payees in force NOW, links it, and sets
+ * the inquiry's contract fields. A 계약서 사본 is required.
+ * Existing live contract of the inquiry:
+ *  - linked to a CONFIRMED submission → 409 CONTRACT_ALREADY_CONFIRMED (final; changes go through override + reason).
+ *  - legacy (no confirmed submission) → superseded in the same transaction: the old row keeps its snapshot/amounts as
+ *    history (current_for_inquiry_id → NULL, superseded_at), the new row has supersedes_id → old. Refused with
+ *    409 PAYOUT_LOCKED if a share of the old contract was already paid out.
+ * Returns warnings (SALE_RULES_MISSING, PAYEE_UNRESOLVED:<code>, LEGACY_OVERRIDE_NOT_CARRIED).
  */
 export async function confirmContractSubmission(db: Db, actor: Actor, inquiryId: string, body: unknown, ip?: string) {
   if (!can(actor.role, "contract:review")) throw forbidden();
@@ -204,25 +220,33 @@ export async function confirmContractSubmission(db: Db, actor: Actor, inquiryId:
   const { inq, listing } = await loadInquiryScope(db, actor, inquiryId);
   const cur = await loadSubmission(db, inquiryId);
   if (!cur) throw notFound("제출된 계약 내용이 없습니다.");
-  if (cur.status !== "SUBMITTED") throw new ApiError(409, "SUBMISSION_NOT_PENDING", cur.status === "CONFIRMED" ? "이미 확인된 계약입니다." : "반려된 계약은 중개사가 다시 제출해야 합니다.", { status: cur.status });
+  if (cur.status === "CONFIRMED") throw new ApiError(409, "CONTRACT_ALREADY_CONFIRMED", "이미 확인된 계약입니다.", { status: cur.status, contractId: cur.contractId });
+  if (cur.status !== "SUBMITTED") throw new ApiError(409, "SUBMISSION_NOT_PENDING", "반려된 계약은 중개사가 다시 제출해야 합니다.", { status: cur.status });
   if (!cur.documentRawAssetId || cur.document?.status === "discarded") throw new ApiError(409, "DOCUMENT_REQUIRED", "계약서 사본이 없어 확인할 수 없습니다.");
   validateSubmissionValues(valuesOf(cur));
   const now = new Date();
   const out = await db.$transaction(
     async (tx) => {
-      const existing = await tx.contract.findUnique({ where: { inquiryId } });
-      let contractId: string;
-      let warnings: string[] = [];
-      const amounts = { dealKind: cur.dealKind, contractAmount: cur.salePrice, deposit: cur.deposit, monthlyRent: cur.monthlyRent };
+      const existing = await tx.contract.findUnique({ where: { currentForInquiryId: inquiryId }, include: { submission: { select: { id: true, status: true } } } });
+      const warnings: string[] = [];
       if (existing) {
-        await tx.contract.update({ where: { id: existing.id }, data: amounts });
-        await writeAudit(tx, { actor, action: "contract.update.fromSubmission", targetType: "contract", targetId: existing.id, before: { dealKind: existing.dealKind, contractAmount: existing.contractAmount, deposit: existing.deposit, monthlyRent: existing.monthlyRent }, after: amounts, ip });
-        contractId = existing.id;
-      } else {
-        const r = await createContract(tx, { inquiryId, ...amounts, at: now }, actor);
-        contractId = r.contract.id;
-        warnings = r.warnings;
+        if (existing.submission?.status === "CONFIRMED")
+          throw new ApiError(409, "CONTRACT_ALREADY_CONFIRMED", "이 문의에는 이미 확인된 계약이 있습니다.", { contractId: existing.id });
+        const paidOut = await tx.feeSplit.count({ where: { payoutId: { not: null }, fee: { contractId: existing.id } } });
+        if (paidOut > 0) throw new ApiError(409, "PAYOUT_LOCKED", "기존 계약의 정산 몫이 이미 지급되어 새 계약으로 대체할 수 없습니다.", { contractId: existing.id, paidShares: paidOut });
+        await tx.contract.update({ where: { id: existing.id }, data: { currentForInquiryId: null, supersededAt: now } });
+        if (existing.override) warnings.push("LEGACY_OVERRIDE_NOT_CARRIED");
       }
+      const amounts = { dealKind: cur.dealKind, contractAmount: cur.salePrice, deposit: cur.deposit, monthlyRent: cur.monthlyRent };
+      const r = await createContract(tx, { inquiryId, ...amounts, at: now, supersedesId: existing?.id }, actor);
+      const contractId = r.contract.id;
+      warnings.push(...r.warnings);
+      if (existing)
+        await writeAudit(tx, {
+          actor, action: "contract.supersede.fromSubmission", targetType: "contract", targetId: existing.id,
+          before: { dealKind: existing.dealKind, contractAmount: existing.contractAmount, deposit: existing.deposit, monthlyRent: existing.monthlyRent, feeRuleVersionId: existing.feeRuleVersionId },
+          after: { supersededBy: contractId, supersededAt: now, ...amounts, feeRuleVersionId: r.contract.feeRuleVersionId }, ip,
+        });
       const u = await tx.contractSubmission.updateMany({
         where: { id: cur.id, status: "SUBMITTED", updatedAt: cur.updatedAt },
         data: { status: "CONFIRMED", reviewedBy: actor.id, reviewedAt: now, rejectReason: null, contractId },
@@ -237,7 +261,7 @@ export async function confirmContractSubmission(db: Db, actor: Actor, inquiryId:
         },
       });
       if (toContracted) await tx.inquiryStatusHistory.create({ data: { inquiryId, from: inq.status, to: "CONTRACTED", changedBy: actor.id, note: "계약 내용 확인" } });
-      await writeAudit(tx, { actor, action: "contract.submission.confirm", targetType: "contract_submission", targetId: cur.id, before: { status: cur.status }, after: { status: "CONFIRMED", contractId, note: b.note ?? null, warnings }, ip });
+      await writeAudit(tx, { actor, action: "contract.submission.confirm", targetType: "contract_submission", targetId: cur.id, before: { status: cur.status }, after: { status: "CONFIRMED", contractId, supersedes: existing?.id ?? null, payees: r.contract.payeeSnapshot, note: b.note ?? null, warnings }, ip });
       return { contractId, warnings };
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
@@ -245,7 +269,7 @@ export async function confirmContractSubmission(db: Db, actor: Actor, inquiryId:
   const c = await db.contract.findUniqueOrThrow({ where: { id: out.contractId }, include: { feeRuleVersion: { select: { version: true } } } });
   return {
     submission: serializeSubmission((await loadSubmission(db, inquiryId))!),
-    contract: { id: c.id, feeRuleVersion: c.feeRuleVersion.version, createdAt: c.createdAt.toISOString() },
+    contract: serializeContract(c),
     warnings: out.warnings,
   };
 }

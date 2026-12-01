@@ -758,7 +758,9 @@ model Inquiry {
   store              Store?                     @relation(fields: [storeId], references: [id])
   statusHistory      InquiryStatusHistory[]
   attributionChanges InquiryAttributionChange[]
-  contract           Contract?
+  /// live contract (see Contract.currentForInquiryId); `contracts` also holds superseded ones
+  contract           Contract?                  @relation("InquiryCurrentContract")
+  contracts          Contract[]                 @relation("InquiryContracts")
   contractSubmission ContractSubmission?
 
   @@index([status, createdAt])
@@ -918,30 +920,44 @@ model Setting {
 /// 계약 (one per inquiry). The fee rule version in force is copied into feeRuleSnapshot at creation, so later
 /// rule changes never change this contract's settlement.
 model Contract {
-  id               String      @id @default(cuid())
-  inquiryId        String      @unique @map("inquiry_id")
-  dealKind         FeeDealKind @map("deal_kind")
-  contractAmount   BigInt?     @map("contract_amount") // 원 (매매가 등)
-  deposit          BigInt? // 원
-  monthlyRent      BigInt?     @map("monthly_rent") // 원
-  feeRuleVersionId String      @map("fee_rule_version_id")
+  id                  String      @id @default(cuid())
+  /// not unique: a legacy contract replaced on confirm stays as a superseded row (history). The live one per inquiry
+  /// is the row with currentForInquiryId = inquiryId (unique).
+  inquiryId           String      @map("inquiry_id")
+  /// = inquiryId while this is the inquiry's live contract; NULL once superseded (DB CHECK)
+  currentForInquiryId String?     @unique @map("current_for_inquiry_id")
+  /// the earlier (legacy, never-confirmed) contract this row replaced on submission confirm
+  supersedesId        String?     @unique @map("supersedes_id")
+  supersededAt        DateTime?   @map("superseded_at")
+  /// payee accounts resolved at creation per party type of the snapshot (frozen; DB trigger). W4 pays these accounts,
+  /// so a later change of the inquiry's store / interpreter / office does not change who gets paid.
+  payeeSnapshot       Json?       @map("payee_snapshot")
+  dealKind            FeeDealKind @map("deal_kind")
+  contractAmount      BigInt?     @map("contract_amount") // 원 (매매가 등)
+  deposit             BigInt? // 원
+  monthlyRent         BigInt?     @map("monthly_rent") // 원
+  feeRuleVersionId    String      @map("fee_rule_version_id")
   /// full copy of the applied version (brackets, rent formula, splits, rounding, party types)
-  feeRuleSnapshot  Json        @map("fee_rule_snapshot")
+  feeRuleSnapshot     Json        @map("fee_rule_snapshot")
   /// 계약 건별 예외 (HANDOFF 3.6 A-5). overrideReason is required whenever override is set (DB CHECK).
-  override         Json?
-  overrideReason   String?     @map("override_reason")
-  overriddenBy     String?     @map("overridden_by")
-  overriddenAt     DateTime?   @map("overridden_at")
-  createdBy        String?     @map("created_by")
-  createdAt        DateTime    @default(now()) @map("created_at")
-  updatedAt        DateTime    @updatedAt @map("updated_at")
+  override            Json?
+  overrideReason      String?     @map("override_reason")
+  overriddenBy        String?     @map("overridden_by")
+  overriddenAt        DateTime?   @map("overridden_at")
+  createdBy           String?     @map("created_by")
+  createdAt           DateTime    @default(now()) @map("created_at")
+  updatedAt           DateTime    @updatedAt @map("updated_at")
 
-  inquiry         Inquiry                   @relation(fields: [inquiryId], references: [id])
+  inquiry         Inquiry                   @relation("InquiryContracts", fields: [inquiryId], references: [id])
+  currentFor      Inquiry?                  @relation("InquiryCurrentContract", fields: [currentForInquiryId], references: [id], onDelete: Restrict)
+  supersedes      Contract?                 @relation("ContractSupersedes", fields: [supersedesId], references: [id], onDelete: Restrict)
+  supersededBy    Contract?                 @relation("ContractSupersedes")
   feeRuleVersion  FeeRuleVersion            @relation(fields: [feeRuleVersionId], references: [id], onDelete: Restrict)
   fees            BrokerageFee[]
   overrideHistory ContractOverrideHistory[]
   submission      ContractSubmission?
 
+  @@index([inquiryId])
   @@index([feeRuleVersionId])
   @@map("contracts")
 }

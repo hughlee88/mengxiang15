@@ -329,7 +329,13 @@ d("broker workflow — DB", () => {
     const conf = await S.confirmContractSubmission(db, admin, "seed_inq_1", { note: "확인" });
     expect(conf.submission).toMatchObject({ status: "CONFIRMED", reviewedBy: admin.id, payable: false, editable: false });
     expect(conf.contract.feeRuleVersion).toBeGreaterThanOrEqual(1);
-    const c = await db.contract.findUniqueOrThrow({ where: { inquiryId: "seed_inq_1" } });
+    const c = await db.contract.findUniqueOrThrow({ where: { currentForInquiryId: "seed_inq_1" } });
+    // payees frozen at confirm: resolved through party-type resolvers from the inquiry / listing
+    const payeeOf = (resolver: string) => conf.contract.payees?.parties.find((p) => p.resolver === resolver)?.accountId;
+    expect(payeeOf("ATTRIBUTED_STORE")).toBe("seed_store_1");
+    expect(payeeOf("ASSIGNED_INTERPRETER")).toBe(inq0.interpreterId);
+    expect(payeeOf("OFFICE")).toBe(broker1.officeId);
+    expect(conf.contract.payees?.sources).toEqual({ storeId: "seed_store_1", officeId: broker1.officeId, interpreterId: inq0.interpreterId });
     expect(c).toMatchObject({ dealKind: "LEASE", deposit: BigInt(1_000_000), monthlyRent: BigInt(850_000), contractAmount: null });
     const snap = c.feeRuleSnapshot as Record<string, unknown> & { splits: { partyTypeId: string; payerSide: string; ratioBp: number }[] };
     expect(snap).not.toHaveProperty("incentive"); // consult advance / minimum guarantee removed
@@ -341,16 +347,16 @@ d("broker workflow — DB", () => {
 
     // after confirmation: broker cannot edit; ADMIN records the payment completion (with reason) → payable
     expect(await code(S.patchContractSubmission(db, broker1, "seed_inq_1", { note: "x" }))).toBe("SUBMISSION_CONFIRMED");
-    expect(await code(S.confirmContractSubmission(db, admin, "seed_inq_1", {}))).toBe("SUBMISSION_NOT_PENDING");
+    expect(await code(S.confirmContractSubmission(db, admin, "seed_inq_1", {}))).toBe("CONTRACT_ALREADY_CONFIRMED");
     const future = new Date(Date.now() + 86_400_000).toISOString();
     expect(await code(S.patchContractSubmission(db, admin, "seed_inq_1", { paymentCompletedAt: future, reason: "입금 확인" }))).toBe("PAYMENT_IN_FUTURE");
     const paidAt = new Date(Date.now() - 60_000).toISOString();
     const paid = await S.patchContractSubmission(db, admin, "seed_inq_1", { paymentCompletedAt: paidAt, reason: "입금 확인" });
     expect(paid).toMatchObject({ payable: true, paymentCompletedAt: paidAt });
     expect((await db.inquiry.findUniqueOrThrow({ where: { id: "seed_inq_1" } })).paidAt?.toISOString()).toBe(paidAt);
-    // DB CHECK: a confirmed submission must point at a contract; rejected needs a reason
-    expect(await code(db.$executeRawUnsafe(`UPDATE contract_submissions SET contract_id = NULL WHERE inquiry_id = 'seed_inq_1'`))).toMatch(/contract_submissions_values_chk/);
-    expect(await code(db.$executeRawUnsafe(`UPDATE contract_submissions SET status = 'REJECTED', reject_reason = NULL WHERE inquiry_id = 'seed_inq_1'`))).toMatch(/contract_submissions_values_chk/);
+    // DB freeze trigger: a confirmed submission keeps its contract link and status (CHECK constraints sit behind it)
+    expect(await code(db.$executeRawUnsafe(`UPDATE contract_submissions SET contract_id = NULL WHERE inquiry_id = 'seed_inq_1'`))).toBe("IMMUTABLE_CONFIRMED");
+    expect(await code(db.$executeRawUnsafe(`UPDATE contract_submissions SET status = 'REJECTED', reject_reason = NULL WHERE inquiry_id = 'seed_inq_1'`))).toBe("IMMUTABLE_CONFIRMED");
     const actions = (await db.auditLog.findMany({ where: { targetType: "contract_submission" }, orderBy: { at: "asc" } })).map((a) => a.action);
     expect(actions).toEqual(["contract.submission.create", "contract.submission.reject", "contract.submission.resubmit", "contract.submission.confirm", "contract.submission.payment"]);
   });
