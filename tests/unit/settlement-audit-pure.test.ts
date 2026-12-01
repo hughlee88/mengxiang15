@@ -225,12 +225,18 @@ describe("(6) splitAmount edge cases", () => {
       for (const r of out) expect(r.amount >= n(0)).toBe(true);
     }
   });
-  it("CEIL tiny totals (1..9원) with seed ratios → ROUNDING_OVERFLOW thrown (design limit, not a wrong amount)", () => {
-    const failing: number[] = [];
-    for (let t = 1; t < 10; t++) if (errCode(() => splitAmount(n(t), tenant, { mode: "CEIL", unit: 1 }, "pt_platform")) === "ROUNDING_OVERFLOW") failing.push(t);
-    expect(failing.length).toBeGreaterThan(0);
+  // flipped after fix W1 (was: ROUNDING_OVERFLOW thrown for CEIL tiny totals / remainder party outside the group)
+  it("CEIL tiny totals (1..9원) with seed ratios → no throw, exact sum, never negative (W1 fixed)", () => {
+    for (let t = 1; t < 10; t++) {
+      expect(errCode(() => splitAmount(n(t), tenant, { mode: "CEIL", unit: 1 }, "pt_platform"))).toBeNull();
+      const out = splitAmount(n(t), tenant, { mode: "CEIL", unit: 1 }, "pt_platform");
+      expect(sum(out)).toBe(n(t));
+      for (const r of out) expect(r.amount >= n(0)).toBe(true);
+    }
   });
-  it("CEIL with remainder party NOT in the row group (e.g. remainder → 통역원 but landlord rows) → overflow on non-exact totals", () => {
-    expect(errCode(() => splitAmount(n(300_001), sideRows(SEED, "LEASE", "LANDLORD"), { mode: "CEIL", unit: 1 }, "pt_interpreter"))).toBe("ROUNDING_OVERFLOW");
+  it("CEIL with remainder party NOT in the row group (remainder → 통역원, landlord rows) → no throw, exact sum (W1 fixed)", () => {
+    expect(errCode(() => splitAmount(n(300_001), sideRows(SEED, "LEASE", "LANDLORD"), { mode: "CEIL", unit: 1 }, "pt_interpreter"))).toBeNull();
+    const out = splitAmount(n(300_001), sideRows(SEED, "LEASE", "LANDLORD"), { mode: "CEIL", unit: 1 }, "pt_interpreter");
+    expect(sum(out)).toBe(n(300_001));
   });
 });

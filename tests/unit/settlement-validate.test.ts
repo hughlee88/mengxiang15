@@ -3,7 +3,10 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/server/errors";
 import {
+  assertEffectiveFromNotPast,
   checkSaleRulesConfigured,
+  computeSupplierRemainder,
+  EFFECTIVE_FROM_PAST_TOLERANCE_MS,
   partyTypeMap,
   validateBrackets,
   validateContractOverride,
@@ -165,7 +168,7 @@ describe("commerce split rows (products / templates)", () => {
 
   it("initial template (platform 10% + store 0%): supplier gets the remainder", () => {
     const r = validateProductSplitRows([pct("pt_platform", 1000), pct("pt_store", 0)], P, n(120_000));
-    expect(r.supplierRemainder).toEqual({ pctBp: 9000, fixedTotal: n(0), amountAtPrice: n(108_000) });
+    expect(r.supplierRemainder).toEqual({ pctBp: 9000, fixedTotal: n(0), amountAtPrice: n(108_000), exceedsPrice: false });
   });
 
   it("Σ% > 100% → FEE_SPLIT_EXCEEDS", () => {
@@ -178,7 +181,7 @@ describe("commerce split rows (products / templates)", () => {
     expect(ok.supplierRemainder.amountAtPrice).toBe(n(0));
     expect(code(() => validateProductSplitRows([fixed("pt_platform", 100_001)], P, n(100_000)))).toBe("FEE_SPLIT_EXCEEDS");
     // no price (ads / templates): fixed amounts are not compared
-    expect(validateProductSplitRows([fixed("pt_platform", 300_000)], P, null).supplierRemainder).toEqual({ pctBp: 10000, fixedTotal: n(300_000), amountAtPrice: null });
+    expect(validateProductSplitRows([fixed("pt_platform", 300_000)], P, null).supplierRemainder).toEqual({ pctBp: 10000, fixedTotal: n(300_000), amountAtPrice: null, exceedsPrice: false });
   });
 
   it("supplier is never a row; account rules per resolver", () => {
@@ -198,6 +201,38 @@ describe("commerce split rows (products / templates)", () => {
     expect(() => productSplitPutSchema.parse({ reason: "r", rows: [{ partyTypeId: "p", mode: "PCT", amountWon: 1 }] })).toThrow();
     expect(() => productSplitPutSchema.parse({ reason: "r", rows: [{ partyTypeId: "p", mode: "FIXED", amountWon: 1.5 }] })).toThrow();
     expect(() => productSplitPutSchema.parse({ rows: [] })).toThrow(); // reason required
+  });
+});
+
+describe("computeSupplierRemainder (read path, never throws)", () => {
+  const fixed = (won: number) => ({ mode: "FIXED" as const, valueBp: null, amountWon: n(won) });
+  const pct = (bp: number) => ({ mode: "PCT" as const, valueBp: bp, amountWon: null });
+  it("fits → same numbers as validateProductSplitRows, exceedsPrice false", () => {
+    expect(computeSupplierRemainder([pct(1000), fixed(5000)], n(120_000))).toEqual({ pctBp: 9000, fixedTotal: n(5000), amountAtPrice: n(103_000), exceedsPrice: false });
+    expect(computeSupplierRemainder([fixed(120_000)], n(120_000))).toMatchObject({ amountAtPrice: n(0), exceedsPrice: false });
+  });
+  it("price lowered below FIXED → flagged, supplier amount clamped to 0 (no throw)", () => {
+    expect(computeSupplierRemainder([fixed(5000)], n(4000))).toEqual({ pctBp: 10000, fixedTotal: n(5000), amountAtPrice: n(0), exceedsPrice: true });
+    expect(computeSupplierRemainder([pct(5000), fixed(2001)], n(4000))).toMatchObject({ amountAtPrice: n(0), exceedsPrice: true });
+    expect(computeSupplierRemainder([pct(5000), fixed(2000)], n(4000))).toMatchObject({ amountAtPrice: n(0), exceedsPrice: false });
+  });
+  it("no price (templates / ads) → never flagged", () => {
+    expect(computeSupplierRemainder([fixed(10_000_000)], null)).toMatchObject({ amountAtPrice: null, exceedsPrice: false });
+  });
+});
+
+describe("effectiveFrom guard (no retroactive versions)", () => {
+  const now = new Date("2026-12-01T12:00:00Z");
+  it("now, future and within the tolerance are accepted; undefined = now", () => {
+    expect(code(() => assertEffectiveFromNotPast(undefined, now))).toBeNull();
+    expect(code(() => assertEffectiveFromNotPast(now, now))).toBeNull();
+    expect(code(() => assertEffectiveFromNotPast(new Date("2027-01-01T00:00:00Z"), now))).toBeNull();
+    expect(code(() => assertEffectiveFromNotPast(new Date(now.getTime() - EFFECTIVE_FROM_PAST_TOLERANCE_MS), now))).toBeNull();
+  });
+  it("earlier than now − tolerance → 400 EFFECTIVE_FROM_IN_PAST", () => {
+    expect(code(() => assertEffectiveFromNotPast(new Date(now.getTime() - EFFECTIVE_FROM_PAST_TOLERANCE_MS - 1), now))).toBe("EFFECTIVE_FROM_IN_PAST");
+    expect(code(() => assertEffectiveFromNotPast(new Date("2026-06-01T00:00:00Z"), now))).toBe("EFFECTIVE_FROM_IN_PAST");
+    expect(code(() => assertEffectiveFromNotPast(new Date("invalid"), now))).toBe("EFFECTIVE_FROM_IN_PAST");
   });
 });
 
@@ -230,5 +265,17 @@ describe("migration seed data (revenue_split_flexible) satisfies the validators"
       { tpl: "fst_travel_1", party: "pt_platform", bp: 1000 },
       { tpl: "fst_travel_1", party: "pt_store", bp: 0 },
     ]);
+  });
+});
+
+describe("migration contract_override_history_append_only (audit F2)", () => {
+  const sql = readFileSync(path.resolve(__dirname, "../../prisma/migrations/20261201150000_contract_override_history_append_only/migration.sql"), "utf8");
+  it("forbids UPDATE and DELETE on contract_override_history via trigger", () => {
+    expect(sql).toMatch(/CREATE TRIGGER "contract_override_history_append_only" BEFORE UPDATE OR DELETE ON "contract_override_history" FOR EACH ROW EXECUTE FUNCTION "m15_reject_history_mutation"\(\)/);
+    expect(sql).toMatch(/RAISE EXCEPTION 'IMMUTABLE_HISTORY:/);
+  });
+  it("the applied revenue_split_flexible migration is not edited for this (new migration only)", () => {
+    const base = readFileSync(path.resolve(__dirname, "../../prisma/migrations/20261201090000_revenue_split_flexible/migration.sql"), "utf8");
+    expect(base).not.toContain("contract_override_history_append_only");
   });
 });

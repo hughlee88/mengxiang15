@@ -22,7 +22,30 @@ export const VALIDATION_CODES = [
   "ACCOUNT_KIND_MISMATCH",
   "DUPLICATE_PARTY_ROW",
   "FEE_SPLIT_EXCEEDS",
+  "EFFECTIVE_FROM_IN_PAST",
 ] as const;
+
+/** Warning codes (never errors): returned next to data so the operator can review. */
+export const FEE_SPLIT_EXCEEDS_PRICE = "FEE_SPLIT_EXCEEDS_PRICE";
+export const TEMPLATE_FIXED_EXCEEDS_PRICE = "TEMPLATE_FIXED_EXCEEDS_PRICE";
+
+/**
+ * Clock-skew tolerance for `effectiveFrom` of new rule versions (technical, not a business value): a version may
+ * start at most this long before "now". Anything earlier would retroactively change already-computed settlements.
+ */
+export const EFFECTIVE_FROM_PAST_TOLERANCE_MS = 5 * 60 * 1000;
+
+/** W3: new fee rule versions / templates / product splits cannot be backdated. Throws 400 EFFECTIVE_FROM_IN_PAST. */
+export function assertEffectiveFromNotPast(effectiveFrom: Date | null | undefined, now: Date = new Date()) {
+  if (!effectiveFrom) return;
+  if (Number.isNaN(effectiveFrom.getTime())) throw new ApiError(400, "EFFECTIVE_FROM_IN_PAST", "적용 시작일이 올바르지 않습니다.");
+  if (effectiveFrom.getTime() < now.getTime() - EFFECTIVE_FROM_PAST_TOLERANCE_MS) {
+    throw new ApiError(400, "EFFECTIVE_FROM_IN_PAST", "적용 시작일은 과거로 지정할 수 없습니다(소급 적용 불가).", {
+      effectiveFrom: effectiveFrom.toISOString(),
+      earliestAllowed: new Date(now.getTime() - EFFECTIVE_FROM_PAST_TOLERANCE_MS).toISOString(),
+    });
+  }
+}
 
 export interface PartyTypeInfo {
   id: string;
@@ -195,8 +218,29 @@ export interface SupplierRemainder {
   pctBp: number;
   /** Σ FIXED (원) deducted from the supplier */
   fixedTotal: bigint;
-  /** supplier amount at `price` (원, VAT on fees not included) — null when no price (templates, ads) */
+  /** supplier amount at `price` (원, VAT on fees not included) — null when no price (templates, ads); clamped to ≥ 0 */
   amountAtPrice: bigint | null;
+  /** true when Σ(PCT applied to price) + Σ FIXED > price (only possible for stored rows after a price change) */
+  exceedsPrice: boolean;
+}
+
+/**
+ * Supplier remainder of already-structured rows at `price`. NEVER throws: used on read paths and by
+ * `checkProductFeeSplitAgainstPrice`. Write paths use `validateProductSplitRows`, which rejects what this flags.
+ */
+export function computeSupplierRemainder(rows: readonly Pick<ProductSplitRowInput, "mode" | "valueBp" | "amountWon">[], price: bigint | null): SupplierRemainder {
+  let pctTotalBp = 0;
+  let fixedTotal = BigInt(0);
+  for (const r of rows) {
+    if (r.mode === "PCT") pctTotalBp += r.valueBp ?? 0;
+    else fixedTotal += r.amountWon ?? BigInt(0);
+  }
+  const pctBp = Math.max(0, BP_SCALE - pctTotalBp);
+  if (price === null) return { pctBp, fixedTotal, amountAtPrice: null, exceedsPrice: false };
+  // exact integer comparison: Σpct × price / 10000 + Σfixed ≤ price  ⇔  Σpct × price + Σfixed × 10000 ≤ price × 10000
+  const exceedsPrice = BigInt(pctTotalBp) * price + fixedTotal * BP_SCALE_BIG > price * BP_SCALE_BIG;
+  const raw = price - (BigInt(pctTotalBp) * price) / BP_SCALE_BIG - fixedTotal;
+  return { pctBp, fixedTotal, amountAtPrice: raw < BigInt(0) ? BigInt(0) : raw, exceedsPrice };
 }
 
 /**
@@ -242,24 +286,15 @@ export function validateProductSplitRows(
     seen.add(k);
   }
 
-  let pctTotalBp = 0;
-  let fixedTotal = BigInt(0);
-  for (const r of resolved) {
-    if (r.mode === "PCT") pctTotalBp += r.valueBp ?? 0;
-    else fixedTotal += r.amountWon ?? BigInt(0);
-  }
+  const remainder = computeSupplierRemainder(resolved, price);
+  const pctTotalBp = resolved.reduce((a, r) => a + (r.mode === "PCT" ? (r.valueBp ?? 0) : 0), 0);
   if (pctTotalBp > BP_SCALE) {
-    throw new ApiError(400, "FEE_SPLIT_EXCEEDS", "비율 합계가 100%를 넘습니다.", { pctTotalBp, maxBp: BP_SCALE, fixedTotal: fixedTotal.toString(), price: price?.toString() ?? null });
+    throw new ApiError(400, "FEE_SPLIT_EXCEEDS", "비율 합계가 100%를 넘습니다.", { pctTotalBp, maxBp: BP_SCALE, fixedTotal: remainder.fixedTotal.toString(), price: price?.toString() ?? null });
   }
-  let amountAtPrice: bigint | null = null;
-  if (price !== null) {
-    // exact integer comparison: Σpct × price / 10000 + Σfixed ≤ price  ⇔  Σpct × price + Σfixed × 10000 ≤ price × 10000
-    if (BigInt(pctTotalBp) * price + fixedTotal * BP_SCALE_BIG > price * BP_SCALE_BIG) {
-      throw new ApiError(400, "FEE_SPLIT_EXCEEDS", "배분 합계(비율 적용액 + 정액)가 판매가를 넘습니다.", { pctTotalBp, fixedTotal: fixedTotal.toString(), price: price.toString() });
-    }
-    amountAtPrice = price - (BigInt(pctTotalBp) * price) / BP_SCALE_BIG - fixedTotal;
+  if (remainder.exceedsPrice) {
+    throw new ApiError(400, "FEE_SPLIT_EXCEEDS", "배분 합계(비율 적용액 + 정액)가 판매가를 넘습니다.", { pctTotalBp, fixedTotal: remainder.fixedTotal.toString(), price: price!.toString() });
   }
-  return { rows: resolved, supplierRemainder: { pctBp: BP_SCALE - pctTotalBp, fixedTotal, amountAtPrice } };
+  return { rows: resolved, supplierRemainder: remainder };
 }
 
 // ───────────────────────────── contract override ─────────────────────────────

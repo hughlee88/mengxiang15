@@ -2,6 +2,11 @@
  * Commerce fee splits (HANDOFF 3.6 B): per product (shop item / travel product / partner ad) and per-category
  * default templates. Both are versioned and immutable; changing = new version. The supplier's share is the
  * computed remainder (never a row). Only ADMIN writes; suppliers read their own products; STORE never.
+ *
+ * Price vs. FIXED rows: "Σ(PCT at price) + Σ FIXED ≤ price" is enforced on WRITE only (putProductSplit).
+ * Reads never throw: a stored version that no longer fits the current price is returned with
+ * `warnings: ["FEE_SPLIT_EXCEEDS_PRICE"]` and `supplierRemainder.exceedsPrice: true` (amount clamped to 0).
+ * Any code that changes a product's price MUST call `checkProductFeeSplitAgainstPrice` and surface its warnings.
  */
 import { moneyToApi } from "@/lib/money";
 import { writeAudit } from "../audit";
@@ -12,7 +17,15 @@ import { canReadProductFeeSplit, type Actor, type CommerceOwner } from "../rbac/
 import { can } from "../rbac/permissions";
 import { productSplitPutSchema } from "./schemas";
 import { loadPartyTypes } from "./party-types";
-import { validateProductSplitRows, type PartyTypeMap, type ProductSplitRowInput } from "./validate";
+import {
+  assertEffectiveFromNotPast,
+  computeSupplierRemainder,
+  FEE_SPLIT_EXCEEDS_PRICE,
+  TEMPLATE_FIXED_EXCEEDS_PRICE,
+  validateProductSplitRows,
+  type PartyTypeMap,
+  type ProductSplitRowInput,
+} from "./validate";
 
 type DbLike = Db | Tx;
 type AuditActor = { id: string; role: Role };
@@ -61,11 +74,10 @@ function rowView(r: StoredRow, parties: PartyTypeMap, full: boolean) {
   };
 }
 
-function remainderView(rows: readonly StoredRow[], parties: PartyTypeMap, price: bigint | null) {
-  // stored rows were validated on write; inactive types are still valid history, so validate against an "all active" view
-  const allActive = new Map([...parties].map(([k, v]) => [k, { ...v, active: true }]));
-  const { supplierRemainder: s } = validateProductSplitRows(rows, allActive, price);
-  return { pctBp: s.pctBp, fixedTotal: moneyToApi(s.fixedTotal), amountAtPrice: moneyToApi(s.amountAtPrice) };
+/** Read path: never throws (stored rows were validated on write; the price may have changed since). */
+function remainderView(rows: readonly StoredRow[], price: bigint | null) {
+  const s = computeSupplierRemainder(rows, price);
+  return { pctBp: s.pctBp, fixedTotal: moneyToApi(s.fixedTotal), amountAtPrice: moneyToApi(s.amountAtPrice), exceedsPrice: s.exceedsPrice };
 }
 
 const ACCOUNT_TABLE: Record<AccountKind, (db: DbLike, id: string) => Promise<unknown>> = {
@@ -101,7 +113,7 @@ type TemplateFull = Prisma.FeeSplitTemplateGetPayload<{ include: typeof tplInclu
 function serializeTemplate(t: TemplateFull, parties: PartyTypeMap) {
   return {
     id: t.id, category: t.category, version: t.version, effectiveFrom: t.effectiveFrom.toISOString(), changedBy: t.changedBy, reason: t.reason,
-    createdAt: t.createdAt.toISOString(), rows: t.rows.map((r) => rowView(r, parties, true)), supplierRemainder: remainderView(t.rows, parties, null),
+    createdAt: t.createdAt.toISOString(), rows: t.rows.map((r) => rowView(r, parties, true)), supplierRemainder: remainderView(t.rows, null),
   };
 }
 
@@ -122,6 +134,8 @@ export async function templateOverview(db: Db, category: FeeTemplateCategory) {
 export async function putTemplate(db: Db, category: FeeTemplateCategory, body: unknown, actor: AuditActor, ip?: string) {
   if (!can(actor.role, "feerules:write")) throw forbidden();
   const b = productSplitPutSchema.parse(body);
+  const effectiveFrom = b.effectiveFrom ? new Date(b.effectiveFrom) : new Date();
+  assertEffectiveFromNotPast(effectiveFrom);
   const parties = await loadPartyTypes(db);
   const { rows } = validateProductSplitRows(b.rows, parties, null);
   await assertAccountsExist(db, rows);
@@ -129,7 +143,7 @@ export async function putTemplate(db: Db, category: FeeTemplateCategory, body: u
     async (tx) => {
       const prev = await tx.feeSplitTemplate.findFirst({ where: { category }, orderBy: { version: "desc" }, include: tplInclude });
       const t = await tx.feeSplitTemplate.create({
-        data: { category, version: (prev?.version ?? 0) + 1, effectiveFrom: b.effectiveFrom ? new Date(b.effectiveFrom) : new Date(), changedBy: actor.id, reason: b.reason, rows: { create: rowCreateData(rows) } },
+        data: { category, version: (prev?.version ?? 0) + 1, effectiveFrom, changedBy: actor.id, reason: b.reason, rows: { create: rowCreateData(rows) } },
         include: tplInclude,
       });
       return { prev, t };
@@ -173,11 +187,13 @@ export async function getProductSplitAt(db: DbLike, ownerType: FeeSplitOwnerType
 }
 
 function serializeProductVersion(v: ProductVersionFull, parties: PartyTypeMap, price: bigint | null, full: boolean) {
+  const supplierRemainder = remainderView(v.rows, price);
   return {
     id: v.id, version: v.version, effectiveFrom: v.effectiveFrom.toISOString(), reason: v.reason, createdAt: v.createdAt.toISOString(),
     ...(full ? { changedBy: v.changedBy, templateVersionId: v.templateVersionId } : {}),
     rows: v.rows.map((r) => rowView(r, parties, full)),
-    supplierRemainder: remainderView(v.rows, parties, price),
+    supplierRemainder,
+    warnings: supplierRemainder.exceedsPrice ? [FEE_SPLIT_EXCEEDS_PRICE] : [],
   };
 }
 
@@ -192,9 +208,11 @@ export async function productSplitOverview(db: Db, actor: Actor, ownerType: FeeS
     getProductSplitAt(db, ownerType, ownerId),
     isAdminReader ? db.productFeeSplitVersion.findMany({ where: { ownerType, ownerId }, orderBy: { version: "desc" }, include: verInclude }) : Promise.resolve([]),
   ]);
+  const cur = current ? serializeProductVersion(current, parties, owner.price, isAdminReader) : null;
   return {
     ownerType, ownerId, price: moneyToApi(owner.price),
-    current: current ? serializeProductVersion(current, parties, owner.price, isAdminReader) : null,
+    warnings: cur?.warnings ?? [],
+    current: cur,
     ...(isAdminReader ? { versions: versions.map((v) => serializeProductVersion(v, parties, owner.price, true)) } : {}),
   };
 }
@@ -218,12 +236,14 @@ async function insertProductVersion(
 export async function putProductSplit(db: Db, actor: AuditActor, ownerType: FeeSplitOwnerType, ownerId: string, body: unknown, ip?: string) {
   if (!can(actor.role, "feesplit:write")) throw forbidden();
   const b = productSplitPutSchema.parse(body);
+  const effectiveFrom = b.effectiveFrom ? new Date(b.effectiveFrom) : new Date();
+  assertEffectiveFromNotPast(effectiveFrom);
   const owner = await loadCommerceOwner(db, ownerType, ownerId);
   const parties = await loadPartyTypes(db);
   const { rows } = validateProductSplitRows(b.rows, parties, owner.price);
   await assertAccountsExist(db, rows);
   const { prev, v } = await db.$transaction(
-    (tx) => insertProductVersion(tx, ownerType, ownerId, rows, { changedBy: actor.id, reason: b.reason, effectiveFrom: b.effectiveFrom ? new Date(b.effectiveFrom) : new Date() }),
+    (tx) => insertProductVersion(tx, ownerType, ownerId, rows, { changedBy: actor.id, reason: b.reason, effectiveFrom }),
     { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
   );
   const out = serializeProductVersion(v, parties, owner.price, true);
@@ -237,23 +257,58 @@ export async function putProductSplit(db: Db, actor: AuditActor, ownerType: FeeS
 /**
  * On product creation: copy the category's current template as the product's version 1. Call inside the
  * product-creation transaction. No-op (returns the existing version) if the product already has a split.
+ *
+ * Never blocks product creation because of the price (audit W2): if the template's FIXED amounts (+ PCT) exceed
+ * the product price, the template is copied AS-IS and `warnings: ["TEMPLATE_FIXED_EXCEEDS_PRICE"]` is returned
+ * (also recorded in the version reason and the audit log). The fee-split GET keeps flagging it
+ * (FEE_SPLIT_EXCEEDS_PRICE) until the operator saves a fitting version. Structural errors (unknown party, Σ% > 100%)
+ * still throw.
  */
-export async function initProductFeeSplitFromTemplate(tx: Tx, ownerType: FeeSplitOwnerType, ownerId: string, actor: AuditActor | null) {
-  const existing = await getProductSplitAt(tx, ownerType, ownerId, new Date(8.64e15));
-  if (existing) return existing;
+export async function initProductFeeSplitFromTemplate(
+  tx: Tx,
+  ownerType: FeeSplitOwnerType,
+  ownerId: string,
+  actor: AuditActor | null,
+): Promise<{ version: ProductVersionFull; warnings: string[] }> {
   const owner = await loadCommerceOwner(tx, ownerType, ownerId);
+  const existing = await getProductSplitAt(tx, ownerType, ownerId, new Date(8.64e15));
+  if (existing) return { version: existing, warnings: computeSupplierRemainder(existing.rows, owner.price).exceedsPrice ? [FEE_SPLIT_EXCEEDS_PRICE] : [] };
   const category = OWNER_TEMPLATE_CATEGORY[ownerType];
   const tpl = await getTemplateAt(tx, category);
   if (!tpl) throw new ApiError(500, "TEMPLATE_MISSING", `수수료 배분 기본 템플릿이 없습니다: ${category}`);
   const parties = await loadPartyTypes(tx);
   // template rows may reference since-deactivated types → those rows are dropped (operator can re-add)
   const usable = tpl.rows.filter((r) => parties.get(r.partyTypeId)?.active);
-  const { rows } = validateProductSplitRows(usable, parties, owner.price);
+  // structure only (price = null); the price fit is a warning here, not an error
+  const { rows } = validateProductSplitRows(usable, parties, null);
+  const warnings = computeSupplierRemainder(rows, owner.price).exceedsPrice ? [TEMPLATE_FIXED_EXCEEDS_PRICE] : [];
+  const reason = `기본 템플릿 복사 (${category} v${tpl.version})${warnings.length ? " — 정액이 판매가를 넘음, 운영자 검토 필요" : ""}`;
   const { v } = await insertProductVersion(tx, ownerType, ownerId, rows, {
-    changedBy: actor?.id ?? null, reason: `기본 템플릿 복사 (${category} v${tpl.version})`, effectiveFrom: new Date(), templateVersionId: tpl.id,
+    changedBy: actor?.id ?? null, reason, effectiveFrom: new Date(), templateVersionId: tpl.id,
   });
-  await writeAudit(tx, { actor, action: "productFeeSplit.init", targetType: "product_fee_split", targetId: `${ownerType}:${ownerId}`, after: { versionId: v.id, templateVersionId: tpl.id } });
-  return v;
+  await writeAudit(tx, {
+    actor, action: "productFeeSplit.init", targetType: "product_fee_split", targetId: `${ownerType}:${ownerId}`,
+    after: { versionId: v.id, templateVersionId: tpl.id, price: moneyToApi(owner.price), warnings },
+  });
+  return { version: v, warnings };
+}
+
+/**
+ * MUST be called by every path that changes a product's price (shop item / travel product update — not built yet),
+ * before or inside the same transaction, with the NEW price. Does not throw and does not block the price change:
+ * returns `warnings: ["FEE_SPLIT_EXCEEDS_PRICE"]` when the split in force — or any already-scheduled future
+ * version — would give the supplier a negative share at `newPrice`. The caller returns these warnings to the
+ * operator (and should write them to the audit log) so a fitting split version gets saved.
+ * Ads (PARTNER) have no unit price → always no warning.
+ */
+export async function checkProductFeeSplitAgainstPrice(db: DbLike, ownerType: FeeSplitOwnerType, ownerId: string, newPrice: bigint | null, at = new Date()) {
+  const current = await getProductSplitAt(db, ownerType, ownerId, at);
+  const future = await db.productFeeSplitVersion.findMany({ where: { ownerType, ownerId, effectiveFrom: { gt: at } }, orderBy: [{ effectiveFrom: "asc" }, { version: "asc" }], include: verInclude });
+  const checked = [...(current ? [current] : []), ...future].map((v) => {
+    const s = computeSupplierRemainder(v.rows, newPrice);
+    return { versionId: v.id, version: v.version, effectiveFrom: v.effectiveFrom.toISOString(), exceedsPrice: s.exceedsPrice, amountAtPrice: moneyToApi(s.amountAtPrice) };
+  });
+  return { warnings: checked.some((c) => c.exceedsPrice) ? [FEE_SPLIT_EXCEEDS_PRICE] : [], versions: checked };
 }
 
 /**

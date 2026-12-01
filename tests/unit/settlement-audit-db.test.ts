@@ -131,9 +131,14 @@ d("settlement audit — DB", () => {
     const hist = await db.contractOverrideHistory.findMany({ where: { contractId: c.contract.id } });
     expect(hist).toHaveLength(1);
     expect(hist[0]!.reason).toBe("매매 건별 협의");
-    // NOTE (finding): history rows have no immutability trigger — this UPDATE succeeds
-    const updated = await db.$executeRawUnsafe(`UPDATE contract_override_history SET reason = 'tampered' WHERE contract_id = '${c.contract.id}'`);
-    expect(updated).toBe(1);
+    // flipped after fix F2: history is append-only (trigger rejects UPDATE / DELETE)
+    expect(await code(db.$executeRawUnsafe(`UPDATE contract_override_history SET reason = 'tampered' WHERE contract_id = '${c.contract.id}'`))).toBe("IMMUTABLE_HISTORY");
+    expect(await code(db.$executeRawUnsafe(`DELETE FROM contract_override_history WHERE contract_id = '${c.contract.id}'`))).toBe("IMMUTABLE_HISTORY");
+    expect(await code(db.contractOverrideHistory.update({ where: { id: hist[0]!.id }, data: { reason: "tampered" } }))).toBe("IMMUTABLE_HISTORY");
+    // a second override still appends
+    await setContractOverride(db, c.contract.id, null, "협의 철회", admin);
+    const hist2 = await db.contractOverrideHistory.findMany({ where: { contractId: c.contract.id }, orderBy: { at: "asc" } });
+    expect(hist2.map((h) => h.reason)).toEqual(["매매 건별 협의", "협의 철회"]);
   });
 
   it("(5)(3) product split: FIXED > price / PCT > 100% rejected; FIXED mode OK; new version leaves old order snapshot", async () => {
@@ -177,31 +182,57 @@ d("settlement audit — DB", () => {
     expect(await code(putTemplate(db, "SHOP", { rows: [], reason: "x" }, seller))).toBe("FORBIDDEN");
   });
 
-  it("FINDING: lowering a product price below an existing FIXED row breaks the fee-split GET", async () => {
+  it("F1 fixed: lowering a product price below an existing FIXED row → GET returns the stored version + warning", async () => {
     // current version (from the previous test) = platform FIXED 5,000. Price drops to 4,000.
+    const { checkProductFeeSplitAgainstPrice } = await import("@/server/settlement/product-fee-splits");
+    const pre = await checkProductFeeSplitAgainstPrice(db, "SHOP_ITEM", "seed_shop_1", n(4000));
+    expect(pre.warnings).toEqual(["FEE_SPLIT_EXCEEDS_PRICE"]);
+    expect((await checkProductFeeSplitAgainstPrice(db, "SHOP_ITEM", "seed_shop_1", n(5000))).warnings).toEqual([]);
     await db.shopItem.update({ where: { id: "seed_shop_1" }, data: { price: n(4000) } });
-    const r = await code(productSplitOverview(db, admin, "SHOP_ITEM", "seed_shop_1"));
-    await db.shopItem.update({ where: { id: "seed_shop_1" }, data: { price: n(120_000) } });
-    expect(r).toBe("FEE_SPLIT_EXCEEDS"); // documents the defect: read path re-validates against the current price
+    try {
+      const view = await productSplitOverview(db, admin, "SHOP_ITEM", "seed_shop_1");
+      expect(view.warnings).toEqual(["FEE_SPLIT_EXCEEDS_PRICE"]);
+      expect(view.current!.warnings).toEqual(["FEE_SPLIT_EXCEEDS_PRICE"]);
+      expect(view.current!.rows).toMatchObject([{ partyTypeId: "pt_platform", mode: "FIXED", amountWon: 5000 }]);
+      expect(view.current!.supplierRemainder).toMatchObject({ fixedTotal: 5000, amountAtPrice: 0, exceedsPrice: true });
+      // owning seller's read-only view does not break either
+      expect((await productSplitOverview(db, seller, "SHOP_ITEM", "seed_shop_1")).warnings).toEqual(["FEE_SPLIT_EXCEEDS_PRICE"]);
+      // validation stays on write
+      expect(await code(putProductSplit(db, admin, "SHOP_ITEM", "seed_shop_1", { rows: [{ partyTypeId: "pt_platform", mode: "FIXED", amountWon: 5000 }], reason: "audit" }))).toBe("FEE_SPLIT_EXCEEDS");
+    } finally {
+      await db.shopItem.update({ where: { id: "seed_shop_1" }, data: { price: n(120_000) } });
+    }
+    expect((await productSplitOverview(db, admin, "SHOP_ITEM", "seed_shop_1")).warnings).toEqual([]);
   });
-  it("FINDING: a template FIXED row larger than a new product's price blocks product fee-split init", async () => {
+  it("W2 fixed: a template FIXED row larger than a new product's price is copied as-is with a warning", async () => {
     const { initProductFeeSplitFromTemplate } = await import("@/server/settlement/product-fee-splits");
     await putTemplate(db, "SHOP", { rows: [{ partyTypeId: "pt_platform", mode: "FIXED", amountWon: 200_000 }], reason: "audit fixed tpl" }, admin);
     const id = `audit_item_${tag}`;
     await db.shopItem.create({ data: { id, cat: "living" as never, cond: "USED" as never, price: n(50_000), sellerType: "SELLER", sellerId: seller.id, createdBy: admin.id } });
-    const r = await code(db.$transaction((tx) => initProductFeeSplitFromTemplate(tx as never, "SHOP_ITEM", id, admin)));
+    const r = await db.$transaction((tx) => initProductFeeSplitFromTemplate(tx as never, "SHOP_ITEM", id, admin)).catch((e: Error) => e);
     await putTemplate(db, "SHOP", { rows: [{ partyTypeId: "pt_platform", mode: "PCT", valueBp: 1000 }, { partyTypeId: "pt_store", mode: "PCT", valueBp: 0 }], reason: "audit restore" }, admin);
-    expect(r).toBe("FEE_SPLIT_EXCEEDS");
+    if (r instanceof Error) throw r;
+    expect(r.warnings).toEqual(["TEMPLATE_FIXED_EXCEEDS_PRICE"]);
+    expect(r.version.rows.map((x) => [x.partyTypeId, x.mode, x.amountWon])).toEqual([["pt_platform", "FIXED", n(200_000)]]);
+    const view = await productSplitOverview(db, admin, "SHOP_ITEM", id);
+    expect(view.current!.id).toBe(r.version.id);
+    expect(view.warnings).toEqual(["FEE_SPLIT_EXCEEDS_PRICE"]);
   });
 
-  it("deactivating a party type used by current rules → warning; backdated effectiveFrom is accepted (no guard)", async () => {
+  it("deactivating a party type used by current rules → warning; backdated effectiveFrom is rejected (W3 fixed)", async () => {
     const r = await patchPartyType(db, "pt_interpreter", { active: false }, admin);
     expect(r.warnings).toContain("PARTY_TYPE_IN_CURRENT_RULES");
     // the current rules now reference an inactive type → any derive (even unrelated edits) is rejected until fixed
     expect(await code(deriveFeeRuleVersion(db, (c) => c, admin, { reason: "audit no-op" }))).toBe("PARTY_TYPE_INACTIVE");
     await patchPartyType(db, "pt_interpreter", { active: true }, admin);
-    const back = await deriveFeeRuleVersion(db, (c) => c, admin, { reason: "audit backdate", effectiveFrom: new Date("2026-06-01T00:00:00Z") });
-    expect(back.effectiveFrom).toBe("2026-06-01T00:00:00.000Z");
+    // flipped after fix W3: retroactive versions are rejected (rules, templates, product splits)
+    expect(await code(deriveFeeRuleVersion(db, (c) => c, admin, { reason: "audit backdate", effectiveFrom: new Date("2026-06-01T00:00:00Z") }))).toBe("EFFECTIVE_FROM_IN_PAST");
+    const past = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    expect(await code(putTemplate(db, "SHOP", { rows: [{ partyTypeId: "pt_platform", mode: "PCT", valueBp: 1000 }], reason: "audit backdate", effectiveFrom: past }, admin))).toBe("EFFECTIVE_FROM_IN_PAST");
+    expect(await code(putProductSplit(db, admin, "SHOP_ITEM", "seed_shop_1", { rows: [{ partyTypeId: "pt_platform", mode: "PCT", valueBp: 1000 }], reason: "audit backdate", effectiveFrom: past }))).toBe("EFFECTIVE_FROM_IN_PAST");
+    // within the 5-minute tolerance and future dates are fine
+    const recent = await deriveFeeRuleVersion(db, (c) => c, admin, { reason: "audit near-now", effectiveFrom: new Date(Date.now() - 60 * 1000) });
+    expect(recent.version).toBeGreaterThan(0);
   });
 });
 

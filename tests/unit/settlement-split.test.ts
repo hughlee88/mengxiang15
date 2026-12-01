@@ -79,23 +79,77 @@ describe("splitAmount", () => {
     expect(out.some((r) => r.isRemainder)).toBe(false);
   });
 
-  it("CEIL over-allocation without a remainder-party row → ROUNDING_OVERFLOW", () => {
+  it("CEIL over-allocation without a remainder-party row is corrected (no throw)", () => {
     const rows = [
       { partyTypeId: "a", ratioBp: 5000 },
       { partyTypeId: "b", ratioBp: 5000 },
     ];
-    try {
-      splitAmount(n(3), rows, { mode: "CEIL", unit: 1 }, "rem");
-      expect.unreachable();
-    } catch (e) {
-      expect((e as SplitError).code).toBe("ROUNDING_OVERFLOW");
+    // 1.5 + 1.5 → CEIL 2 + 2 = 4 > 3: both rounded up by 0.5 → tie → sort (input order) → "a" gives back 1원
+    const out = splitAmount(n(3), rows, { mode: "CEIL", unit: 1 }, "rem");
+    expect(out.map((r) => [r.partyTypeId, r.amount])).toEqual([["a", n(1)], ["b", n(2)]]);
+  });
+
+  it("over-allocation is taken from the most rounded-up row first; ties by sort, then partyTypeId", () => {
+    // total 9: a 1.8→2 (up .2→ floor 1, up 1), b 3.6→4 (floor 3, up 1), c 3.6→4 (floor 3, up 1) = 10 → excess 1
+    const rows = [
+      { partyTypeId: "c", ratioBp: 4000, sort: 2 },
+      { partyTypeId: "b", ratioBp: 4000, sort: 1 },
+      { partyTypeId: "a", ratioBp: 2000, sort: 1 },
+    ];
+    const out = splitAmount(n(9), rows, { mode: "CEIL", unit: 1 }, "rem");
+    // all "up" = 1 → lowest sort (1) → partyTypeId "a" < "b" → a is reduced
+    expect(Object.fromEntries(out.map((r) => [r.partyTypeId, r.amount]))).toEqual({ c: n(4), b: n(4), a: n(1) });
+    // same rows, deterministic regardless of call
+    expect(splitAmount(n(9), rows, { mode: "CEIL", unit: 1 }, "rem")).toEqual(out);
+  });
+
+  it("FLOOR results are identical to the plain per-row floor + remainder row (0..2000)", () => {
+    for (let t = 0; t <= 2000; t++) {
+      const out = splitAmount(n(t), tenant, FLOOR1, "rem");
+      const expected = tenant.map((r) => (n(t) * n(r.ratioBp)) / n(10000));
+      expect(out.filter((r) => !r.isRemainder).map((r) => r.amount)).toEqual(expected);
+      const rest = n(t) - expected.reduce((a, b) => a + b, n(0));
+      expect(out.find((r) => r.isRemainder)?.amount ?? n(0)).toBe(rest);
+      if (rest === n(0)) expect(out.some((r) => r.isRemainder)).toBe(false);
+    }
+  });
+
+  for (const mode of ["CEIL", "ROUND"] as const) {
+    for (const [label, rows, rem] of [
+      ["remainder party in rows", tenant, "rem"],
+      ["remainder party NOT in rows", tenant, "zzz"],
+      ["3-way 1/3 split, remainder not in rows", [{ partyTypeId: "x", ratioBp: 3333 }, { partyTypeId: "y", ratioBp: 3333 }, { partyTypeId: "z", ratioBp: 3334 }], "rem"],
+      ["partial ratios (Σ 70%), remainder in rows", [{ partyTypeId: "rem", ratioBp: 3500 }, { partyTypeId: "y", ratioBp: 3500 }], "rem"],
+    ] as const) {
+      it(`${mode} 0..2000 (${label}): never throws, exact sum, no negative, each row within 1 unit of its exact share`, () => {
+        for (let t = 0; t <= 2000; t++) {
+          const out = splitAmount(n(t), rows, { mode, unit: 1 }, rem);
+          expect(sum(out)).toBe(n(t));
+          for (const r of out) {
+            expect(r.amount >= n(0)).toBe(true);
+            if (!r.isRemainder) {
+              const floor = (n(t) * n(r.ratioBp)) / n(10000);
+              expect(r.amount >= floor && r.amount <= floor + n(1)).toBe(true);
+            }
+          }
+        }
+      });
+    }
+  }
+
+  it("CEIL / ROUND with 10원 단위 at small totals: exact sum, never negative", () => {
+    for (const mode of ["CEIL", "ROUND"] as const) {
+      for (let t = 0; t <= 2000; t++) {
+        const out = splitAmount(n(t), tenant, { mode, unit: 10 }, "zzz");
+        expect(sum(out)).toBe(n(t));
+        for (const r of out) expect(r.amount >= n(0)).toBe(true);
+      }
     }
   });
 
   it("property: every total × every mode sums exactly and never negative", () => {
     for (const mode of ["FLOOR", "ROUND", "CEIL"] as const) {
-      // CEIL over-allocates up to (rows − 1) won; from 10원 the remainder party's own 40% row absorbs it
-      for (let t = mode === "CEIL" ? 10 : 0; t < 3000; t += 7) {
+      for (let t = 0; t < 3000; t += 7) {
         const out = splitAmount(n(t), tenant, { mode, unit: 1 }, "rem");
         expect(sum(out)).toBe(n(t));
         for (const r of out) expect(r.amount >= n(0)).toBe(true);

@@ -9,7 +9,7 @@ import { ApiError, notFound } from "../errors";
 import { Prisma, type Db, type Role, type Tx } from "../db";
 import { feeRuleCreateSchema, feeRuleContentSchema } from "./schemas";
 import { loadPartyTypes, serializePartyType } from "./party-types";
-import { checkSaleRulesConfigured, feeRuleWarnings, validateFeeRuleContent, type FeeRuleContent } from "./validate";
+import { assertEffectiveFromNotPast, checkSaleRulesConfigured, feeRuleWarnings, validateFeeRuleContent, type FeeRuleContent } from "./validate";
 
 type Actor = { id: string; role: Role };
 type DbLike = Db | Tx;
@@ -88,6 +88,7 @@ export async function buildFeeRuleSnapshot(db: DbLike, v: FeeRuleVersionFull) {
 
 export interface CreateVersionOpts {
   reason: string;
+  /** default now; must be ≥ now − EFFECTIVE_FROM_PAST_TOLERANCE_MS (no retroactive versions) */
   effectiveFrom?: Date;
   ip?: string;
 }
@@ -96,6 +97,7 @@ export interface CreateVersionOpts {
 export async function createFeeRuleVersion(db: Db, content: FeeRuleContent, actor: Actor, opts: CreateVersionOpts) {
   const reason = opts.reason.trim();
   if (!reason) throw new ApiError(400, "REASON_REQUIRED", "변경 사유를 입력하세요.");
+  assertEffectiveFromNotPast(opts.effectiveFrom);
   const parties = await loadPartyTypes(db);
   const { warnings } = validateFeeRuleContent(content, parties);
 
