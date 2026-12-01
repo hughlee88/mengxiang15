@@ -277,9 +277,8 @@
 ### 핵심 테이블 초안
 `users(role)`, `broker_offices`, `listings(sec, ptype, status: draft/pending/approved/hidden, legal, terms, est, office_id)`,
 `listing_i18n(lang, title, desc, tags, review_status)`, `media(category, url, thumb, duration, level, note)`,
-`party_types(code, name, active)`, `fee_settings(version, effective_from, brokerage_tables, split_rules, incentive_rules, rounding, changed_by, reason)`, `product_fee_splits(product_id, version, rows[party_type, account_id, mode: pct|fixed, value])`, `stores(code, name, account, ...)`, `scans(store_code, visitor_id, user_id, at)`,
+`party_types(code, name, active)`, `fee_settings(version, effective_from, brokerage_tables, split_rules, rounding, changed_by, reason)`, `product_fee_splits(product_id, version, rows[party_type, account_id, mode: pct|fixed, value])`, `stores(code, name, account, ...)`, `scans(store_code, visitor_id, user_id, at)`,
 `contracts(inquiry_id, amount, fee_rule_snapshot, override_reason)`, `inquiries(kind, target_id, store_code, visitor_id, user_id, wechat, name, dates, people, status, consulted_at, contracted_at, paid_at, contract_amount, fee_tenant, fee_landlord, interpreter_id)`,
-`incentives(store_id, inquiry_id, type: consult/contract, amount, month, paid_at)`,
 `shop_items`, `orders(item_id, store_code, amount, vat, fee_split_snapshot, paid_at, refund)`, `seller_settlements`, `tours`, `travel_products`, `partners(ads)`, `favorites`, `qa_threads`, `notifications`, `page_views`
 
 ---
