@@ -2,37 +2,25 @@
  * Versioned business settings (table `settings`). Rows are append-only: a change inserts a new row with a
  * later effectiveFrom, so the table itself is the change history (who/when/why).
  * There are NO code defaults — a missing setting is an error. Initial values are inserted by the
- * `initial_settings` migration (HANDOFF 3.6 / 4장) and can be changed by ADMIN via /api/admin/settings.
+ * `initial_settings` migration (VAT renamed to tax.vat.bp by `revenue_split_flexible`) and can be changed by
+ * ADMIN via /api/admin/settings.
  */
 import { z } from "zod";
+import { BP_SCALE } from "@/lib/money";
 import { ApiError } from "./errors";
 import { writeAudit } from "./audit";
 import type { Db, Role } from "./db";
 
-const won = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-const perMille = z.number().int().min(0).max(1000);
-const bp = z.number().int().min(0).max(10000);
+const bp = z.number().int().min(0).max(BP_SCALE);
 
-const sumTo1000 = (o: Record<string, number>) => Object.values(o).reduce((a, b) => a + b, 0) === 1000;
-
+/**
+ * Non-revenue-split settings only. Revenue-split values (brokerage brackets, rent formula, split ratios,
+ * incentives, rounding, commerce fee templates) are versioned in fee_rule_versions / fee_split_templates
+ * (src/server/settlement) — see HANDOFF 3.6.
+ */
 export const SETTING_SCHEMAS = {
-  /** 임차인 측 수수료 분배 (per-mille): 중개사 4 : 플랫폼 4 : QR매장 0.6 : 통역원 1.4 */
-  "fee.split.tenant": z
-    .object({ BROKER: perMille, PLATFORM: perMille, STORE: perMille, INTERPRETER: perMille })
-    .strict()
-    .refine(sumTo1000, "합계는 1000이어야 합니다"),
-  /** 임대인 측 수수료 분배 (per-mille): 중개사 6 : 플랫폼 4 */
-  "fee.split.landlord": z.object({ BROKER: perMille, PLATFORM: perMille }).strict().refine(sumTo1000, "합계는 1000이어야 합니다"),
-  /** 상담 진행 시 매장 인센티브 (원) */
-  "incentive.consult.amount": won,
-  /** 계약 건 매장 인센티브 최소 보장액 (원) */
-  "incentive.min.amount": won,
-  /** 쇼핑·여행 플랫폼 수수료 (bp, 1000 = 10%) — 부가세 별도 */
-  "commerce.platformFee.bp": bp,
-  /** 플랫폼 수수료에 대한 부가세율 (bp) */
-  "commerce.vat.bp": bp,
-  /** 주택 임대차 거래금액 = 보증금 + 월세 × monthlyMultiplier; < fallbackThreshold 이면 × fallbackMultiplier */
-  "rent.txAmount": z.object({ monthlyMultiplier: z.number().int().positive(), fallbackMultiplier: z.number().int().positive(), fallbackThreshold: won }).strict(),
+  /** 부가세율 (bp, 1000 = 10%) — applied to party fees (수수료 부가세 별도) */
+  "tax.vat.bp": bp,
   /** 임대 매물 최대 등록 수 */
   "listing.rent.maxCount": z.number().int().positive().max(100000),
   /** 매물 동영상 최대 길이(초) */

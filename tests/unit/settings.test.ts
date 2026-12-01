@@ -1,24 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { parseSettingValue, SETTING_KEYS } from "@/server/settings";
+import { isSettingKey, parseSettingValue, SETTING_KEYS } from "@/server/settings";
 import { ApiError } from "@/server/errors";
 import { parseEst, legalPatchSchema, termsPatchSchema } from "@/server/listings/validate";
 
 describe("settings validation", () => {
-  it("HANDOFF values parse", () => {
-    expect(parseSettingValue("fee.split.tenant", { BROKER: 400, PLATFORM: 400, STORE: 60, INTERPRETER: 140 })).toBeTruthy();
-    expect(parseSettingValue("fee.split.landlord", { BROKER: 600, PLATFORM: 400 })).toBeTruthy();
-    expect(parseSettingValue("incentive.min.amount", 10000)).toBe(10000);
-    expect(parseSettingValue("commerce.platformFee.bp", 1000)).toBe(1000);
+  it("initial values parse", () => {
+    expect(parseSettingValue("tax.vat.bp", 1000)).toBe(1000);
     expect(parseSettingValue("listing.rent.maxCount", 100)).toBe(100);
+    expect(parseSettingValue("inquiry.reminder.minutes", 15)).toBe(15);
   });
-  it("rejects floats, bad sums, unknown keys in objects", () => {
-    expect(() => parseSettingValue("fee.split.tenant", { BROKER: 400, PLATFORM: 400, STORE: 60, INTERPRETER: 141 })).toThrow(ApiError);
-    expect(() => parseSettingValue("fee.split.tenant", { BROKER: 400, PLATFORM: 400, STORE: 0.6, INTERPRETER: 199.4 })).toThrow(ApiError);
-    expect(() => parseSettingValue("incentive.consult.amount", 10000.5)).toThrow(ApiError);
-    expect(() => parseSettingValue("fee.split.landlord", { BROKER: 600, PLATFORM: 400, X: 0 })).toThrow(ApiError);
+  it("rejects floats and out-of-range values", () => {
+    expect(() => parseSettingValue("tax.vat.bp", 10.5)).toThrow(ApiError);
+    expect(() => parseSettingValue("tax.vat.bp", 10001)).toThrow(ApiError);
+    expect(() => parseSettingValue("payout.dueDay", 0)).toThrow(ApiError);
   });
-  it("every key has a schema", () => {
-    expect(SETTING_KEYS.length).toBeGreaterThanOrEqual(12);
+  it("revenue-split values are NOT settings any more (they live in fee_rule_versions / templates)", () => {
+    for (const k of ["fee.split.tenant", "fee.split.landlord", "commerce.platformFee.bp", "rent.txAmount", "incentive.consult.amount", "incentive.min.amount", "commerce.vat.bp"]) {
+      expect(isSettingKey(k)).toBe(false);
+    }
+    expect(SETTING_KEYS).toContain("tax.vat.bp");
   });
 });
 

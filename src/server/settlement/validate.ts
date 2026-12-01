@@ -1,0 +1,287 @@
+/**
+ * Pure validators for revenue-split rules (HANDOFF 3.6). No DB access: callers pass the party type list.
+ * Errors are ApiError(400, CODE, message, details). Codes are listed in VALIDATION_CODES.
+ */
+import { BP_SCALE, BP_SCALE_BIG } from "@/lib/money";
+import { ApiError } from "../errors";
+import { FeeDealKind, FeeSide, PartyResolver, type AccountKind, type FeePropertyClass, type FeeSplitMode, type RoundingMode } from "../db/generated/enums";
+import { RESOLVER_ACCOUNT_KIND } from "./accounts";
+
+export const VALIDATION_CODES = [
+  "PARTY_TYPE_UNKNOWN",
+  "PARTY_TYPE_INACTIVE",
+  "SPLIT_PARTY_NOT_ALLOWED",
+  "SPLIT_SIDE_INVALID",
+  "SPLIT_DUPLICATE_PARTY",
+  "SPLIT_SUM_INVALID",
+  "BRACKET_INVALID",
+  "BRACKET_OVERLAP",
+  "SUPPLIER_ROW_NOT_ALLOWED",
+  "ACCOUNT_REQUIRED",
+  "ACCOUNT_NOT_ALLOWED",
+  "ACCOUNT_KIND_MISMATCH",
+  "DUPLICATE_PARTY_ROW",
+  "FEE_SPLIT_EXCEEDS",
+] as const;
+
+export interface PartyTypeInfo {
+  id: string;
+  code: string;
+  nameKo: string;
+  active: boolean;
+  resolver: PartyResolver;
+}
+
+export type PartyTypeMap = ReadonlyMap<string, PartyTypeInfo>;
+
+export function partyTypeMap(list: readonly PartyTypeInfo[]): PartyTypeMap {
+  return new Map(list.map((p) => [p.id, p]));
+}
+
+/** Which payer sides exist for each deal kind (structure of the 배분 규칙표, not a business value). */
+export const PAYER_SIDES: Record<FeeDealKind, readonly FeeSide[]> = {
+  [FeeDealKind.LEASE]: [FeeSide.TENANT, FeeSide.LANDLORD],
+  [FeeDealKind.SALE]: [FeeSide.BUYER, FeeSide.SELLER],
+};
+
+// ───────────────────────────── shared ─────────────────────────────
+
+function assertPartiesUsable(ids: readonly string[], parties: PartyTypeMap) {
+  const unknown = [...new Set(ids.filter((id) => !parties.has(id)))];
+  if (unknown.length) throw new ApiError(400, "PARTY_TYPE_UNKNOWN", "존재하지 않는 당사자 유형입니다.", { partyTypeIds: unknown });
+  const inactive = [...new Set(ids.filter((id) => !parties.get(id)!.active))];
+  if (inactive.length) throw new ApiError(400, "PARTY_TYPE_INACTIVE", "비활성화된 당사자 유형은 새 규칙에 쓸 수 없습니다.", { partyTypeIds: inactive });
+}
+
+// ───────────────────────────── real estate: fee rule version ─────────────────────────────
+
+export interface BracketInput {
+  propertyClass: FeePropertyClass;
+  dealKind: FeeDealKind;
+  minAmount: bigint;
+  maxAmount: bigint | null;
+  rateBp: number;
+  capAmount: bigint | null;
+  note: string | null;
+}
+
+export interface SplitRuleInput {
+  dealKind: FeeDealKind;
+  payerSide: FeeSide;
+  partyTypeId: string;
+  ratioBp: number;
+}
+
+export interface FeeRuleContent {
+  brackets: BracketInput[];
+  rentFormula: { monthlyMultiplier: number; fallbackMultiplier: number; fallbackThreshold: bigint };
+  splits: SplitRuleInput[];
+  incentive: { consultAmount: bigint; minGuaranteeAmount: bigint; payConsultOnlyCases: boolean; partyTypeId: string };
+  rounding: { mode: RoundingMode; unit: number };
+  remainderPartyTypeId: string;
+}
+
+export interface SplitGroupSum {
+  dealKind: FeeDealKind;
+  payerSide: FeeSide;
+  sumBp: number;
+  expectedBp: number;
+}
+
+/** Sum per (dealKind, payerSide). Only groups with at least one row are returned. */
+export function splitGroupSums(splits: readonly Pick<SplitRuleInput, "dealKind" | "payerSide" | "ratioBp">[]): SplitGroupSum[] {
+  const m = new Map<string, SplitGroupSum>();
+  for (const s of splits) {
+    const k = `${s.dealKind}/${s.payerSide}`;
+    const g = m.get(k) ?? { dealKind: s.dealKind, payerSide: s.payerSide, sumBp: 0, expectedBp: BP_SCALE };
+    g.sumBp += s.ratioBp;
+    m.set(k, g);
+  }
+  return [...m.values()];
+}
+
+/** Every non-empty (dealKind, payerSide) group must sum to exactly 10000bp; empty groups are allowed. */
+export function validateSplitRules(splits: readonly SplitRuleInput[], parties: PartyTypeMap) {
+  assertPartiesUsable(splits.map((s) => s.partyTypeId), parties);
+  const notAllowed = splits.filter((s) => RESOLVER_ACCOUNT_KIND[parties.get(s.partyTypeId)!.resolver] === "BY_PRODUCT");
+  if (notAllowed.length) {
+    throw new ApiError(400, "SPLIT_PARTY_NOT_ALLOWED", "상품 공급자 유형은 부동산 배분 규칙에 쓸 수 없습니다.", { partyTypeIds: notAllowed.map((s) => s.partyTypeId) });
+  }
+  const badSide = splits.filter((s) => !PAYER_SIDES[s.dealKind]?.includes(s.payerSide));
+  if (badSide.length) {
+    throw new ApiError(400, "SPLIT_SIDE_INVALID", "거래 종류와 수수료 부담 측이 맞지 않습니다.", { rows: badSide.map((s) => ({ dealKind: s.dealKind, payerSide: s.payerSide })) });
+  }
+  const seen = new Set<string>();
+  const dups: SplitRuleInput[] = [];
+  for (const s of splits) {
+    const k = `${s.dealKind}/${s.payerSide}/${s.partyTypeId}`;
+    if (seen.has(k)) dups.push(s);
+    seen.add(k);
+  }
+  if (dups.length) {
+    throw new ApiError(400, "SPLIT_DUPLICATE_PARTY", "같은 행에 같은 당사자 유형이 두 번 있습니다.", { rows: dups.map((s) => ({ dealKind: s.dealKind, payerSide: s.payerSide, partyTypeId: s.partyTypeId })) });
+  }
+  const bad = splitGroupSums(splits).filter((g) => g.sumBp !== g.expectedBp);
+  if (bad.length) throw new ApiError(400, "SPLIT_SUM_INVALID", "배분 비율 합계는 100%여야 합니다.", { groups: bad });
+}
+
+/** Brackets: max > min, and no overlapping ranges inside the same (propertyClass, dealKind). */
+export function validateBrackets(brackets: readonly BracketInput[]) {
+  const invalid = brackets.filter((b) => b.minAmount < BigInt(0) || (b.maxAmount !== null && b.maxAmount <= b.minAmount));
+  if (invalid.length) {
+    throw new ApiError(400, "BRACKET_INVALID", "구간의 상한은 하한보다 커야 합니다.", { rows: invalid.map((b) => ({ propertyClass: b.propertyClass, dealKind: b.dealKind, minAmount: b.minAmount.toString(), maxAmount: b.maxAmount?.toString() ?? null })) });
+  }
+  const groups = new Map<string, BracketInput[]>();
+  for (const b of brackets) {
+    const k = `${b.propertyClass}/${b.dealKind}`;
+    groups.set(k, [...(groups.get(k) ?? []), b]);
+  }
+  for (const [k, list] of groups) {
+    const sorted = [...list].sort((a, b) => (a.minAmount < b.minAmount ? -1 : a.minAmount > b.minAmount ? 1 : 0));
+    for (let i = 1; i < sorted.length; i++) {
+      const prev = sorted[i - 1]!;
+      if (prev.maxAmount === null || prev.maxAmount > sorted[i]!.minAmount) {
+        throw new ApiError(400, "BRACKET_OVERLAP", "요율 구간이 겹칩니다.", { group: k, minAmount: sorted[i]!.minAmount.toString() });
+      }
+    }
+  }
+}
+
+/**
+ * SALE (매매) rules are optional until the operator enters them. Returns which sale payer sides have no rows.
+ * Settlement of a sale contract must show '규칙 미설정' while `configured` is false (or use a contract override).
+ */
+export function checkSaleRulesConfigured(version: { splits?: readonly Pick<SplitRuleInput, "dealKind" | "payerSide">[]; splitRules?: readonly Pick<SplitRuleInput, "dealKind" | "payerSide">[] }) {
+  const rows = version.splits ?? version.splitRules ?? [];
+  const missingSides = PAYER_SIDES[FeeDealKind.SALE].filter((side) => !rows.some((r) => r.dealKind === FeeDealKind.SALE && r.payerSide === side));
+  return { configured: missingSides.length === 0, missingSides };
+}
+
+/** Warnings for a (valid) version: rule groups that are empty. */
+export function feeRuleWarnings(splits: readonly Pick<SplitRuleInput, "dealKind" | "payerSide">[]): string[] {
+  const w: string[] = [];
+  for (const dealKind of Object.keys(PAYER_SIDES) as FeeDealKind[]) {
+    const missing = PAYER_SIDES[dealKind].some((side) => !splits.some((r) => r.dealKind === dealKind && r.payerSide === side));
+    if (missing) w.push(`${dealKind}_RULES_MISSING`);
+  }
+  return w;
+}
+
+/** Full validation of a new fee rule version. Returns warnings (e.g. SALE_RULES_MISSING) or throws ApiError(400). */
+export function validateFeeRuleContent(c: FeeRuleContent, parties: PartyTypeMap): { warnings: string[] } {
+  assertPartiesUsable([c.incentive.partyTypeId, c.remainderPartyTypeId], parties);
+  validateSplitRules(c.splits, parties);
+  validateBrackets(c.brackets);
+  const warnings = feeRuleWarnings(c.splits);
+  if (!c.splits.some((s) => s.partyTypeId === c.incentive.partyTypeId)) warnings.push("INCENTIVE_PARTY_NOT_IN_SPLITS");
+  return { warnings };
+}
+
+// ───────────────────────────── commerce: product / template split rows ─────────────────────────────
+
+export interface ProductSplitRowInput {
+  partyTypeId: string;
+  accountKind: AccountKind | null;
+  accountId: string | null;
+  mode: FeeSplitMode;
+  valueBp: number | null;
+  amountWon: bigint | null;
+}
+
+export type ProductSplitRowResolved = ProductSplitRowInput;
+
+export interface SupplierRemainder {
+  /** 10000bp − Σ PCT */
+  pctBp: number;
+  /** Σ FIXED (원) deducted from the supplier */
+  fixedTotal: bigint;
+  /** supplier amount at `price` (원, VAT on fees not included) — null when no price (templates, ads) */
+  amountAtPrice: bigint | null;
+}
+
+/**
+ * Validates commerce split rows (product or template). The supplier is NOT a row: its share is the remainder.
+ * `price` (원) enables the "PCT applied to price + FIXED ≤ price" check; pass null for templates / priceless owners.
+ * Returns rows with the derived accountKind and the supplier remainder.
+ */
+export function validateProductSplitRows(
+  rows: readonly ProductSplitRowInput[],
+  parties: PartyTypeMap,
+  price: bigint | null,
+): { rows: ProductSplitRowResolved[]; supplierRemainder: SupplierRemainder } {
+  assertPartiesUsable(rows.map((r) => r.partyTypeId), parties);
+
+  const supplierRows = rows.filter((r) => RESOLVER_ACCOUNT_KIND[parties.get(r.partyTypeId)!.resolver] === "BY_PRODUCT");
+  if (supplierRows.length) {
+    throw new ApiError(400, "SUPPLIER_ROW_NOT_ALLOWED", "판매자(공급자) 몫은 나머지로 자동 계산되므로 행으로 입력하지 않습니다.", { partyTypeIds: supplierRows.map((r) => r.partyTypeId) });
+  }
+
+  const resolved: ProductSplitRowResolved[] = rows.map((r, i) => {
+    const pt = parties.get(r.partyTypeId)!;
+    const fixed = RESOLVER_ACCOUNT_KIND[pt.resolver];
+    const hasAccount = !!r.accountId;
+    if (fixed === null) {
+      if (hasAccount || r.accountKind) throw new ApiError(400, "ACCOUNT_NOT_ALLOWED", "이 당사자 유형에는 대상 계정을 지정하지 않습니다.", { row: i, partyTypeId: r.partyTypeId });
+      return { ...r, accountKind: null, accountId: null };
+    }
+    if (fixed === "EXPLICIT") {
+      if (!hasAccount || !r.accountKind) throw new ApiError(400, "ACCOUNT_REQUIRED", "이 당사자 유형은 대상 계정(종류·ID)이 필요합니다.", { row: i, partyTypeId: r.partyTypeId });
+      return { ...r };
+    }
+    // fixed account table (fixed !== "BY_PRODUCT" here — rejected above)
+    if (r.accountKind && r.accountKind !== fixed) {
+      throw new ApiError(400, "ACCOUNT_KIND_MISMATCH", "대상 계정 종류가 당사자 유형과 맞지 않습니다.", { row: i, partyTypeId: r.partyTypeId, expected: fixed });
+    }
+    return { ...r, accountKind: hasAccount ? (fixed as AccountKind) : null, accountId: hasAccount ? r.accountId : null };
+  });
+
+  const seen = new Set<string>();
+  for (const [i, r] of resolved.entries()) {
+    const k = `${r.partyTypeId}/${r.accountKind ?? ""}/${r.accountId ?? ""}`;
+    if (seen.has(k)) throw new ApiError(400, "DUPLICATE_PARTY_ROW", "같은 당사자·계정 행이 중복되었습니다.", { row: i, partyTypeId: r.partyTypeId });
+    seen.add(k);
+  }
+
+  let pctTotalBp = 0;
+  let fixedTotal = BigInt(0);
+  for (const r of resolved) {
+    if (r.mode === "PCT") pctTotalBp += r.valueBp ?? 0;
+    else fixedTotal += r.amountWon ?? BigInt(0);
+  }
+  if (pctTotalBp > BP_SCALE) {
+    throw new ApiError(400, "FEE_SPLIT_EXCEEDS", "비율 합계가 100%를 넘습니다.", { pctTotalBp, maxBp: BP_SCALE, fixedTotal: fixedTotal.toString(), price: price?.toString() ?? null });
+  }
+  let amountAtPrice: bigint | null = null;
+  if (price !== null) {
+    // exact integer comparison: Σpct × price / 10000 + Σfixed ≤ price  ⇔  Σpct × price + Σfixed × 10000 ≤ price × 10000
+    if (BigInt(pctTotalBp) * price + fixedTotal * BP_SCALE_BIG > price * BP_SCALE_BIG) {
+      throw new ApiError(400, "FEE_SPLIT_EXCEEDS", "배분 합계(비율 적용액 + 정액)가 판매가를 넘습니다.", { pctTotalBp, fixedTotal: fixedTotal.toString(), price: price.toString() });
+    }
+    amountAtPrice = price - (BigInt(pctTotalBp) * price) / BP_SCALE_BIG - fixedTotal;
+  }
+  return { rows: resolved, supplierRemainder: { pctBp: BP_SCALE - pctTotalBp, fixedTotal, amountAtPrice } };
+}
+
+// ───────────────────────────── contract override ─────────────────────────────
+
+export interface ContractOverrideSplit {
+  payerSide: FeeSide;
+  partyTypeId: string;
+  accountKind: AccountKind | null;
+  accountId: string | null;
+  ratioBp: number;
+}
+
+export interface ContractOverride {
+  splits: ContractOverrideSplit[];
+  /** optional manual fee amounts per payer side (원) — e.g. 매매 건별 협의 */
+  feeAmounts: Partial<Record<FeeSide, bigint>>;
+}
+
+/** Override rows must use the contract's deal kind sides; each non-empty side sums to 10000bp. */
+export function validateContractOverride(o: ContractOverride, dealKind: FeeDealKind, parties: PartyTypeMap) {
+  const asRules: SplitRuleInput[] = o.splits.map((s) => ({ dealKind, payerSide: s.payerSide, partyTypeId: s.partyTypeId, ratioBp: s.ratioBp }));
+  validateSplitRules(asRules, parties);
+  const badFeeSides = (Object.keys(o.feeAmounts) as FeeSide[]).filter((s) => !PAYER_SIDES[dealKind].includes(s));
+  if (badFeeSides.length) throw new ApiError(400, "SPLIT_SIDE_INVALID", "거래 종류와 수수료 부담 측이 맞지 않습니다.", { feeSides: badFeeSides });
+}

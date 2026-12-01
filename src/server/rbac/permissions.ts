@@ -49,6 +49,14 @@ export const ACTIONS = [
   "tour:manage_own",
   "partner:manage_own",
   "settlement:manage",
+  /** revenue split rules: party types, fee rule versions, commerce templates (ADMIN '설정') */
+  "feerules:read",
+  "feerules:write",
+  /** per-product commerce fee split: create / modify is ADMIN only */
+  "feesplit:read",
+  "feesplit:write",
+  /** suppliers (SELLER / AGENCY / ADVERTISER) read the split of their OWN products only — never STORE */
+  "feesplit:read_own",
   // customer self-service
   "me:favorites",
   "me:history",
@@ -70,9 +78,9 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Action[]> = {
   ],
   INTERPRETER: ["listing:read", "listing:i18n:translate", "office:i18n:translate", "inquiry:read", "inquiry:update"],
   STORE: ["store:read_own"],
-  AGENCY: ["tour:manage_own"],
-  ADVERTISER: ["partner:manage_own"],
-  SELLER: ["shop:manage_own"],
+  AGENCY: ["tour:manage_own", "feesplit:read_own"],
+  ADVERTISER: ["partner:manage_own", "feesplit:read_own"],
+  SELLER: ["shop:manage_own", "feesplit:read_own"],
   CUSTOMER: ["me:favorites", "me:history"],
 };
 

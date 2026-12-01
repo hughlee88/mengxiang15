@@ -97,6 +97,7 @@ function wrap<P extends Record<string, string>>(
       if (e instanceof MoneyError) return errorResponse(new ApiError(400, "INVALID_MONEY", e.message));
       if (e instanceof Prisma.PrismaClientKnownRequestError) {
         if (e.code === "P2002") return errorResponse(new ApiError(409, "CONFLICT", "이미 존재하는 값입니다."));
+        if (e.code === "P2003") return errorResponse(new ApiError(409, "IN_USE", "다른 기록에서 참조하고 있어 처리할 수 없습니다."));
         if (e.code === "P2025") return errorResponse(new ApiError(404, "NOT_FOUND", "찾을 수 없습니다."));
         if (e.code === "P2034") return errorResponse(new ApiError(409, "RETRY", "동시에 처리된 요청이 있습니다. 다시 시도하세요."));
       }

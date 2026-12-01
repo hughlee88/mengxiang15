@@ -11,6 +11,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { hash } from "@node-rs/argon2";
 import { PrismaClient, type Prisma } from "../src/server/db/generated/client";
 import { probeFile } from "../src/server/media/probe";
+import { initProductFeeSplitFromTemplate } from "../src/server/settlement/product-fee-splits";
 
 if (process.env.NODE_ENV === "production") {
   console.error("Refusing to seed: NODE_ENV=production. The seed is for local development only.");
@@ -27,6 +28,7 @@ const DEV_PIN = "2580";
 
 const OFFICE_ID = "seed_office_1";
 const STORE_ID = "seed_store_1";
+const SHOP_ITEM_ID = "seed_shop_1";
 
 type Cat = "main" | "room" | "living" | "view" | "items" | "defects" | "exterior" | "mapWide";
 type SeedMedia = { cat: Cat; file: string; lv?: "severe" | "moderate" | "minor"; note?: string };
@@ -93,7 +95,7 @@ const LISTINGS: SeedListing[] = [
   },
 ];
 
-async function upsertStaff(email: string, role: "ADMIN" | "BROKER" | "INTERPRETER" | "STORE", name: string, links: { officeId?: string; storeId?: string } = {}, passwordHash: string) {
+async function upsertStaff(email: string, role: "ADMIN" | "BROKER" | "INTERPRETER" | "STORE" | "SELLER", name: string, links: { officeId?: string; storeId?: string } = {}, passwordHash: string) {
   return db.user.upsert({
     where: { email },
     create: { email, role, name, passwordHash, ...links },
@@ -104,6 +106,7 @@ async function upsertStaff(email: string, role: "ADMIN" | "BROKER" | "INTERPRETE
 async function main() {
   const settingsCount = await db.setting.count();
   if (settingsCount === 0) throw new Error("settings table is empty — run `npm run db:migrate` first (initial_settings migration).");
+  if ((await db.feeRuleVersion.count()) === 0) throw new Error("fee_rule_versions is empty — run `npm run db:migrate` first (revenue_split_flexible migration).");
 
   const pwHash = await hash(DEV_PASSWORD);
   const pinHash = await hash(DEV_PIN);
@@ -131,17 +134,14 @@ async function main() {
     update: { pinHash, status: "ACTIVE", failedAttempts: 0, lockedUntil: null },
   });
 
-  // Fee brackets — EXAMPLE ONLY.
-  // TODO(owner): the full bracket table MUST be confirmed against 제주특별자치도 부동산 중개보수 등에 관한 조례
-  // before settlement (W4). Only the HANDOFF 3.6 example row is seeded: 주택 임대차 5천만~1억 0.4%, 한도 30만 원.
-  await db.feeBracket.deleteMany({ where: { tableVersion: 1, note: { startsWith: "seed:" } } });
-  await db.feeBracket.create({
-    data: {
-      tableVersion: 1, effectiveFrom: new Date("2026-01-01T00:00:00Z"), propertyClass: "HOUSING", dealKind: "LEASE",
-      minAmount: BigInt(50_000_000), maxAmount: BigInt(100_000_000), rateBp: 40, capAmount: BigInt(300_000),
-      note: "seed: HANDOFF 3.6 example — confirm full table against the Jeju ordinance", createdBy: admin.id,
-    },
-  });
+  // Revenue-split rules (party types, fee rule v1 incl. the EXAMPLE Jeju bracket row, commerce templates) are DATA
+  // inserted by the `revenue_split_flexible` migration — not by this seed.
+
+  // Example shop item (draft) owned by seller1 → its fee split v1 is copied from the SHOP template.
+  const seller1 = await upsertStaff("seller1@m15.local", "SELLER", "중고 판매자(개발)", {}, pwHash);
+  const shopItem = { cat: "living" as const, cond: "USED" as const, price: BigInt(120_000), defect: "모서리 긁힘 (예시)", sellerType: "SELLER" as const, sellerId: seller1.id, status: "draft" as const, createdBy: admin.id };
+  await db.shopItem.upsert({ where: { id: SHOP_ITEM_ID }, create: { id: SHOP_ITEM_ID, ...shopItem }, update: shopItem });
+  await db.$transaction((tx) => initProductFeeSplitFromTemplate(tx, "SHOP_ITEM", SHOP_ITEM_ID, { id: admin.id, role: "ADMIN" }));
 
   // Listings (replace seed rows)
   await db.listing.deleteMany({ where: { id: { in: LISTINGS.map((l) => l.id) } } });
@@ -184,7 +184,7 @@ async function main() {
       });
     }
   }
-  console.log(`Seeded: 6 staff users + 1 customer, office ${OFFICE_ID}, store ${STORE_ID}, ${LISTINGS.length} listings, media → ${STORAGE}`);
+  console.log(`Seeded: 7 staff users + 1 customer, office ${OFFICE_ID}, store ${STORE_ID}, shop item ${SHOP_ITEM_ID}, ${LISTINGS.length} listings, media → ${STORAGE}`);
 }
 
 main()

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ACTIONS, can, ROLE_PERMISSIONS, type Role } from "@/server/rbac/permissions";
-import { assertListingAccess, canAccessInquiry, canAccessListing, canAccessOffice, canAccessStore, inquiryScope, listingScope } from "@/server/rbac/ownership";
+import { assertListingAccess, canAccessInquiry, canReadProductFeeSplit, canAccessListing, canAccessOffice, canAccessStore, inquiryScope, listingScope } from "@/server/rbac/ownership";
 import { serializeStoreStats, serializeStoreProfile, type StoreStatsFull } from "@/server/rbac/serializers";
 import { ApiError } from "@/server/errors";
 
@@ -115,5 +115,43 @@ describe("store serializer never leaks commerce figures", () => {
     expect(v.bankAccountMasked).toBe("****7890");
     expect(v).not.toHaveProperty("bankAccount");
     expect(v).not.toHaveProperty("memo");
+  });
+});
+
+describe("revenue split permissions (HANDOFF 3.6 B-4/B-5)", () => {
+  it("fee rules / templates / product splits are written by ADMIN only", () => {
+    for (const r of Object.keys(ROLE_PERMISSIONS) as Role[]) {
+      expect(can(r, "feerules:write")).toBe(r === "ADMIN");
+      expect(can(r, "feerules:read")).toBe(r === "ADMIN");
+      expect(can(r, "feesplit:write")).toBe(r === "ADMIN");
+      expect(can(r, "feesplit:read")).toBe(r === "ADMIN");
+      expect(can(r, "feesplit:read_own")).toBe(r === "SELLER" || r === "AGENCY" || r === "ADVERTISER");
+    }
+  });
+  it("STORE never sees commerce split data", () => {
+    expect(can("STORE", "feesplit:read")).toBe(false);
+    expect(can("STORE", "feesplit:read_own")).toBe(false);
+    const own = { ownerType: "SHOP_ITEM" as const, ownerId: "i1", sellerType: "SELLER", sellerId: "s" };
+    expect(canReadProductFeeSplit(store, own)).toBe(false);
+  });
+  it("suppliers read only their own products", () => {
+    const seller = { id: "u1", role: "SELLER" as Role };
+    const agency = { id: "u2", role: "AGENCY" as Role, agencyId: "ag1" };
+    const adv = { id: "u3", role: "ADVERTISER" as Role, partnerId: "p1" };
+    const item = { ownerType: "SHOP_ITEM" as const, ownerId: "i1", sellerType: "SELLER", sellerId: "u1" };
+    expect(canReadProductFeeSplit(seller, item)).toBe(true);
+    expect(canReadProductFeeSplit(seller, { ...item, sellerId: "u9" })).toBe(false);
+    expect(canReadProductFeeSplit(seller, { ...item, sellerType: "AGENCY" })).toBe(false);
+    expect(canReadProductFeeSplit(agency, { ownerType: "TRAVEL_PRODUCT", ownerId: "t1", agencyId: "ag1" })).toBe(true);
+    expect(canReadProductFeeSplit(agency, { ownerType: "TRAVEL_PRODUCT", ownerId: "t1", agencyId: "ag2" })).toBe(false);
+    expect(canReadProductFeeSplit({ ...agency, agencyId: null }, { ownerType: "TRAVEL_PRODUCT", ownerId: "t1", agencyId: null })).toBe(false);
+    expect(canReadProductFeeSplit(agency, { ownerType: "SHOP_ITEM", ownerId: "i2", sellerType: "AGENCY", sellerId: "ag1" })).toBe(true);
+    expect(canReadProductFeeSplit(adv, { ownerType: "PARTNER", ownerId: "p1" })).toBe(true);
+    expect(canReadProductFeeSplit(adv, { ownerType: "PARTNER", ownerId: "p2" })).toBe(false);
+    expect(canReadProductFeeSplit(adv, item)).toBe(false);
+    expect(canReadProductFeeSplit(broker, item)).toBe(false);
+    expect(canReadProductFeeSplit(interp, item)).toBe(false);
+    expect(canReadProductFeeSplit(customer, item)).toBe(false);
+    expect(canReadProductFeeSplit(admin, item)).toBe(true);
   });
 });

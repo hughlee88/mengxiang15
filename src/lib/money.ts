@@ -14,6 +14,10 @@ export class MoneyError extends Error {
   }
 }
 
+/** 1 = 1/10000. Unit definition of basis points (rates and split ratios), not a business value. */
+export const BP_SCALE = 10000;
+export const BP_SCALE_BIG = BigInt(BP_SCALE);
+
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 const MIN_SAFE = BigInt(Number.MIN_SAFE_INTEGER);
 
@@ -70,7 +74,7 @@ export function mulDivFloor(amount: bigint, numerator: bigint, denominator: bigi
 /** amount × bp / 10000, floored to whole won. */
 export function applyBp(amount: bigint, bp: number): bigint {
   if (!Number.isSafeInteger(bp)) throw new MoneyError("bp must be an integer");
-  return mulDivFloor(amount, BigInt(bp), BigInt(10000));
+  return mulDivFloor(amount, BigInt(bp), BP_SCALE_BIG);
 }
 
 /** amount × pm / 1000, floored to whole won. */

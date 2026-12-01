@@ -2,9 +2,11 @@
 //
 // Rules (see HANDOFF.md / backend-dev instructions):
 // - MONEY: integer KRW only, stored as BigInt (Postgres bigint). Never Float/Decimal for money.
-// - RATIOS: integer units only. Rates in basis points (1bp = 0.01%), split ratios in per-mille (1/1000).
-// - Fee rates, split ratios, incentive amounts, platform fee etc. live in `settings` / `fee_brackets`
-//   (versioned rows, append-only history) — never hardcoded.
+// - RATIOS: integer units only. Rates AND split ratios in basis points (1bp = 1/10000).
+// - Revenue split (HANDOFF 3.6, revised 2026-12-01) is DATA, never code:
+//   party_types (who), fee_rule_versions (+ brackets / split rules / incentive / rounding) for real estate,
+//   product_fee_split_versions + fee_split_templates for commerce. Every rule is an immutable version;
+//   contracts/orders store a JSON snapshot of the version applied. Non-money settings live in `settings`.
 // - All tables exist from W1; business logic is implemented per week (W1 = auth, RBAC, rental listings).
 
 generator client {
@@ -207,11 +209,46 @@ enum FeeSide {
   SELLER
 }
 
-enum SplitParty {
-  BROKER
-  PLATFORM
-  STORE
-  INTERPRETER
+/// How the payee account of a party type is found at settlement time (functional mechanism, not a party name).
+enum PartyResolver {
+  OFFICE // listing's broker office
+  ATTRIBUTED_STORE // inquiry's / order's attributed QR store
+  ASSIGNED_INTERPRETER // inquiry's assigned interpreter (user)
+  PRODUCT_SUPPLIER // seller / agency / advertiser of the product
+  PLATFORM // the platform itself — no payee account
+  MANUAL // account chosen per contract / product
+}
+
+/// Which table an accountId points to.
+enum AccountKind {
+  OFFICE // broker_offices
+  STORE // stores
+  USER // users (interpreter, individual seller)
+  AGENCY // agencies
+  PARTNER // partners
+}
+
+enum RoundingMode {
+  FLOOR
+  ROUND
+  CEIL
+}
+
+enum FeeSplitOwnerType {
+  SHOP_ITEM
+  TRAVEL_PRODUCT
+  PARTNER
+}
+
+enum FeeTemplateCategory {
+  SHOP
+  TRAVEL
+  AD
+}
+
+enum FeeSplitMode {
+  PCT // ratio of the sale price, VAT excluded (valueBp)
+  FIXED // fixed won amount (amountWon)
 }
 
 enum IncentiveType {
@@ -256,14 +293,6 @@ enum SettlementStatus {
   DRAFT
   CONFIRMED
   PAID
-}
-
-enum PayeeType {
-  STORE
-  SELLER
-  AGENCY
-  BROKER_OFFICE
-  INTERPRETER
 }
 
 enum PayoutStatus {
@@ -696,7 +725,7 @@ model Inquiry {
   store              Store?                     @relation(fields: [storeId], references: [id])
   statusHistory      InquiryStatusHistory[]
   attributionChanges InquiryAttributionChange[]
-  fees               BrokerageFee[]
+  contract           Contract?
   incentives         Incentive[]
 
   @@index([status, createdAt])
@@ -740,12 +769,75 @@ model InquiryAttributionChange {
 
 // ───────────────────────────── settlement ─────────────────────────────
 
-/// Brokerage fee brackets (제주특별자치도 조례). Versioned: a bracket table version is the set of rows
-/// sharing `tableVersion`; the active version for a date is the highest effectiveFrom <= date.
+/// 관계 당사자 유형 (HANDOFF 3.6 A-2). Data, not an enum: ADMIN adds / deactivates types.
+/// `code` and `resolver` are immutable once created; rows referenced by rules/contracts/orders cannot be deleted (FK RESTRICT).
+model PartyType {
+  id        String        @id @default(cuid())
+  /// stable machine code (UPPER_SNAKE), unique
+  code      String        @unique
+  nameKo    String        @map("name_ko")
+  active    Boolean       @default(true)
+  sort      Int           @default(0)
+  resolver  PartyResolver
+  createdBy String?       @map("created_by")
+  createdAt DateTime      @default(now()) @map("created_at")
+  updatedAt DateTime      @updatedAt @map("updated_at")
+
+  splitRules        FeeSplitRule[]
+  incentiveVersions FeeRuleVersion[]      @relation("FeeRuleIncentiveParty")
+  remainderVersions FeeRuleVersion[]      @relation("FeeRuleRemainderParty")
+  feeSplits         FeeSplit[]
+  productSplitRows  ProductFeeSplitRow[]
+  templateRows      FeeSplitTemplateRow[]
+  orderSplits       OrderSplit[]
+  payouts           Payout[]
+
+  @@index([active, sort])
+  @@map("party_types")
+}
+
+/// Real-estate fee rules (HANDOFF 3.6 A). IMMUTABLE: a change creates a new version (copy-then-modify).
+/// The version in force at time T = highest effectiveFrom <= T (ties → highest version).
+model FeeRuleVersion {
+  id            String   @id @default(cuid())
+  version       Int      @unique
+  effectiveFrom DateTime @map("effective_from")
+  changedBy     String?  @map("changed_by")
+  reason        String
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  /// 임대차 거래금액 = 보증금 + 월세 × rentMonthlyMultiplier; < rentFallbackThreshold 이면 월세 × rentFallbackMultiplier
+  rentMonthlyMultiplier  Int    @map("rent_monthly_multiplier")
+  rentFallbackMultiplier Int    @map("rent_fallback_multiplier")
+  rentFallbackThreshold  BigInt @map("rent_fallback_threshold")
+
+  /// QR매장 인센티브 (HANDOFF 3.6 A-4, 4장 1번)
+  incentiveConsultAmount       BigInt  @map("incentive_consult_amount")
+  incentiveMinGuaranteeAmount  BigInt  @map("incentive_min_guarantee_amount")
+  incentivePayConsultOnlyCases Boolean @map("incentive_pay_consult_only_cases")
+  /// the party type whose split share is the incentive base
+  incentivePartyTypeId         String  @map("incentive_party_type_id")
+
+  /// 끝수 처리 (원 단위)
+  roundingMode         RoundingMode @map("rounding_mode")
+  roundingUnit         Int          @map("rounding_unit")
+  /// rounding remainder goes to this party type
+  remainderPartyTypeId String       @map("remainder_party_type_id")
+
+  incentiveParty PartyType      @relation("FeeRuleIncentiveParty", fields: [incentivePartyTypeId], references: [id], onDelete: Restrict)
+  remainderParty PartyType      @relation("FeeRuleRemainderParty", fields: [remainderPartyTypeId], references: [id], onDelete: Restrict)
+  brackets       FeeBracket[]
+  splitRules     FeeSplitRule[]
+  contracts      Contract[]
+
+  @@index([effectiveFrom])
+  @@map("fee_rule_versions")
+}
+
+/// Brokerage fee brackets (제주특별자치도 조례) of a fee rule version.
 model FeeBracket {
   id            String           @id @default(cuid())
-  tableVersion  Int              @map("table_version")
-  effectiveFrom DateTime         @map("effective_from")
+  versionId     String           @map("version_id")
   propertyClass FeePropertyClass @map("property_class")
   dealKind      FeeDealKind      @map("deal_kind")
   /// inclusive lower bound (원)
@@ -757,15 +849,32 @@ model FeeBracket {
   /// 한도액 (원); null = no cap
   capAmount     BigInt?          @map("cap_amount")
   note          String?
-  createdBy     String?          @map("created_by")
-  createdAt     DateTime         @default(now()) @map("created_at")
 
-  @@index([propertyClass, dealKind, effectiveFrom])
+  version FeeRuleVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+
+  @@index([versionId, propertyClass, dealKind])
   @@map("fee_brackets")
 }
 
-/// Versioned key/value settings. Never UPDATE a row: insert a new row with a later effectiveFrom.
-/// The row history is the change log.
+/// 배분 규칙표: (dealKind × payerSide) × partyType → ratioBp. Each non-empty (dealKind, payerSide) group sums to 10000bp.
+model FeeSplitRule {
+  id          String      @id @default(cuid())
+  versionId   String      @map("version_id")
+  dealKind    FeeDealKind @map("deal_kind")
+  payerSide   FeeSide     @map("payer_side")
+  partyTypeId String      @map("party_type_id")
+  ratioBp     Int         @map("ratio_bp")
+  sort        Int         @default(0)
+
+  version   FeeRuleVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  partyType PartyType      @relation(fields: [partyTypeId], references: [id], onDelete: Restrict)
+
+  @@unique([versionId, dealKind, payerSide, partyTypeId])
+  @@map("fee_split_rules")
+}
+
+/// Versioned key/value settings for NON-revenue-split values (limits, minutes, due day, VAT).
+/// Never UPDATE a row: insert a new row with a later effectiveFrom. The row history is the change log.
 model Setting {
   id            String   @id @default(cuid())
   key           String
@@ -780,43 +889,88 @@ model Setting {
   @@map("settings")
 }
 
+/// 계약 (one per inquiry). The fee rule version in force is copied into feeRuleSnapshot at creation, so later
+/// rule changes never change this contract's settlement.
+model Contract {
+  id               String      @id @default(cuid())
+  inquiryId        String      @unique @map("inquiry_id")
+  dealKind         FeeDealKind @map("deal_kind")
+  contractAmount   BigInt?     @map("contract_amount") // 원 (매매가 등)
+  deposit          BigInt? // 원
+  monthlyRent      BigInt?     @map("monthly_rent") // 원
+  feeRuleVersionId String      @map("fee_rule_version_id")
+  /// full copy of the applied version (brackets, rent formula, splits, incentive, rounding, party types)
+  feeRuleSnapshot  Json        @map("fee_rule_snapshot")
+  /// 계약 건별 예외 (HANDOFF 3.6 A-5). overrideReason is required whenever override is set (DB CHECK).
+  override         Json?
+  overrideReason   String?     @map("override_reason")
+  overriddenBy     String?     @map("overridden_by")
+  overriddenAt     DateTime?   @map("overridden_at")
+  createdBy        String?     @map("created_by")
+  createdAt        DateTime    @default(now()) @map("created_at")
+  updatedAt        DateTime    @updatedAt @map("updated_at")
+
+  inquiry         Inquiry                   @relation(fields: [inquiryId], references: [id])
+  feeRuleVersion  FeeRuleVersion            @relation(fields: [feeRuleVersionId], references: [id], onDelete: Restrict)
+  fees            BrokerageFee[]
+  overrideHistory ContractOverrideHistory[]
+
+  @@index([feeRuleVersionId])
+  @@map("contracts")
+}
+
+model ContractOverrideHistory {
+  id         String   @id @default(cuid())
+  contractId String   @map("contract_id")
+  before     Json?
+  after      Json?
+  reason     String
+  changedBy  String   @map("changed_by")
+  at         DateTime @default(now())
+
+  contract Contract @relation(fields: [contractId], references: [id], onDelete: Restrict)
+
+  @@index([contractId, at])
+  @@map("contract_override_history")
+}
+
 model BrokerageFee {
   id                String   @id @default(cuid())
-  inquiryId         String   @map("inquiry_id")
+  contractId        String   @map("contract_id")
   side              FeeSide
   transactionAmount BigInt   @map("transaction_amount")
   rateAppliedBp     Int?     @map("rate_applied_bp")
   capAmount         BigInt?  @map("cap_amount")
   feeAmount         BigInt   @map("fee_amount")
   bracketId         String?  @map("bracket_id")
-  /// snapshot of setting row ids / values used for the computation
-  settingsVersion   Json?    @map("settings_version")
-  /// 매매: split ratio/amount entered manually per case
-  manual            Boolean  @default(false)
-  manualNote        String?  @map("manual_note")
   createdBy         String?  @map("created_by")
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @updatedAt @map("updated_at")
 
-  inquiry Inquiry    @relation(fields: [inquiryId], references: [id])
-  splits  FeeSplit[]
+  contract Contract   @relation(fields: [contractId], references: [id])
+  splits   FeeSplit[]
 
-  @@unique([inquiryId, side])
+  @@unique([contractId, side])
   @@map("brokerage_fees")
 }
 
 model FeeSplit {
-  id      String     @id @default(cuid())
-  feeId   String     @map("fee_id")
-  party   SplitParty
-  partyId String?    @map("party_id")
-  /// per-mille of feeAmount (manual entries may set 0 and give amount directly)
-  ratioPm Int        @map("ratio_pm")
-  amount  BigInt
+  id          String       @id @default(cuid())
+  feeId       String       @map("fee_id")
+  partyTypeId String       @map("party_type_id")
+  accountKind AccountKind? @map("account_kind")
+  accountId   String?      @map("account_id")
+  /// 1/10000 of feeAmount (0 for the rounding-remainder row)
+  ratioBp     Int          @map("ratio_bp")
+  amount      BigInt
+  /// true = rounding remainder row (goes to the version's remainder party type)
+  isRemainder Boolean      @default(false) @map("is_remainder")
 
-  fee BrokerageFee @relation(fields: [feeId], references: [id], onDelete: Cascade)
+  fee       BrokerageFee @relation(fields: [feeId], references: [id], onDelete: Cascade)
+  partyType PartyType    @relation(fields: [partyTypeId], references: [id], onDelete: Restrict)
 
-  @@unique([feeId, party])
+  @@index([feeId])
+  @@index([partyTypeId, accountKind, accountId])
   @@map("fee_splits")
 }
 
@@ -843,56 +997,160 @@ model Incentive {
   @@map("incentives")
 }
 
-model Order {
-  id            String        @id @default(cuid())
-  kind          OrderKind
-  category      SalesCategory
-  itemId        String        @map("item_id")
-  sellerType    SellerType    @map("seller_type")
-  sellerId      String?       @map("seller_id")
-  userId        String?       @map("user_id")
-  visitorId     String?       @map("visitor_id")
-  /// QR store the customer came through — aggregation for ADMIN only, never shown to STORE
-  storeId       String?       @map("store_id")
-  qty           Int           @default(1)
-  unitPrice     BigInt        @map("unit_price")
-  amount        BigInt
-  platformFee   BigInt        @map("platform_fee")
-  vatOnFee      BigInt        @map("vat_on_fee")
-  netToSeller   BigInt        @map("net_to_seller")
-  paymentStatus PaymentStatus @default(PENDING) @map("payment_status")
-  confirmedBy   String?       @map("confirmed_by")
-  confirmedAt   DateTime?     @map("confirmed_at")
-  refundAmount  BigInt        @default(0) @map("refund_amount")
-  refundedAt    DateTime?     @map("refunded_at")
-  cancelledAt   DateTime?     @map("cancelled_at")
-  /// YYYY-MM
-  settleMonth   String?       @map("settle_month")
-  settlementId  String?       @map("settlement_id")
-  createdAt     DateTime      @default(now()) @map("created_at")
-  updatedAt     DateTime      @updatedAt @map("updated_at")
+/// Commerce fee split of one product (shop item / travel product / partner ad), versioned & immutable.
+/// The supplier's share is the computed remainder — never stored as a row.
+model ProductFeeSplitVersion {
+  id                String            @id @default(cuid())
+  ownerType         FeeSplitOwnerType @map("owner_type")
+  ownerId           String            @map("owner_id")
+  version           Int
+  effectiveFrom     DateTime          @map("effective_from")
+  changedBy         String?           @map("changed_by")
+  reason            String
+  /// template version this was copied from (version 1 of a product), if any
+  templateVersionId String?           @map("template_version_id")
+  createdAt         DateTime          @default(now()) @map("created_at")
 
-  settlement SellerSettlement? @relation(fields: [settlementId], references: [id])
+  rows   ProductFeeSplitRow[]
+  orders Order[]
+
+  @@unique([ownerType, ownerId, version])
+  @@index([ownerType, ownerId, effectiveFrom])
+  @@map("product_fee_split_versions")
+}
+
+/// mode=PCT → valueBp set, amountWon null; mode=FIXED → amountWon set, valueBp null (DB CHECK).
+model ProductFeeSplitRow {
+  id          String       @id @default(cuid())
+  versionId   String       @map("version_id")
+  partyTypeId String       @map("party_type_id")
+  accountKind AccountKind? @map("account_kind")
+  accountId   String?      @map("account_id")
+  mode        FeeSplitMode
+  valueBp     Int?         @map("value_bp")
+  amountWon   BigInt?      @map("amount_won")
+  sort        Int          @default(0)
+
+  version   ProductFeeSplitVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  partyType PartyType              @relation(fields: [partyTypeId], references: [id], onDelete: Restrict)
+
+  @@index([versionId])
+  @@map("product_fee_split_rows")
+}
+
+/// Category default templates (HANDOFF 3.6 B-3), versioned & immutable like product splits.
+model FeeSplitTemplate {
+  id            String              @id @default(cuid())
+  category      FeeTemplateCategory
+  version       Int
+  effectiveFrom DateTime            @map("effective_from")
+  changedBy     String?             @map("changed_by")
+  reason        String
+  createdAt     DateTime            @default(now()) @map("created_at")
+
+  rows FeeSplitTemplateRow[]
+
+  @@unique([category, version])
+  @@index([category, effectiveFrom])
+  @@map("fee_split_templates")
+}
+
+model FeeSplitTemplateRow {
+  id          String       @id @default(cuid())
+  templateId  String       @map("template_id")
+  partyTypeId String       @map("party_type_id")
+  accountKind AccountKind? @map("account_kind")
+  accountId   String?      @map("account_id")
+  mode        FeeSplitMode
+  valueBp     Int?         @map("value_bp")
+  amountWon   BigInt?      @map("amount_won")
+  sort        Int          @default(0)
+
+  template  FeeSplitTemplate @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  partyType PartyType        @relation(fields: [partyTypeId], references: [id], onDelete: Restrict)
+
+  @@index([templateId])
+  @@map("fee_split_template_rows")
+}
+
+model Order {
+  id                String        @id @default(cuid())
+  kind              OrderKind
+  category          SalesCategory
+  itemId            String        @map("item_id")
+  sellerType        SellerType    @map("seller_type")
+  sellerId          String?       @map("seller_id")
+  userId            String?       @map("user_id")
+  visitorId         String?       @map("visitor_id")
+  /// QR store the customer came through — aggregation for ADMIN only, never shown to STORE
+  storeId           String?       @map("store_id")
+  qty               Int           @default(1)
+  unitPrice         BigInt        @map("unit_price")
+  amount            BigInt
+  /// product fee split version applied + full JSON copy (rows, party types, VAT rate)
+  feeSplitVersionId String        @map("fee_split_version_id")
+  feeSplitSnapshot  Json          @map("fee_split_snapshot")
+  paymentStatus     PaymentStatus @default(PENDING) @map("payment_status")
+  confirmedBy       String?       @map("confirmed_by")
+  confirmedAt       DateTime?     @map("confirmed_at")
+  refundAmount      BigInt        @default(0) @map("refund_amount")
+  refundedAt        DateTime?     @map("refunded_at")
+  cancelledAt       DateTime?     @map("cancelled_at")
+  /// YYYY-MM
+  settleMonth       String?       @map("settle_month")
+  settlementId      String?       @map("settlement_id")
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+
+  feeSplitVersion ProductFeeSplitVersion @relation(fields: [feeSplitVersionId], references: [id], onDelete: Restrict)
+  settlement      SellerSettlement?      @relation(fields: [settlementId], references: [id])
+  splits          OrderSplit[]
 
   @@index([sellerType, sellerId, settleMonth])
   @@index([storeId, createdAt])
   @@map("orders")
 }
 
+/// Per-party amounts of an order (computed from the snapshot). Exactly one row has isSupplierRemainder = true.
+model OrderSplit {
+  id                  String        @id @default(cuid())
+  orderId             String        @map("order_id")
+  partyTypeId         String        @map("party_type_id")
+  accountKind         AccountKind?  @map("account_kind")
+  accountId           String?       @map("account_id")
+  /// null for the supplier remainder row
+  mode                FeeSplitMode?
+  /// amount the rule was applied to (원, VAT excluded)
+  base                BigInt
+  amount              BigInt
+  /// VAT on this party's fee (원); 0 for the supplier remainder row
+  vatAmount           BigInt        @default(0) @map("vat_amount")
+  isSupplierRemainder Boolean       @default(false) @map("is_supplier_remainder")
+
+  order     Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  partyType PartyType @relation(fields: [partyTypeId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@index([partyTypeId, accountKind, accountId])
+  @@map("order_splits")
+}
+
+/// Monthly supplier statement. Totals are derived from order_splits: gross − refunds − Σ deductions(party fees + VAT) = net.
 model SellerSettlement {
-  id           String           @id @default(cuid())
-  sellerType   SellerType       @map("seller_type")
-  sellerId     String           @map("seller_id")
-  month        String
-  grossAmount  BigInt           @map("gross_amount")
-  refundAmount BigInt           @map("refund_amount")
-  platformFee  BigInt           @map("platform_fee")
-  vatOnFee     BigInt           @map("vat_on_fee")
-  netAmount    BigInt           @map("net_amount")
-  status       SettlementStatus @default(DRAFT)
-  payoutId     String?          @map("payout_id")
-  createdAt    DateTime         @default(now()) @map("created_at")
-  updatedAt    DateTime         @updatedAt @map("updated_at")
+  id             String           @id @default(cuid())
+  sellerType     SellerType       @map("seller_type")
+  sellerId       String           @map("seller_id")
+  month          String
+  grossAmount    BigInt           @map("gross_amount")
+  refundAmount   BigInt           @map("refund_amount")
+  /// { [partyTypeId]: { code, nameKo, amount, vatAmount } } — party types snapshot at settlement time
+  deductions     Json
+  deductionTotal BigInt           @map("deduction_total")
+  netAmount      BigInt           @map("net_amount")
+  status         SettlementStatus @default(DRAFT)
+  payoutId       String?          @map("payout_id")
+  createdAt      DateTime         @default(now()) @map("created_at")
+  updatedAt      DateTime         @updatedAt @map("updated_at")
 
   orders Order[]
   payout Payout? @relation(fields: [payoutId], references: [id])
@@ -902,25 +1160,27 @@ model SellerSettlement {
 }
 
 model Payout {
-  id        String       @id @default(cuid())
-  payeeType PayeeType    @map("payee_type")
-  payeeId   String       @map("payee_id")
+  id          String       @id @default(cuid())
+  partyTypeId String       @map("party_type_id")
+  accountKind AccountKind  @map("account_kind")
+  accountId   String       @map("account_id")
   /// YYYY-MM (performance month)
-  month     String
-  total     BigInt
-  dueDate   DateTime     @map("due_date") @db.Date
-  status    PayoutStatus @default(PENDING)
-  paidAt    DateTime?    @map("paid_at")
-  paidBy    String?      @map("paid_by")
-  bankRef   String?      @map("bank_ref")
-  memo      String?
-  createdAt DateTime     @default(now()) @map("created_at")
-  updatedAt DateTime     @updatedAt @map("updated_at")
+  month       String
+  total       BigInt
+  dueDate     DateTime     @map("due_date") @db.Date
+  status      PayoutStatus @default(PENDING)
+  paidAt      DateTime?    @map("paid_at")
+  paidBy      String?      @map("paid_by")
+  bankRef     String?      @map("bank_ref")
+  memo        String?
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
 
+  partyType   PartyType          @relation(fields: [partyTypeId], references: [id], onDelete: Restrict)
   incentives  Incentive[]
   settlements SellerSettlement[]
 
-  @@unique([payeeType, payeeId, month])
+  @@unique([partyTypeId, accountKind, accountId, month])
   @@map("payouts")
 }
 

@@ -110,3 +110,35 @@ export function canAccessOffice(actor: Actor, officeId: string, mode: AccessMode
   if (actor.role === "BROKER") return !!actor.officeId && actor.officeId === officeId;
   return mode === "read" && actor.role === "INTERPRETER";
 }
+
+/** Owner of a commerce product (shop item / travel product / partner ad) for fee-split visibility. */
+export interface CommerceOwner {
+  ownerType: "SHOP_ITEM" | "TRAVEL_PRODUCT" | "PARTNER";
+  ownerId: string;
+  /** shop items: who sells it (SELLER → sellerId is the seller's user id; AGENCY → agency id) */
+  sellerType?: string | null;
+  sellerId?: string | null;
+  /** travel products */
+  agencyId?: string | null;
+}
+
+/**
+ * Who may READ a product's fee split: ADMIN, or the supplier owning that product. STORE / BROKER / INTERPRETER /
+ * CUSTOMER never (HANDOFF 3.6 B-4/B-5). Writing is ADMIN-only via the "feesplit:write" action.
+ */
+export function canReadProductFeeSplit(actor: Actor, o: CommerceOwner): boolean {
+  switch (actor.role) {
+    case "ADMIN":
+      return true;
+    case "SELLER":
+      return o.ownerType === "SHOP_ITEM" && o.sellerType === "SELLER" && !!o.sellerId && o.sellerId === actor.id;
+    case "AGENCY":
+      if (!actor.agencyId) return false;
+      if (o.ownerType === "TRAVEL_PRODUCT") return o.agencyId === actor.agencyId;
+      return o.ownerType === "SHOP_ITEM" && o.sellerType === "AGENCY" && o.sellerId === actor.agencyId;
+    case "ADVERTISER":
+      return o.ownerType === "PARTNER" && !!actor.partnerId && o.ownerId === actor.partnerId;
+    default:
+      return false;
+  }
+}
