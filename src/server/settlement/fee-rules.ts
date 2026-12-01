@@ -1,5 +1,6 @@
 /**
- * Real-estate fee rule versions (HANDOFF 3.6 A). A version is immutable (DB trigger); any change creates a new
+ * Real-estate fee rule versions (HANDOFF 3.6 A). There is no separate QR-store incentive rule (consult advance /
+ * minimum guarantee removed 2026-12-01): the store's share is its row in the split rules, like every other party. A version is immutable (DB trigger); any change creates a new
  * version: `createFeeRuleVersion` (full content) or `deriveFeeRuleVersion` (copy-then-modify).
  * Contracts copy the version in force into contracts.fee_rule_snapshot (`buildFeeRuleSnapshot`).
  */
@@ -36,7 +37,6 @@ export function versionToContent(v: FeeRuleVersionFull): FeeRuleContent {
     brackets: v.brackets.map((b) => ({ propertyClass: b.propertyClass, dealKind: b.dealKind, minAmount: b.minAmount, maxAmount: b.maxAmount, rateBp: b.rateBp, capAmount: b.capAmount, note: b.note })),
     rentFormula: { monthlyMultiplier: v.rentMonthlyMultiplier, fallbackMultiplier: v.rentFallbackMultiplier, fallbackThreshold: v.rentFallbackThreshold },
     splits: v.splitRules.map((s) => ({ dealKind: s.dealKind, payerSide: s.payerSide, partyTypeId: s.partyTypeId, ratioBp: s.ratioBp })),
-    incentive: { consultAmount: v.incentiveConsultAmount, minGuaranteeAmount: v.incentiveMinGuaranteeAmount, payConsultOnlyCases: v.incentivePayConsultOnlyCases, partyTypeId: v.incentivePartyTypeId },
     rounding: { mode: v.roundingMode, unit: v.roundingUnit },
     remainderPartyTypeId: v.remainderPartyTypeId,
   };
@@ -57,10 +57,6 @@ export function serializeFeeRuleVersion(v: FeeRuleVersionFull) {
     })),
     rentFormula: { monthlyMultiplier: v.rentMonthlyMultiplier, fallbackMultiplier: v.rentFallbackMultiplier, fallbackThreshold: moneyToApi(v.rentFallbackThreshold) },
     splits: v.splitRules.map((s) => ({ dealKind: s.dealKind, payerSide: s.payerSide, partyTypeId: s.partyTypeId, ratioBp: s.ratioBp })),
-    incentive: {
-      consultAmount: moneyToApi(v.incentiveConsultAmount), minGuaranteeAmount: moneyToApi(v.incentiveMinGuaranteeAmount),
-      payConsultOnlyCases: v.incentivePayConsultOnlyCases, partyTypeId: v.incentivePartyTypeId,
-    },
     rounding: { mode: v.roundingMode, unit: v.roundingUnit },
     remainderPartyTypeId: v.remainderPartyTypeId,
     saleRules: checkSaleRulesConfigured({ splits: v.splitRules }),
@@ -77,7 +73,7 @@ export function serializeFeeRuleHeader(v: { id: string; version: number; effecti
  * (code, name, resolver at that moment), so later renames/deactivations never change a past contract.
  */
 export async function buildFeeRuleSnapshot(db: DbLike, v: FeeRuleVersionFull) {
-  const ids = new Set([v.incentivePartyTypeId, v.remainderPartyTypeId, ...v.splitRules.map((s) => s.partyTypeId)]);
+  const ids = new Set([v.remainderPartyTypeId, ...v.splitRules.map((s) => s.partyTypeId)]);
   const parties = await db.partyType.findMany({ where: { id: { in: [...ids] } } });
   return {
     snapshotAt: new Date().toISOString(),
@@ -113,10 +109,6 @@ export async function createFeeRuleVersion(db: Db, content: FeeRuleContent, acto
           rentMonthlyMultiplier: content.rentFormula.monthlyMultiplier,
           rentFallbackMultiplier: content.rentFormula.fallbackMultiplier,
           rentFallbackThreshold: content.rentFormula.fallbackThreshold,
-          incentiveConsultAmount: content.incentive.consultAmount,
-          incentiveMinGuaranteeAmount: content.incentive.minGuaranteeAmount,
-          incentivePayConsultOnlyCases: content.incentive.payConsultOnlyCases,
-          incentivePartyTypeId: content.incentive.partyTypeId,
           roundingMode: content.rounding.mode,
           roundingUnit: content.rounding.unit,
           remainderPartyTypeId: content.remainderPartyTypeId,

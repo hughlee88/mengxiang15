@@ -41,7 +41,6 @@ const SEED: FeeRuleContent = {
     { dealKind: "LEASE", payerSide: "LANDLORD", partyTypeId: "pt_broker", ratioBp: 6000 },
     { dealKind: "LEASE", payerSide: "LANDLORD", partyTypeId: "pt_platform", ratioBp: 4000 },
   ],
-  incentive: { consultAmount: n(10000), minGuaranteeAmount: n(10000), payConsultOnlyCases: true, partyTypeId: "pt_store" },
   rounding: { mode: "FLOOR", unit: 1 },
   remainderPartyTypeId: "pt_platform",
 };
@@ -67,16 +66,13 @@ function brokerageFee(c: FeeRuleContent, cls: string, kind: string, tx: bigint):
   const fee = applyRounding(tx * BigInt(b.rateBp), c.rounding);
   return b.capAmount !== null && fee > b.capAmount ? b.capAmount : fee;
 }
-function storeIncentive(c: FeeRuleContent, storeShare: bigint) {
-  const consult = c.incentive.consultAmount;
-  const contractTotal = storeShare > c.incentive.minGuaranteeAmount ? storeShare : c.incentive.minGuaranteeAmount;
-  const contractRest = contractTotal - consult > n(0) ? contractTotal - consult : n(0);
-  return { consult, contractRest, total: consult + contractRest };
-}
+// QR store (2026-12-01): no consult advance / minimum guarantee — the store gets exactly its split-table share
+// (party with resolver ATTRIBUTED_STORE) once the contract is confirmed and paid.
+const STORE_PARTY = PARTIES.find((p) => p.resolver === "ATTRIBUTED_STORE")!.id;
 const sideRows = (c: FeeRuleContent, kind: string, side: string) => c.splits.filter((s) => s.dealKind === kind && s.payerSide === side);
 
 describe("(7) worked example — deposit 10,000,000 + monthly 650,000", () => {
-  it("tx 75,000,000 → fee 300,000 → 120,000/120,000/18,000/42,000 → incentive 10,000 + 8,000", () => {
+  it("tx 75,000,000 → fee 300,000 → 120,000/120,000/18,000/42,000 → store gets its share 18,000 (no advance/guarantee)", () => {
     const tx = rentTxAmount(SEED, n(10_000_000), n(650_000));
     expect(tx).toBe(n(75_000_000));
     const fee = brokerageFee(SEED, "HOUSING", "LEASE", tx)!;
@@ -86,8 +82,7 @@ describe("(7) worked example — deposit 10,000,000 + monthly 650,000", () => {
       pt_broker: n(120_000), pt_platform: n(120_000), pt_store: n(18_000), pt_interpreter: n(42_000),
     });
     expect(sum(out)).toBe(fee);
-    const storeShare = out.find((r) => r.partyTypeId === SEED.incentive.partyTypeId)!.amount;
-    expect(storeIncentive(SEED, storeShare)).toEqual({ consult: n(10_000), contractRest: n(8_000), total: n(18_000) });
+    expect(out.find((r) => r.partyTypeId === STORE_PARTY)!.amount).toBe(n(18_000));
   });
   it("landlord side of the same deal: 180,000 / 120,000", () => {
     const out = splitAmount(n(300_000), sideRows(SEED, "LEASE", "LANDLORD"), SEED.rounding, SEED.remainderPartyTypeId);
@@ -100,16 +95,11 @@ describe("(7) small case — deposit 1,000,000 + monthly 300,000", () => {
     expect(rentTxAmount(SEED, n(1_000_000), n(300_000))).toBe(n(22_000_000));
     expect(brokerageFee(SEED, "HOUSING", "LEASE", n(22_000_000))).toBeNull();
   });
-  it("min guarantee: store share below 10,000 → contract remainder 0, total 10,000", () => {
+  it("small fee: store share below 10,000 is paid as-is (minimum guarantee removed 2026-12-01)", () => {
     // hypothetical fee 100,000 (bracket not seeded) → store 6% = 6,000
     const out = splitAmount(n(100_000), sideRows(SEED, "LEASE", "TENANT"), SEED.rounding, SEED.remainderPartyTypeId);
-    const storeShare = out.find((r) => r.partyTypeId === "pt_store")!.amount;
-    expect(storeShare).toBe(n(6_000));
-    expect(storeIncentive(SEED, storeShare)).toEqual({ consult: n(10_000), contractRest: n(0), total: n(10_000) });
-  });
-  it("boundary: store share exactly 10,000 → remainder 0; 10,001 → 1", () => {
-    expect(storeIncentive(SEED, n(10_000)).contractRest).toBe(n(0));
-    expect(storeIncentive(SEED, n(10_001)).contractRest).toBe(n(1));
+    expect(out.find((r) => r.partyTypeId === STORE_PARTY)!.amount).toBe(n(6_000));
+    expect(sum(out)).toBe(n(100_000));
   });
   it("rent threshold boundary: exactly 50,000,000 stays ×100 (미만 only)", () => {
     expect(rentTxAmount(SEED, n(0), n(500_000))).toBe(n(50_000_000));
@@ -133,9 +123,10 @@ describe("(3) changing settings changes results", () => {
     expect(out.find((r) => r.partyTypeId === "pt_platform")!.amount).toBe(n(105_000));
     expect(sum(out)).toBe(n(300_000));
   });
-  it("change incentive settings → oracle follows (consult 20,000 / min 30,000)", () => {
-    const c = { ...SEED, incentive: { ...SEED.incentive, consultAmount: n(20_000), minGuaranteeAmount: n(30_000) } };
-    expect(storeIncentive(c, n(18_000))).toEqual({ consult: n(20_000), contractRest: n(10_000), total: n(30_000) });
+  it("change the store's split ratio (6% → 8%, platform 38%) → store share follows", () => {
+    const rows = sideRows(SEED, "LEASE", "TENANT").map((s) => (s.partyTypeId === STORE_PARTY ? { ...s, ratioBp: 800 } : s.partyTypeId === "pt_platform" ? { ...s, ratioBp: 3800 } : s));
+    expect(errCode(() => validateSplitRules(rows, partyTypeMap(PARTIES)))).toBeNull();
+    expect(splitAmount(n(300_000), rows, FLOOR1, "pt_platform").find((r) => r.partyTypeId === STORE_PARTY)!.amount).toBe(n(24_000));
   });
   it("change rent formula (×120 / ×80, threshold 40M) → tx follows", () => {
     const c = { ...SEED, rentFormula: { monthlyMultiplier: 120, fallbackMultiplier: 80, fallbackThreshold: n(40_000_000) } };

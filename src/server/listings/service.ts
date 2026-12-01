@@ -11,6 +11,8 @@ import { getSetting } from "../settings";
 import { getStorage } from "../storage";
 import { legalOf, listingInclude, missingFor, toPublicListing, toPublicListingCard, toStaffListing, toStaffListingRow, translationMissingFor, type ListingFull } from "./serialize";
 import { planTransition, statusAfterEdit, type TransitionAction } from "./status";
+import { nextListingNo, parseListingNo } from "./number";
+import { enqueueTranslation, scheduleTranslationRun } from "../translate/jobs";
 import { i18nPutSchema, listingCreateSchema, listingPatchSchema, parseEst, type ListingPatch } from "./validate";
 import type { z } from "zod";
 
@@ -69,11 +71,35 @@ function pick(l: ListingFull, data: Record<string, unknown>) {
   return o;
 }
 
-export async function listListings(actor: Actor, q: { sec?: "rent" | "estate"; status?: ListingStatus; officeId?: string; take?: number; cursor?: string }) {
+/**
+ * `?q=` search: a listing number in any form ("R-00012", "r12", "12") matches that number exactly; otherwise a
+ * case-insensitive substring of the listing number or the Korean / Chinese title.
+ */
+export function listingSearchFilter(qRaw: string | undefined): Prisma.ListingWhereInput | null {
+  const q = (qRaw ?? "").trim().slice(0, 100);
+  if (!q) return null;
+  const parsed = parseListingNo(q);
+  if (parsed) return { listingNo: parsed.listingNo };
+  if (/^\d{1,9}$/.test(q)) {
+    const n = BigInt(q);
+    if (n < BigInt(1)) return { id: "__none__" };
+    return { listingNo: { in: [parseListingNo(`R${q}`)!.listingNo, parseListingNo(`E${q}`)!.listingNo] } };
+  }
+  return {
+    OR: [
+      { listingNo: { contains: q, mode: "insensitive" } },
+      { i18n: { some: { lang: { in: ["ko", "zh_CN"] }, title: { contains: q, mode: "insensitive" } } } },
+    ],
+  };
+}
+
+export async function listListings(actor: Actor, q: { sec?: "rent" | "estate"; status?: ListingStatus; officeId?: string; q?: string; take?: number; cursor?: string }) {
   const filters: Prisma.ListingWhereInput = {};
   if (q.sec) filters.sec = q.sec;
   if (q.status) filters.status = q.status;
   if (q.officeId) filters.officeId = q.officeId;
+  const search = listingSearchFilter(q.q);
+  if (search) Object.assign(filters, { AND: [search] });
   // scope is AND-ed so a filter can never widen what the actor may see
   const where: Prisma.ListingWhereInput = { AND: [listingScope(actor) as Prisma.ListingWhereInput, filters] };
   const take = Math.min(Math.max(q.take ?? 50, 1), 100);
@@ -101,6 +127,15 @@ export async function getListing(actor: Actor, id: string) {
   return toStaffListing(l!, actor.role);
 }
 
+/** GET /api/listings/by-no/:listingNo — same access rules as getListing (404 when not visible). */
+export async function getListingByNo(actor: Actor, listingNo: string) {
+  const parsed = parseListingNo(listingNo);
+  if (!parsed) throw notFound();
+  const l = await getDb().listing.findUnique({ where: { listingNo: parsed.listingNo }, include: listingInclude });
+  assertListingAccess(actor, l, "read");
+  return toStaffListing(l!, actor.role);
+}
+
 export async function createListing(actor: Actor, body: unknown, ip: string) {
   if (!can(actor.role, "listing:create")) throw forbidden();
   if (!actor.officeId) throw new ApiError(400, "NO_OFFICE", "소속 중개사무소가 없는 계정입니다.");
@@ -122,12 +157,14 @@ export async function createListing(actor: Actor, body: unknown, ip: string) {
       }
       const { data } = patchToData(patch, { ptype, sec, est: {} });
       const defaults = defaultLegalFor(sec, ptype);
+      const listingNo = await nextListingNo(tx, sec);
       const l = await tx.listing.create({
         data: {
           objType: defaults.objType,
           dealType: defaults.dealType,
           area: sec === "rent" ? "nohyeong" : null,
           ...(data as Prisma.ListingUncheckedCreateInput),
+          listingNo,
           sec,
           ptype,
           officeId: actor.officeId!,
@@ -137,10 +174,12 @@ export async function createListing(actor: Actor, body: unknown, ip: string) {
         },
       });
       await writeAudit(tx, { actor, action: "listing.create", targetType: "listing", targetId: l.id, after: l, ip });
-      return l;
+      const queued = await enqueueTranslation(tx, "listing", l.id);
+      return { ...l, queued };
     },
     { isolationLevel: "Serializable" },
   );
+  if (created.queued) scheduleTranslationRun({ targetType: "listing", targetId: created.id });
   return getListing(actor, created.id);
 }
 
@@ -163,9 +202,13 @@ export async function updateListing(actor: Actor, id: string, body: unknown, ip:
   }
   data.updatedBy = actor.id;
   const db = getDb();
-  await db.$transaction(async (tx) => {
+  const queued = await db.$transaction(async (tx) => {
     const updated = await tx.listing.update({ where: { id }, data });
-    if (snapshotsDiffer(sourceSnapshotOf(l!), sourceSnapshotOf(updated))) await markTranslationsStale(tx, id);
+    let queued = 0;
+    if (snapshotsDiffer(sourceSnapshotOf(l!), sourceSnapshotOf(updated))) {
+      await markTranslationsStale(tx, id);
+      queued = await enqueueTranslation(tx, "listing", id);
+    }
     await writeAudit(tx, {
       actor,
       action: nextStatus !== l!.status ? "listing.edit.reapproval" : "listing.edit",
@@ -175,7 +218,9 @@ export async function updateListing(actor: Actor, id: string, body: unknown, ip:
       after: data,
       ip,
     });
+    return queued;
   });
+  if (queued) scheduleTranslationRun({ targetType: "listing", targetId: id });
   return getListing(actor, id);
 }
 
@@ -185,15 +230,18 @@ export async function deleteListing(actor: Actor, id: string, ip: string) {
   assertListingAccess(actor, l, "write");
   if (l!.status !== "draft") throw new ApiError(409, "DELETE_DRAFT_ONLY", "작성 중(draft) 매물만 삭제할 수 있습니다. 공개 매물은 숨김 처리하세요.");
   const db = getDb();
+  // raw originals (자료 올리기) are deleted with the draft (rows cascade; files removed below)
+  const raw = await db.rawAsset.findMany({ where: { listingId: id }, select: { id: true, storageKey: true, status: true } });
   await db.$transaction(async (tx) => {
     await tx.listing.delete({ where: { id } });
-    await writeAudit(tx, { actor, action: "listing.delete", targetType: "listing", targetId: id, before: { ...l!, media: l!.media.map((m) => m.storageKey) }, ip });
+    await writeAudit(tx, { actor, action: "listing.delete", targetType: "listing", targetId: id, before: { ...l!, media: l!.media.map((m) => m.storageKey), rawAssets: raw }, ip });
   });
   const storage = getStorage();
   for (const m of l!.media) {
     await storage.delete(m.storageKey).catch(() => {});
     if (m.thumbKey) await storage.delete(m.thumbKey).catch(() => {});
   }
+  for (const r of raw) await storage.delete(r.storageKey).catch(() => {});
   return { id, deleted: true };
 }
 
@@ -260,12 +308,12 @@ export async function putListingI18n(actor: Actor, id: string, lang: ApiLang, bo
     source,
     reviewStatus,
     updatedBy: actor.id,
-    // a translator (re)saving this language has looked at the current source → no longer stale
-    ...(lang !== "ko" ? { sourceChangedAt: null } : {}),
+    // a translator (re)saving this language has looked at the current source (and any machine suggestion)
+    ...(lang !== "ko" ? { sourceChangedAt: null, machineSuggestion: Prisma.DbNull } : {}),
     ...(reviewedNow ? { reviewedBy: actor.id, reviewedAt: new Date() } : {}),
   } as const;
   const db = getDb();
-  await db.$transaction(async (tx) => {
+  const queued = await db.$transaction(async (tx) => {
     const row = await tx.listingI18n.upsert({
       where: { listingId_lang: { listingId: id, lang: dbLang } },
       create: { listingId: id, lang: dbLang, ...data },
@@ -273,7 +321,10 @@ export async function putListingI18n(actor: Actor, id: string, lang: ApiLang, bo
     });
     if (lang === "ko" && existing && textChanged) await markTranslationsStale(tx, id);
     await writeAudit(tx, { actor, action: "listing.i18n", targetType: "listing", targetId: id, before: existing, after: row, ip });
+    // Korean original saved → machine drafts for zh-CN / en (autoTranslate flag)
+    return lang === "ko" && textChanged ? enqueueTranslation(tx, "listing", id) : 0;
   });
+  if (queued) scheduleTranslationRun({ targetType: "listing", targetId: id });
   return getListing(actor, id);
 }
 

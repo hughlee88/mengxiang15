@@ -8,6 +8,8 @@ import { officeI18nOf, officeTextOf } from "./listings/serialize";
 import { officeI18nPutSchema } from "./listings/validate";
 import { canAccessOffice, type Actor } from "./rbac/ownership";
 import { can } from "./rbac/permissions";
+import { enqueueTranslation, scheduleTranslationRun } from "./translate/jobs";
+import { Prisma } from "./db";
 
 /** 중개사무소 법정 표시 5항목 */
 export const officeSchema = z
@@ -45,11 +47,13 @@ export async function createOffice(actor: Actor, body: unknown, ip: string) {
   if (!can(actor.role, "office:manage")) throw forbidden();
   const input = officeSchema.partial().parse(body);
   const db = getDb();
-  return db.$transaction(async (tx) => {
+  const r = await db.$transaction(async (tx) => {
     const o = await tx.brokerOffice.create({ data: input });
     await writeAudit(tx, { actor, action: "office.create", targetType: "office", targetId: o.id, after: o, ip });
-    return officeView(o);
+    return { o, queued: OFFICE_TEXT_KEYS.some((k) => o[k].trim()) ? await enqueueTranslation(tx, "office", o.id) : 0 };
   });
+  if (r.queued) scheduleTranslationRun({ targetType: "office", targetId: r.o.id });
+  return officeView(r.o);
 }
 
 /** ADMIN: any office. BROKER: own office only. Changes apply to every listing's legal office display. */
@@ -60,14 +64,19 @@ export async function updateOffice(actor: Actor, id: string, body: unknown, ip: 
   const db = getDb();
   const before = await db.brokerOffice.findUnique({ where: { id } });
   if (!before) throw notFound();
-  return db.$transaction(async (tx) => {
+  const r = await db.$transaction(async (tx) => {
     const o = await tx.brokerOffice.update({ where: { id }, data: input });
-    // F4: Korean source changed → reviewed/published translations become stale (stay public)
-    if (OFFICE_TEXT_KEYS.some((k) => before[k] !== o[k]))
+    let queued = 0;
+    // F4: Korean source changed → reviewed/published translations become stale (stay public) + machine drafts
+    if (OFFICE_TEXT_KEYS.some((k) => before[k] !== o[k])) {
       await tx.officeI18n.updateMany({ where: { officeId: id, reviewStatus: { in: ["reviewed", "published"] } }, data: { sourceChangedAt: new Date() } });
+      queued = await enqueueTranslation(tx, "office", id);
+    }
     await writeAudit(tx, { actor, action: "office.update", targetType: "office", targetId: id, before, after: o, ip });
-    return officeView(o);
+    return { o, queued };
   });
+  if (r.queued) scheduleTranslationRun({ targetType: "office", targetId: id });
+  return officeView(r.o);
 }
 
 // ───────────── office translations (name / addr / brokerName) ─────────────
@@ -130,6 +139,7 @@ export async function putOfficeI18n(actor: Actor, id: string, lang: ApiLang, bod
     reviewStatus,
     updatedBy: actor.id,
     sourceChangedAt: null,
+    machineSuggestion: Prisma.DbNull,
     ...(input.reviewStatus && input.reviewStatus !== "draft" ? { reviewedBy: actor.id, reviewedAt: new Date() } : {}),
   } as const;
   await db.$transaction(async (tx) => {

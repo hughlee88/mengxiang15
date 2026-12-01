@@ -2,7 +2,7 @@ import { LocalDiskStorage } from "./local";
 import { S3CompatibleStorage } from "./s3";
 import type { StorageAdapter } from "./types";
 
-export type { StorageAdapter, StoredObject } from "./types";
+export type { PresignedPut, StorageAdapter, StoredObject } from "./types";
 export { LocalDiskStorage } from "./local";
 
 let instance: StorageAdapter | null = null;

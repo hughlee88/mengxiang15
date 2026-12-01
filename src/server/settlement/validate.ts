@@ -99,7 +99,6 @@ export interface FeeRuleContent {
   brackets: BracketInput[];
   rentFormula: { monthlyMultiplier: number; fallbackMultiplier: number; fallbackThreshold: bigint };
   splits: SplitRuleInput[];
-  incentive: { consultAmount: bigint; minGuaranteeAmount: bigint; payConsultOnlyCases: boolean; partyTypeId: string };
   rounding: { mode: RoundingMode; unit: number };
   remainderPartyTypeId: string;
 }
@@ -192,12 +191,10 @@ export function feeRuleWarnings(splits: readonly Pick<SplitRuleInput, "dealKind"
 
 /** Full validation of a new fee rule version. Returns warnings (e.g. SALE_RULES_MISSING) or throws ApiError(400). */
 export function validateFeeRuleContent(c: FeeRuleContent, parties: PartyTypeMap): { warnings: string[] } {
-  assertPartiesUsable([c.incentive.partyTypeId, c.remainderPartyTypeId], parties);
+  assertPartiesUsable([c.remainderPartyTypeId], parties);
   validateSplitRules(c.splits, parties);
   validateBrackets(c.brackets);
-  const warnings = feeRuleWarnings(c.splits);
-  if (!c.splits.some((s) => s.partyTypeId === c.incentive.partyTypeId)) warnings.push("INCENTIVE_PARTY_NOT_IN_SPLITS");
-  return { warnings };
+  return { warnings: feeRuleWarnings(c.splits) };
 }
 
 // ───────────────────────────── commerce: product / template split rows ─────────────────────────────

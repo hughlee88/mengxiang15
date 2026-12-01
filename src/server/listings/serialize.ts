@@ -94,6 +94,8 @@ function i18nOf(r: ListingI18n) {
     /** Korean source changed after this translation was reviewed/published (still public; needs re-check) */
     stale: r.sourceChangedAt !== null,
     sourceChangedAt: r.sourceChangedAt?.toISOString() ?? null,
+    /** machine translation kept aside because this row is human-edited / reviewed / published (staff only) */
+    machineSuggestion: (r.machineSuggestion as { title: string; desc: string; tags: string[]; fields: Record<string, string>; provider: string; createdAt: string } | null) ?? null,
     updatedAt: r.updatedAt.toISOString(),
   };
 }
@@ -114,6 +116,7 @@ export function officeI18nOf(r: OfficeI18n) {
     reviewedAt: r.reviewedAt?.toISOString() ?? null,
     stale: r.sourceChangedAt !== null,
     sourceChangedAt: r.sourceChangedAt?.toISOString() ?? null,
+    machineSuggestion: (r.machineSuggestion as { name: string; addr: string; brokerName: string; provider: string; createdAt: string } | null) ?? null,
     updatedAt: r.updatedAt.toISOString(),
   };
 }
@@ -145,6 +148,8 @@ export function toStaffListing(l: ListingFull, viewerRole: Role) {
   for (const r of l.office.i18n) if (r.lang !== "ko") officeI18n[fromDbLang(r.lang) as "zh-CN" | "en"] = officeI18nOf(r);
   return {
     id: l.id,
+    /** 물건 번호 (R-00001 / E-00001), immutable */
+    listingNo: l.listingNo,
     sec: l.sec,
     ptype: l.ptype,
     area: l.area,
@@ -187,6 +192,7 @@ export function toStaffListingRow(l: ListingFull) {
   const cover = l.media.find((m) => m.category === "main") ?? l.media.find((m) => m.kind === "photo");
   return {
     id: l.id,
+    listingNo: l.listingNo,
     sec: l.sec,
     ptype: l.ptype,
     area: l.area,
@@ -289,6 +295,8 @@ export function toPublicListing(l: ListingFull, requested: ApiLang) {
   const loc = localizePublic(l, requested, text.lang);
   return {
     id: l.id,
+    /** 물건 번호 — customers may quote it to staff */
+    listingNo: l.listingNo,
     sec: l.sec,
     ptype: l.ptype,
     area: l.area,
@@ -313,6 +321,7 @@ export function toPublicListingCard(l: ListingFull, requested: ApiLang) {
   const cover = full.media.find((m) => m.category === "main") ?? full.media.find((m) => m.category === "exterior") ?? full.media.find((m) => m.category === "mapWide") ?? full.media[0] ?? null;
   return {
     id: full.id,
+    listingNo: full.listingNo,
     sec: full.sec,
     ptype: full.ptype,
     area: full.area,

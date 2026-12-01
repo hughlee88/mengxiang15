@@ -56,7 +56,9 @@ d("settlement audit — DB", () => {
     expect(pick("LEASE", "TENANT")).toEqual({ pt_broker: 4000, pt_platform: 4000, pt_store: 600, pt_interpreter: 1400 });
     expect(pick("LEASE", "LANDLORD")).toEqual({ pt_broker: 6000, pt_platform: 4000 });
     expect(c.splits.filter((x) => x.dealKind === "SALE")).toEqual([]);
-    expect(c.incentive).toEqual({ consultAmount: n(10000), minGuaranteeAmount: n(10000), payConsultOnlyCases: true, partyTypeId: "pt_store" });
+    // QR store consult advance / minimum guarantee removed (2026-12-01): no incentive block, no incentive columns
+    expect(c).not.toHaveProperty("incentive");
+    expect(Object.keys(v).filter((k) => k.toLowerCase().includes("incentive"))).toEqual([]);
     expect(c.rounding).toEqual({ mode: "FLOOR", unit: 1 });
     expect(c.remainderPartyTypeId).toBe("pt_platform");
     expect(c.rentFormula).toEqual({ monthlyMultiplier: 100, fallbackMultiplier: 70, fallbackThreshold: n(50_000_000) });
@@ -65,7 +67,7 @@ d("settlement audit — DB", () => {
   it("(4) version rows are immutable (UPDATE / DELETE rejected by trigger)", async () => {
     expect(await code(db.$executeRawUnsafe(`UPDATE fee_split_rules SET ratio_bp = 5000 WHERE id = 'fsr_1_lt_broker'`))).toBe("IMMUTABLE_VERSION");
     expect(await code(db.$executeRawUnsafe(`DELETE FROM fee_split_rules WHERE id = 'fsr_1_lt_broker'`))).toBe("IMMUTABLE_VERSION");
-    expect(await code(db.$executeRawUnsafe(`UPDATE fee_rule_versions SET incentive_consult_amount = 1 WHERE id = 'frv_1'`))).toBe("IMMUTABLE_VERSION");
+    expect(await code(db.$executeRawUnsafe(`UPDATE fee_rule_versions SET rounding_unit = 10 WHERE id = 'frv_1'`))).toBe("IMMUTABLE_VERSION");
     expect(await code(db.$executeRawUnsafe(`UPDATE fee_brackets SET rate_bp = 1 WHERE version_id = 'frv_1'`))).toBe("IMMUTABLE_VERSION");
     expect(await code(db.$executeRawUnsafe(`UPDATE fee_split_template_rows SET value_bp = 1 WHERE id = 'fstr_shop_1_platform'`))).toBe("IMMUTABLE_VERSION");
     expect(await code(db.$executeRawUnsafe(`UPDATE product_fee_split_rows SET value_bp = 1`))).toBe("IMMUTABLE_VERSION");

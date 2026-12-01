@@ -3,7 +3,9 @@ import { hasHangul, localizeValue, missingOfficeTranslations, textSourceSnapshot
 import { i18nPutSchema } from "@/server/listings/validate";
 
 // ── in-memory fake of the Prisma client used by the listing service ──
-const state: { listing: Record<string, unknown> | null; upserts: unknown[]; staleCalls: unknown[] } = { listing: null, upserts: [], staleCalls: [] };
+const state: { listing: Record<string, unknown> | null; upserts: unknown[]; staleCalls: unknown[]; flag: { enabled: boolean } | null; jobs: { targetType: string; targetId: string; lang: string }[] } = {
+  listing: null, upserts: [], staleCalls: [], flag: null, jobs: [],
+};
 const tx = {
   listingI18n: {
     upsert: vi.fn(async (a: { create: unknown }) => (state.upserts.push(a), a.create)),
@@ -12,6 +14,11 @@ const tx = {
   listing: { update: vi.fn(async (a: { data: Record<string, unknown> }) => ({ ...state.listing, ...a.data })) },
   auditLog: { create: vi.fn(async () => ({})) },
   piiAccessLog: { create: vi.fn(async () => ({})) },
+  featureFlag: { findUnique: vi.fn(async () => state.flag) },
+  translationJob: {
+    findFirst: vi.fn(async () => null),
+    create: vi.fn(async (a: { data: { targetType: string; targetId: string; lang: string } }) => (state.jobs.push(a.data), a.data)),
+  },
 };
 const fakeDb = {
   listing: { findUnique: vi.fn(async () => state.listing) },
@@ -21,6 +28,9 @@ vi.mock("@/server/db", async (orig) => ({ ...(await orig<object>()), getDb: () =
 
 const { pickPublicText, toPublicListing, translationMissingFor, toStaffListing, toStaffListingRow } = await import("@/server/listings/serialize");
 const { putListingI18n, updateListing } = await import("@/server/listings/service");
+const { setTranslationScheduler } = await import("@/server/translate/jobs");
+const scheduled: unknown[] = [];
+setTranslationScheduler((task) => void scheduled.push(task));
 
 const now = new Date("2026-11-28T00:00:00Z");
 type Row = { lang: "ko" | "zh_CN" | "en"; title: string; desc?: string; tags?: string[]; reviewStatus: "draft" | "reviewed" | "published"; fields?: Record<string, string>; sourceChangedAt?: Date | null };
@@ -71,6 +81,9 @@ function err(p: Promise<unknown>) {
 beforeEach(() => {
   state.upserts = [];
   state.staleCalls = [];
+  state.flag = null;
+  state.jobs = [];
+  scheduled.length = 0;
   vi.clearAllMocks();
 });
 
@@ -217,6 +230,29 @@ describe("F4 stale translations", () => {
     state.listing = l;
     await putListingI18n(interp, "L1", "zh-CN", { title: "单间", fields: ZH_FIELDS, reviewStatus: "published" }, "ip");
     expect((state.upserts[0] as { update: Record<string, unknown> }).update.sourceChangedAt).toBeNull();
+  });
+
+  it("autoTranslate on: Korean source change enqueues zh-CN + en machine drafts (after the response); off: nothing", async () => {
+    state.listing = listing({ i18n: [{ lang: "ko", title: "원룸", reviewStatus: "draft" }, pub()] });
+    await putListingI18n(broker, "L1", "ko", { title: "원룸 (수정)" }, "ip");
+    expect(state.jobs).toEqual([]);
+    expect(scheduled).toHaveLength(0);
+    state.flag = { enabled: true };
+    await putListingI18n(broker, "L1", "ko", { title: "원룸 (수정)" }, "ip");
+    expect(state.jobs).toEqual([{ targetType: "listing", targetId: "L1", lang: "zh_CN" }, { targetType: "listing", targetId: "L1", lang: "en" }]);
+    expect(scheduled).toHaveLength(1);
+    // free-text legal change enqueues too; numeric change does not
+    state.jobs = [];
+    await updateListing(broker, "L1", { legal: { rooms: 3 } }, "ip");
+    expect(state.jobs).toEqual([]);
+    await updateListing(broker, "L1", { legal: { parking: "2대" } }, "ip");
+    expect(state.jobs).toHaveLength(2);
+  });
+
+  it("translator save clears a machine suggestion", async () => {
+    state.listing = listing({ i18n: [pub()], officeZh: "published" });
+    await putListingI18n(interp, "L1", "zh-CN", { title: "单间", fields: ZH_FIELDS, reviewStatus: "published" }, "ip");
+    expect((state.upserts[0] as { update: Record<string, unknown> }).update).toHaveProperty("machineSuggestion");
   });
 
   it("snapshot helpers", () => {

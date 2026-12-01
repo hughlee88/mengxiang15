@@ -1,0 +1,270 @@
+/**
+ * 계약 내용 제출 (HANDOFF 공인중개사 업무 흐름 3): the broker records the signed contract (dates, amounts, payment
+ * completion, 계약서 사본) on an inquiry of their office's listing; ADMIN confirms → the Contract is created / updated
+ * with the fee rule snapshot in force at confirmation (createContract), and the inquiry gets contractedAt / paidAt.
+ * Settlement (W4) pays the split shares — incl. the QR store share — only for CONFIRMED submissions with payment done.
+ */
+import { moneyToApi } from "@/lib/money";
+import { writeAudit } from "../audit";
+import { ApiError, forbidden, notFound } from "../errors";
+import { Prisma, type ContractSubmission, type Db, type RawAsset, type Tx } from "../db";
+import { can } from "../rbac/permissions";
+import type { Actor } from "../rbac/ownership";
+import { serializeRawAsset } from "../raw/service";
+import { createContract } from "../settlement/contracts";
+import {
+  confirmSchema, rejectSchema, submissionAdminPatchSchema, submissionCreateSchema, submissionPatchSchema, toDate, validateSubmissionValues,
+  type SubmissionValues,
+} from "./validate";
+
+type DbLike = Db | Tx;
+type SubmissionFull = ContractSubmission & { document: RawAsset | null };
+
+const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
+
+export function serializeSubmission(s: SubmissionFull) {
+  return {
+    id: s.id,
+    inquiryId: s.inquiryId,
+    listingId: s.listingId,
+    officeId: s.officeId,
+    submittedBy: s.submittedBy,
+    dealKind: s.dealKind,
+    contractDate: day(s.contractDate),
+    deposit: moneyToApi(s.deposit),
+    monthlyRent: moneyToApi(s.monthlyRent),
+    salePrice: moneyToApi(s.salePrice),
+    leaseStart: day(s.leaseStart),
+    leaseEnd: day(s.leaseEnd),
+    paymentCompletedAt: s.paymentCompletedAt?.toISOString() ?? null,
+    document: s.document ? serializeRawAsset(s.document) : null,
+    note: s.note,
+    status: s.status,
+    reviewedBy: s.reviewedBy,
+    reviewedAt: s.reviewedAt?.toISOString() ?? null,
+    rejectReason: s.rejectReason,
+    contractId: s.contractId,
+    /** confirmed by ADMIN and payment completed → split shares (incl. QR store) become payable */
+    payable: s.status === "CONFIRMED" && s.paymentCompletedAt !== null,
+    /** broker may still edit (SUBMITTED / REJECTED) — UI hint; the server re-checks */
+    editable: s.status !== "CONFIRMED",
+    createdAt: s.createdAt.toISOString(),
+    updatedAt: s.updatedAt.toISOString(),
+  };
+}
+
+/**
+ * Inquiry → its listing. Only RENT / ESTATE inquiries about a listing qualify. ADMIN: any; BROKER: only when the
+ * listing belongs to their office (404 otherwise, so other offices' inquiry ids are not confirmed).
+ */
+async function loadInquiryScope(db: DbLike, actor: Actor, inquiryId: string) {
+  const inq = await db.inquiry.findUnique({
+    where: { id: inquiryId },
+    select: { id: true, kind: true, targetType: true, targetId: true, officeId: true, status: true, storeId: true },
+  });
+  if (!inq) throw notFound();
+  const listing =
+    inq.targetType === "listing" && inq.targetId
+      ? await db.listing.findUnique({ where: { id: inq.targetId }, select: { id: true, listingNo: true, officeId: true, sec: true } })
+      : null;
+  if (actor.role === "BROKER") {
+    if (!listing || !actor.officeId || listing.officeId !== actor.officeId || (inq.officeId && inq.officeId !== actor.officeId)) throw notFound();
+  } else if (actor.role !== "ADMIN") throw forbidden();
+  if (!listing || (inq.kind !== "RENT" && inq.kind !== "ESTATE"))
+    throw new ApiError(409, "INQUIRY_NOT_LISTING", "매물(임대·부동산) 문의에만 계약 내용을 입력할 수 있습니다.");
+  return { inq, listing };
+}
+
+const include = { document: true } as const;
+
+async function loadSubmission(db: DbLike, inquiryId: string) {
+  return db.contractSubmission.findUnique({ where: { inquiryId }, include });
+}
+
+/** The contract-copy document must be this listing's contract upload (raw, purpose=contract, kind=document). */
+async function assertDocument(db: DbLike, docId: string, listingId: string, submissionId: string | null) {
+  const d = await db.rawAsset.findUnique({ where: { id: docId }, include: { contractSubmissions: { select: { id: true } } } });
+  if (!d || d.listingId !== listingId) throw new ApiError(400, "DOCUMENT_INVALID", "이 매물의 계약서 사본 파일이 아닙니다.");
+  if (d.purpose !== "contract" || d.kind !== "document") throw new ApiError(400, "DOCUMENT_INVALID", "계약서 사본은 계약서 업로드(purpose=contract)로 올린 파일이어야 합니다.");
+  if (d.status === "discarded") throw new ApiError(400, "DOCUMENT_INVALID", "삭제된 파일입니다.");
+  if (d.contractSubmissions.some((s) => s.id !== submissionId)) throw new ApiError(409, "DOCUMENT_IN_USE", "다른 계약에 연결된 파일입니다.");
+}
+
+async function setDocumentStatus(tx: Tx, prevId: string | null, nextId: string | null) {
+  if (prevId === nextId) return;
+  if (prevId) await tx.rawAsset.updateMany({ where: { id: prevId, status: "in_use" }, data: { status: "uploaded" } });
+  if (nextId) await tx.rawAsset.updateMany({ where: { id: nextId, status: "uploaded" }, data: { status: "in_use" } });
+}
+
+function valuesOf(s: ContractSubmission): SubmissionValues {
+  return {
+    dealKind: s.dealKind, contractDate: s.contractDate, deposit: s.deposit, monthlyRent: s.monthlyRent, salePrice: s.salePrice,
+    leaseStart: s.leaseStart, leaseEnd: s.leaseEnd, paymentCompletedAt: s.paymentCompletedAt, documentRawAssetId: s.documentRawAssetId, note: s.note,
+  };
+}
+
+/** GET /api/inquiries/:id/contract-submission — ADMIN, BROKER (own office). `submission` is null when none yet. */
+export async function getContractSubmission(db: Db, actor: Actor, inquiryId: string) {
+  if (!can(actor.role, "contract:read")) throw forbidden();
+  const { inq, listing } = await loadInquiryScope(db, actor, inquiryId);
+  const s = await loadSubmission(db, inquiryId);
+  return { inquiryId: inq.id, listingId: listing.id, listingNo: listing.listingNo, submission: s ? serializeSubmission(s) : null };
+}
+
+/** POST /api/inquiries/:id/contract-submission — BROKER (own office listing). One per inquiry. */
+export async function submitContract(db: Db, actor: Actor, inquiryId: string, body: unknown, ip?: string) {
+  if (!can(actor.role, "contract:submit")) throw forbidden("계약 내용은 담당 공인중개사가 입력합니다.");
+  const b = submissionCreateSchema.parse(body);
+  const { listing } = await loadInquiryScope(db, actor, inquiryId);
+  const v: SubmissionValues = {
+    dealKind: b.dealKind, contractDate: toDate(b.contractDate), deposit: b.deposit ?? null, monthlyRent: b.monthlyRent ?? null, salePrice: b.salePrice ?? null,
+    leaseStart: b.leaseStart ? toDate(b.leaseStart) : null, leaseEnd: b.leaseEnd ? toDate(b.leaseEnd) : null,
+    paymentCompletedAt: b.paymentCompletedAt ? new Date(b.paymentCompletedAt) : null, documentRawAssetId: b.documentRawAssetId ?? null, note: (b.note ?? "").trim(),
+  };
+  validateSubmissionValues(v);
+  const created = await db.$transaction(async (tx) => {
+    if (await tx.contractSubmission.findUnique({ where: { inquiryId }, select: { id: true } }))
+      throw new ApiError(409, "SUBMISSION_EXISTS", "이미 제출한 계약 내용이 있습니다. 수정(PATCH)하세요.");
+    if (v.documentRawAssetId) await assertDocument(tx, v.documentRawAssetId, listing.id, null);
+    const s = await tx.contractSubmission.create({
+      data: { inquiryId, listingId: listing.id, officeId: listing.officeId, submittedBy: actor.id, status: "SUBMITTED", ...v },
+      include,
+    });
+    await setDocumentStatus(tx, null, v.documentRawAssetId);
+    await writeAudit(tx, { actor, action: "contract.submission.create", targetType: "contract_submission", targetId: s.id, after: { ...s, document: undefined, listingNo: listing.listingNo }, ip });
+    return s;
+  });
+  return serializeSubmission((await loadSubmission(db, created.inquiryId))!);
+}
+
+/**
+ * PATCH /api/inquiries/:id/contract-submission
+ *  - BROKER (own office): any field while SUBMITTED / REJECTED; editing a REJECTED one re-submits it.
+ *  - ADMIN: only after CONFIRMED, only {paymentCompletedAt, reason} (payment completed after confirmation).
+ */
+export async function patchContractSubmission(db: Db, actor: Actor, inquiryId: string, body: unknown, ip?: string) {
+  if (!can(actor.role, "contract:submit") && !can(actor.role, "contract:review")) throw forbidden();
+  const { inq, listing } = await loadInquiryScope(db, actor, inquiryId);
+  const cur = await loadSubmission(db, inquiryId);
+  if (!cur) throw notFound("제출된 계약 내용이 없습니다.");
+
+  if (actor.role === "ADMIN") {
+    const b = submissionAdminPatchSchema.parse(body);
+    if (cur.status !== "CONFIRMED") throw new ApiError(409, "SUBMISSION_NOT_CONFIRMED", "운영자는 확인된 계약의 대금 집행 시각만 기록합니다. 내용 수정은 중개사가 합니다.");
+    const paid = b.paymentCompletedAt ? new Date(b.paymentCompletedAt) : null;
+    validateSubmissionValues({ ...valuesOf(cur), paymentCompletedAt: paid });
+    await db.$transaction(async (tx) => {
+      await tx.contractSubmission.update({ where: { id: cur.id }, data: { paymentCompletedAt: paid } });
+      await tx.inquiry.update({ where: { id: inq.id }, data: { paidAt: paid } });
+      await writeAudit(tx, { actor, action: "contract.submission.payment", targetType: "contract_submission", targetId: cur.id, before: { paymentCompletedAt: cur.paymentCompletedAt }, after: { paymentCompletedAt: paid, reason: b.reason }, ip });
+    });
+    return serializeSubmission((await loadSubmission(db, inquiryId))!);
+  }
+
+  if (!can(actor.role, "contract:submit")) throw forbidden();
+  if (cur.status === "CONFIRMED") throw new ApiError(409, "SUBMISSION_CONFIRMED", "운영자가 확인한 계약은 수정할 수 없습니다. 운영자에게 문의하세요.");
+  const b = submissionPatchSchema.parse(body);
+  const next: SubmissionValues = { ...valuesOf(cur) };
+  if (b.dealKind !== undefined) next.dealKind = b.dealKind;
+  if (b.contractDate !== undefined) next.contractDate = toDate(b.contractDate);
+  if (b.deposit !== undefined) next.deposit = b.deposit;
+  if (b.monthlyRent !== undefined) next.monthlyRent = b.monthlyRent;
+  if (b.salePrice !== undefined) next.salePrice = b.salePrice;
+  if (b.leaseStart !== undefined) next.leaseStart = b.leaseStart ? toDate(b.leaseStart) : null;
+  if (b.leaseEnd !== undefined) next.leaseEnd = b.leaseEnd ? toDate(b.leaseEnd) : null;
+  if (b.paymentCompletedAt !== undefined) next.paymentCompletedAt = b.paymentCompletedAt ? new Date(b.paymentCompletedAt) : null;
+  if (b.documentRawAssetId !== undefined) next.documentRawAssetId = b.documentRawAssetId;
+  if (b.note !== undefined) next.note = b.note.trim();
+  validateSubmissionValues(next);
+  await db.$transaction(async (tx) => {
+    if (next.documentRawAssetId && next.documentRawAssetId !== cur.documentRawAssetId) await assertDocument(tx, next.documentRawAssetId, listing.id, cur.id);
+    // optimistic concurrency: an ADMIN confirm in between wins
+    const r = await tx.contractSubmission.updateMany({
+      where: { id: cur.id, status: cur.status, updatedAt: cur.updatedAt },
+      data: { ...next, status: "SUBMITTED", rejectReason: null, reviewedBy: null, reviewedAt: null, submittedBy: actor.id },
+    });
+    if (r.count !== 1) throw new ApiError(409, "STATUS_CHANGED", "다른 사용자가 먼저 처리했습니다. 새로고침 후 다시 시도하세요.");
+    await setDocumentStatus(tx, cur.documentRawAssetId, next.documentRawAssetId);
+    await writeAudit(tx, {
+      actor, action: cur.status === "REJECTED" ? "contract.submission.resubmit" : "contract.submission.edit", targetType: "contract_submission", targetId: cur.id,
+      before: { ...valuesOf(cur), status: cur.status, rejectReason: cur.rejectReason }, after: { ...next, status: "SUBMITTED" }, ip,
+    });
+  });
+  return serializeSubmission((await loadSubmission(db, inquiryId))!);
+}
+
+/**
+ * POST …/confirm — ADMIN. Creates the Contract with the fee rule snapshot in force NOW (or updates the amounts of an
+ * existing contract of this inquiry; its snapshot stays frozen), links it, and sets the inquiry's contract fields.
+ * A 계약서 사본 is required. Returns warnings from createContract (e.g. SALE_RULES_MISSING).
+ */
+export async function confirmContractSubmission(db: Db, actor: Actor, inquiryId: string, body: unknown, ip?: string) {
+  if (!can(actor.role, "contract:review")) throw forbidden();
+  const b = confirmSchema.parse(body ?? {});
+  const { inq, listing } = await loadInquiryScope(db, actor, inquiryId);
+  const cur = await loadSubmission(db, inquiryId);
+  if (!cur) throw notFound("제출된 계약 내용이 없습니다.");
+  if (cur.status !== "SUBMITTED") throw new ApiError(409, "SUBMISSION_NOT_PENDING", cur.status === "CONFIRMED" ? "이미 확인된 계약입니다." : "반려된 계약은 중개사가 다시 제출해야 합니다.", { status: cur.status });
+  if (!cur.documentRawAssetId || cur.document?.status === "discarded") throw new ApiError(409, "DOCUMENT_REQUIRED", "계약서 사본이 없어 확인할 수 없습니다.");
+  validateSubmissionValues(valuesOf(cur));
+  const now = new Date();
+  const out = await db.$transaction(
+    async (tx) => {
+      const existing = await tx.contract.findUnique({ where: { inquiryId } });
+      let contractId: string;
+      let warnings: string[] = [];
+      const amounts = { dealKind: cur.dealKind, contractAmount: cur.salePrice, deposit: cur.deposit, monthlyRent: cur.monthlyRent };
+      if (existing) {
+        await tx.contract.update({ where: { id: existing.id }, data: amounts });
+        await writeAudit(tx, { actor, action: "contract.update.fromSubmission", targetType: "contract", targetId: existing.id, before: { dealKind: existing.dealKind, contractAmount: existing.contractAmount, deposit: existing.deposit, monthlyRent: existing.monthlyRent }, after: amounts, ip });
+        contractId = existing.id;
+      } else {
+        const r = await createContract(tx, { inquiryId, ...amounts, at: now }, actor);
+        contractId = r.contract.id;
+        warnings = r.warnings;
+      }
+      const u = await tx.contractSubmission.updateMany({
+        where: { id: cur.id, status: "SUBMITTED", updatedAt: cur.updatedAt },
+        data: { status: "CONFIRMED", reviewedBy: actor.id, reviewedAt: now, rejectReason: null, contractId },
+      });
+      if (u.count !== 1) throw new ApiError(409, "STATUS_CHANGED", "중개사가 내용을 바꿨습니다. 새로고침 후 다시 확인하세요.");
+      const toContracted = inq.status === "NEW" || inq.status === "CONTACTED";
+      await tx.inquiry.update({
+        where: { id: inquiryId },
+        data: {
+          contractedAt: cur.contractDate, paidAt: cur.paymentCompletedAt, deposit: cur.deposit, monthlyRent: cur.monthlyRent, contractAmount: cur.salePrice,
+          officeId: listing.officeId, ...(toContracted ? { status: "CONTRACTED" } : {}),
+        },
+      });
+      if (toContracted) await tx.inquiryStatusHistory.create({ data: { inquiryId, from: inq.status, to: "CONTRACTED", changedBy: actor.id, note: "계약 내용 확인" } });
+      await writeAudit(tx, { actor, action: "contract.submission.confirm", targetType: "contract_submission", targetId: cur.id, before: { status: cur.status }, after: { status: "CONFIRMED", contractId, note: b.note ?? null, warnings }, ip });
+      return { contractId, warnings };
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+  );
+  const c = await db.contract.findUniqueOrThrow({ where: { id: out.contractId }, include: { feeRuleVersion: { select: { version: true } } } });
+  return {
+    submission: serializeSubmission((await loadSubmission(db, inquiryId))!),
+    contract: { id: c.id, feeRuleVersion: c.feeRuleVersion.version, createdAt: c.createdAt.toISOString() },
+    warnings: out.warnings,
+  };
+}
+
+/** POST …/reject {reason} — ADMIN. Broker can then edit and re-submit. */
+export async function rejectContractSubmission(db: Db, actor: Actor, inquiryId: string, body: unknown, ip?: string) {
+  if (!can(actor.role, "contract:review")) throw forbidden();
+  const b = rejectSchema.parse(body);
+  await loadInquiryScope(db, actor, inquiryId);
+  const cur = await loadSubmission(db, inquiryId);
+  if (!cur) throw notFound("제출된 계약 내용이 없습니다.");
+  if (cur.status !== "SUBMITTED") throw new ApiError(409, "SUBMISSION_NOT_PENDING", "검토 대기 중인 계약만 반려할 수 있습니다.", { status: cur.status });
+  await db.$transaction(async (tx) => {
+    const u = await tx.contractSubmission.updateMany({
+      where: { id: cur.id, status: "SUBMITTED", updatedAt: cur.updatedAt },
+      data: { status: "REJECTED", rejectReason: b.reason, reviewedBy: actor.id, reviewedAt: new Date() },
+    });
+    if (u.count !== 1) throw new ApiError(409, "STATUS_CHANGED", "다른 사용자가 먼저 처리했습니다. 새로고침 후 다시 시도하세요.");
+    await writeAudit(tx, { actor, action: "contract.submission.reject", targetType: "contract_submission", targetId: cur.id, before: { status: cur.status }, after: { status: "REJECTED", reason: b.reason }, ip });
+  });
+  return serializeSubmission((await loadSubmission(db, inquiryId))!);
+}

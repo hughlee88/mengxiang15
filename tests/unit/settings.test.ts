@@ -8,6 +8,15 @@ describe("settings validation", () => {
     expect(parseSettingValue("tax.vat.bp", 1000)).toBe(1000);
     expect(parseSettingValue("listing.rent.maxCount", 100)).toBe(100);
     expect(parseSettingValue("inquiry.reminder.minutes", 15)).toBe(15);
+    // raw upload limits (migration raw_assets): 2 GiB / 50 MiB / 30 MiB
+    expect(parseSettingValue("raw.maxBytes.video", 2147483648)).toBe(2 * 1024 ** 3);
+    expect(parseSettingValue("raw.maxBytes.photo", 52428800)).toBe(50 * 1024 ** 2);
+    expect(parseSettingValue("raw.maxBytes.document", 31457280)).toBe(30 * 1024 ** 2);
+  });
+  it("raw upload limits must be positive integer bytes", () => {
+    expect(() => parseSettingValue("raw.maxBytes.video", 0)).toThrow(ApiError);
+    expect(() => parseSettingValue("raw.maxBytes.photo", 1.5)).toThrow(ApiError);
+    expect(() => parseSettingValue("raw.maxBytes.document", "30MB")).toThrow(ApiError);
   });
   it("rejects floats and out-of-range values", () => {
     expect(() => parseSettingValue("tax.vat.bp", 10.5)).toThrow(ApiError);

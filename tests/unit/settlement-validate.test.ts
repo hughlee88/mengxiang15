@@ -43,7 +43,6 @@ const V1: FeeRuleContent = {
     { dealKind: "LEASE", payerSide: "LANDLORD", partyTypeId: "pt_broker", ratioBp: 6000 },
     { dealKind: "LEASE", payerSide: "LANDLORD", partyTypeId: "pt_platform", ratioBp: 4000 },
   ],
-  incentive: { consultAmount: n(10000), minGuaranteeAmount: n(10000), payConsultOnlyCases: true, partyTypeId: "pt_store" },
   rounding: { mode: "FLOOR", unit: 1 },
   remainderPartyTypeId: "pt_platform",
 };
@@ -98,7 +97,7 @@ describe("fee rule version validation", () => {
     const dup = { ...V1, splits: [...V1.splits.slice(0, 4), { dealKind: "LEASE" as const, payerSide: "TENANT" as const, partyTypeId: "pt_broker", ratioBp: 0 }, ...V1.splits.slice(4)] };
     expect(code(() => validateFeeRuleContent(dup, P))).toBe("SPLIT_DUPLICATE_PARTY");
     expect(code(() => validateFeeRuleContent({ ...V1, remainderPartyTypeId: "nope" }, P))).toBe("PARTY_TYPE_UNKNOWN");
-    expect(code(() => validateFeeRuleContent({ ...V1, incentive: { ...V1.incentive, partyTypeId: "pt_old" } }, P))).toBe("PARTY_TYPE_INACTIVE");
+    expect(code(() => validateFeeRuleContent({ ...V1, remainderPartyTypeId: "pt_old" }, P))).toBe("PARTY_TYPE_INACTIVE");
     const supplier = V1.splits.map((s) => (s.partyTypeId === "pt_interpreter" ? { ...s, partyTypeId: "pt_supplier" } : s));
     expect(code(() => validateSplitRules(supplier, P))).toBe("SPLIT_PARTY_NOT_ALLOWED");
   });
@@ -118,8 +117,9 @@ describe("fee rule version validation", () => {
     expect(code(() => validateBrackets([b, { ...b, dealKind: "SALE" }]))).toBeNull();
   });
 
-  it("incentive party missing from every split group → warning", () => {
-    expect(validateFeeRuleContent({ ...V1, incentive: { ...V1.incentive, partyTypeId: "pt_referrer" } }, P).warnings).toContain("INCENTIVE_PARTY_NOT_IN_SPLITS");
+  it("QR store incentive rules are gone (2026-12-01): no incentive block, no INCENTIVE_* warning", () => {
+    expect(V1).not.toHaveProperty("incentive");
+    expect(validateFeeRuleContent(V1, P).warnings).toEqual(["SALE_RULES_MISSING"]);
   });
 });
 
@@ -129,18 +129,19 @@ describe("POST /api/admin/fee-rules body schema", () => {
     brackets: [{ propertyClass: "HOUSING", dealKind: "LEASE", minAmount: 50000000, maxAmount: "100000000", rateBp: 40, capAmount: 300000 }],
     rentFormula: { monthlyMultiplier: 100, fallbackMultiplier: 70, fallbackThreshold: 50000000 },
     splits: [{ dealKind: "LEASE", payerSide: "TENANT", partyTypeId: "pt_broker", ratioBp: 10000 }],
-    incentive: { consultAmount: 10000, minGuaranteeAmount: 10000, payConsultOnlyCases: true, partyTypeId: "pt_store" },
     rounding: { mode: "FLOOR", unit: 1 },
     remainderPartyTypeId: "pt_platform",
   };
   it("parses money to bigint", () => {
     const r = feeRuleCreateSchema.parse(body);
     expect(r.brackets[0]!.maxAmount).toBe(n(100_000_000));
-    expect(r.incentive.consultAmount).toBe(n(10000));
+    expect(r.rentFormula.fallbackThreshold).toBe(n(50_000_000));
     expect(r.brackets[0]!.note).toBeNull();
   });
   it("rejects floats, ratios > 10000bp, unknown keys, missing reason, bad rounding", () => {
-    expect(() => feeRuleCreateSchema.parse({ ...body, incentive: { ...body.incentive, consultAmount: 10000.5 } })).toThrow();
+    expect(() => feeRuleCreateSchema.parse({ ...body, rentFormula: { ...body.rentFormula, fallbackThreshold: 10000.5 } })).toThrow();
+    // removed 2026-12-01: an `incentive` block (consult advance / minimum guarantee) is now an unknown key
+    expect(() => feeRuleCreateSchema.parse({ ...body, incentive: { consultAmount: 10000, minGuaranteeAmount: 10000, payConsultOnlyCases: true, partyTypeId: "pt_store" } })).toThrow();
     expect(() => feeRuleCreateSchema.parse({ ...body, splits: [{ ...body.splits[0], ratioBp: 10001 }] })).toThrow();
     expect(() => feeRuleCreateSchema.parse({ ...body, splits: [{ ...body.splits[0], ratioBp: 40.5 }] })).toThrow();
     expect(() => feeRuleCreateSchema.parse({ ...body, extra: 1 })).toThrow();

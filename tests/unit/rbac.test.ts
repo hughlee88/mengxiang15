@@ -155,3 +155,19 @@ describe("revenue split permissions (HANDOFF 3.6 B-4/B-5)", () => {
     expect(canReadProductFeeSplit(admin, item)).toBe(true);
   });
 });
+
+describe("raw material & contract permissions (2026-12-01)", () => {
+  it("자료 올리기: ADMIN + BROKER only (never INTERPRETER / STORE / CUSTOMER); promote is ADMIN only", () => {
+    for (const r of Object.keys(ROLE_PERMISSIONS) as Role[]) {
+      expect(can(r, "listing:raw")).toBe(r === "ADMIN" || r === "BROKER");
+      expect(can(r, "listing:raw:promote")).toBe(r === "ADMIN");
+    }
+  });
+  it("contracts: BROKER submits, ADMIN reviews, both read; nobody else", () => {
+    for (const r of Object.keys(ROLE_PERMISSIONS) as Role[]) {
+      expect(can(r, "contract:submit")).toBe(r === "BROKER");
+      expect(can(r, "contract:review")).toBe(r === "ADMIN");
+      expect(can(r, "contract:read")).toBe(r === "ADMIN" || r === "BROKER");
+    }
+  });
+});

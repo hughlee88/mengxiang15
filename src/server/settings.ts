@@ -12,6 +12,8 @@ import { writeAudit } from "./audit";
 import type { Db, Role } from "./db";
 
 const bp = z.number().int().min(0).max(BP_SCALE);
+/** upload size limit in bytes (safe integer; hard ceiling 20 GiB) */
+const bytes = z.number().int().positive().max(20 * 1024 ** 3);
 
 /**
  * Non-revenue-split settings only. Revenue-split values (brokerage brackets, rent formula, split ratios,
@@ -31,6 +33,10 @@ export const SETTING_SCHEMAS = {
   "payout.dueDay": z.number().int().min(1).max(28),
   /** 개인정보 수집·이용 동의 문구 버전 */
   "consent.currentVersion": z.string().min(1).max(40),
+  /** 자료 올리기 (원본 파일) 최대 크기 (bytes) — initial 2 GiB / 50 MiB / 30 MiB (migration raw_assets) */
+  "raw.maxBytes.video": bytes,
+  "raw.maxBytes.photo": bytes,
+  "raw.maxBytes.document": bytes,
 } as const;
 
 export type SettingKey = keyof typeof SETTING_SCHEMAS;

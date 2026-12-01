@@ -4,7 +4,7 @@
 // - MONEY: integer KRW only, stored as BigInt (Postgres bigint). Never Float/Decimal for money.
 // - RATIOS: integer units only. Rates AND split ratios in basis points (1bp = 1/10000).
 // - Revenue split (HANDOFF 3.6, revised 2026-12-01) is DATA, never code:
-//   party_types (who), fee_rule_versions (+ brackets / split rules / incentive / rounding) for real estate,
+//   party_types (who), fee_rule_versions (+ brackets / split rules / rounding) for real estate,
 //   product_fee_split_versions + fee_split_templates for commerce. Every rule is an immutable version;
 //   contracts/orders store a JSON snapshot of the version applied. Non-money settings live in `settings`.
 // - All tables exist from W1; business logic is implemented per week (W1 = auth, RBAC, rental listings).
@@ -153,6 +153,42 @@ enum MediaProcessStatus {
   failed
 }
 
+/// 원본 자료 (raw_assets): 중개사가 올린 편집 전 파일
+enum RawAssetKind {
+  video
+  photo
+  document
+}
+
+enum RawAssetStatus {
+  uploaded
+  in_use
+  discarded
+}
+
+/// listing = 매물 원본 자료, contract = 계약서 사본 (always private, PII-logged on download)
+enum RawAssetPurpose {
+  listing
+  contract
+}
+
+enum TranslationTargetType {
+  listing
+  office
+}
+
+enum TranslationJobStatus {
+  pending
+  done
+  failed
+}
+
+enum ContractSubmissionStatus {
+  SUBMITTED
+  CONFIRMED
+  REJECTED
+}
+
 /// 하자 정도: 중 / 보통 / 경미
 enum DefectLevel {
   severe
@@ -249,18 +285,6 @@ enum FeeTemplateCategory {
 enum FeeSplitMode {
   PCT // ratio of the sale price, VAT excluded (valueBp)
   FIXED // fixed won amount (amountWon)
-}
-
-enum IncentiveType {
-  CONSULT
-  CONTRACT
-}
-
-enum IncentiveStatus {
-  ESTIMATED
-  CONFIRMED
-  PAID
-  CANCELLED
 }
 
 enum OrderKind {
@@ -457,21 +481,23 @@ model BrokerOffice {
 /// broker_offices stay the official (legal) text; zh-CN/en are edited by ADMIN/INTERPRETER and shown to
 /// customers only when published. `ko` rows are never stored (ko uses the raw values).
 model OfficeI18n {
-  id              String            @id @default(cuid())
-  officeId        String            @map("office_id")
-  lang            Lang
-  name            String            @default("")
-  addr            String            @default("")
-  brokerName      String            @default("") @map("broker_name")
-  source          TranslationSource @default(human)
-  reviewStatus    ReviewStatus      @default(draft) @map("review_status")
-  reviewedBy      String?           @map("reviewed_by")
-  reviewedAt      DateTime?         @map("reviewed_at")
+  id                String            @id @default(cuid())
+  officeId          String            @map("office_id")
+  lang              Lang
+  name              String            @default("")
+  addr              String            @default("")
+  brokerName        String            @default("") @map("broker_name")
+  source            TranslationSource @default(human)
+  reviewStatus      ReviewStatus      @default(draft) @map("review_status")
+  reviewedBy        String?           @map("reviewed_by")
+  reviewedAt        DateTime?         @map("reviewed_at")
   /// set when the Korean source (office name/addr/brokerName) changed after this row was reviewed; cleared on re-save
-  sourceChangedAt DateTime?         @map("source_changed_at")
-  updatedBy       String?           @map("updated_by")
-  createdAt       DateTime          @default(now()) @map("created_at")
-  updatedAt       DateTime          @updatedAt @map("updated_at")
+  sourceChangedAt   DateTime?         @map("source_changed_at")
+  /// machine translation kept aside (see ListingI18n.machineSuggestion): {name, addr, brokerName, provider, createdAt}
+  machineSuggestion Json?             @map("machine_suggestion")
+  updatedBy         String?           @map("updated_by")
+  createdAt         DateTime          @default(now()) @map("created_at")
+  updatedAt         DateTime          @updatedAt @map("updated_at")
 
   office BrokerOffice @relation(fields: [officeId], references: [id], onDelete: Cascade)
 
@@ -480,13 +506,16 @@ model OfficeI18n {
 }
 
 model Listing {
-  id       String        @id @default(cuid())
-  sec      ListingSec
-  ptype    PropertyType?
+  id        String        @id @default(cuid())
+  /// 물건 번호 (R-00001 rent / E-00001 estate). Issued once at creation from a per-sec Postgres sequence
+  /// (listing_no_rent_seq / listing_no_estate_seq, see src/server/listings/number.ts); immutable (DB trigger).
+  listingNo String        @unique @map("listing_no")
+  sec       ListingSec
+  ptype     PropertyType?
   /// rental area (rent only)
-  area     RentArea?
-  officeId String        @map("office_id")
-  status   ListingStatus @default(draft)
+  area      RentArea?
+  officeId  String        @map("office_id")
+  status    ListingStatus @default(draft)
 
   // ── 법정 표시 항목 (HANDOFF 3.2 / demo LEG). ★ = building only (skipped for land)
   addr         String? // 소재지
@@ -527,9 +556,11 @@ model Listing {
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
 
-  office BrokerOffice  @relation(fields: [officeId], references: [id])
-  i18n   ListingI18n[]
-  media  Media[]
+  office              BrokerOffice         @relation(fields: [officeId], references: [id])
+  i18n                ListingI18n[]
+  media               Media[]
+  rawAssets           RawAsset[]
+  contractSubmissions ContractSubmission[]
 
   @@index([sec, status])
   @@index([officeId])
@@ -537,25 +568,28 @@ model Listing {
 }
 
 model ListingI18n {
-  id              String            @id @default(cuid())
-  listingId       String            @map("listing_id")
-  lang            Lang
-  title           String            @default("")
-  desc            String            @default("")
-  tags            String[]          @default([])
+  id                String            @id @default(cuid())
+  listingId         String            @map("listing_id")
+  lang              Lang
+  title             String            @default("")
+  desc              String            @default("")
+  tags              String[]          @default([])
   /// zh-CN/en only: translations of the listing's free-text legal/est values, e.g. {"addr": "...", "mgmtItems": "...",
   /// "est.nearby": "..."} (keys: src/lib/translatable.ts). Published together with title/desc. ko rows keep {}.
-  fields          Json              @default("{}")
-  source          TranslationSource @default(original)
-  reviewStatus    ReviewStatus      @default(draft) @map("review_status")
-  reviewedBy      String?           @map("reviewed_by")
-  reviewedAt      DateTime?         @map("reviewed_at")
+  fields            Json              @default("{}")
+  source            TranslationSource @default(original)
+  reviewStatus      ReviewStatus      @default(draft) @map("review_status")
+  reviewedBy        String?           @map("reviewed_by")
+  reviewedAt        DateTime?         @map("reviewed_at")
   /// set when the Korean source (ko title/desc/tags or free-text legal/est values) changed after this row was
   /// reviewed/published. The row stays published; staff UI shows it as stale. Cleared when ADMIN/INTERPRETER re-saves.
-  sourceChangedAt DateTime?         @map("source_changed_at")
-  updatedBy       String?           @map("updated_by")
-  createdAt       DateTime          @default(now()) @map("created_at")
-  updatedAt       DateTime          @updatedAt @map("updated_at")
+  sourceChangedAt   DateTime?         @map("source_changed_at")
+  /// machine translation that could not be written into the row because a human-edited / reviewed / published
+  /// translation exists: {title, desc, tags, fields, provider, createdAt}. Never public. Cleared when ADMIN/INTERPRETER saves.
+  machineSuggestion Json?             @map("machine_suggestion")
+  updatedBy         String?           @map("updated_by")
+  createdAt         DateTime          @default(now()) @map("created_at")
+  updatedAt         DateTime          @updatedAt @map("updated_at")
 
   listing Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
 
@@ -634,10 +668,9 @@ model Store {
   createdAt     DateTime    @default(now()) @map("created_at")
   updatedAt     DateTime    @updatedAt @map("updated_at")
 
-  users      User[]
-  scans      Scan[]
-  inquiries  Inquiry[]
-  incentives Incentive[]
+  users     User[]
+  scans     Scan[]
+  inquiries Inquiry[]
 
   @@map("stores")
 }
@@ -693,10 +726,10 @@ model Inquiry {
   lang       Lang          @default(zh_CN)
   status     InquiryStatus @default(NEW)
 
-  /// 상담진행 시각 (consult incentive trigger)
+  /// 상담진행 시각 (statistics; no payment is tied to it since 2026-12-01)
   consultedAt  DateTime? @map("consulted_at")
   contractedAt DateTime? @map("contracted_at")
-  /// 대금집행 완료 시각 (contract incentive trigger)
+  /// 대금집행 완료 시각 — together with an ADMIN-confirmed contract it makes the fee splits (incl. the QR store share) payable
   paidAt       DateTime? @map("paid_at")
   closedAt     DateTime? @map("closed_at")
 
@@ -726,7 +759,7 @@ model Inquiry {
   statusHistory      InquiryStatusHistory[]
   attributionChanges InquiryAttributionChange[]
   contract           Contract?
-  incentives         Incentive[]
+  contractSubmission ContractSubmission?
 
   @@index([status, createdAt])
   @@index([interpreterId])
@@ -784,7 +817,6 @@ model PartyType {
   updatedAt DateTime      @updatedAt @map("updated_at")
 
   splitRules        FeeSplitRule[]
-  incentiveVersions FeeRuleVersion[]      @relation("FeeRuleIncentiveParty")
   remainderVersions FeeRuleVersion[]      @relation("FeeRuleRemainderParty")
   feeSplits         FeeSplit[]
   productSplitRows  ProductFeeSplitRow[]
@@ -811,12 +843,7 @@ model FeeRuleVersion {
   rentFallbackMultiplier Int    @map("rent_fallback_multiplier")
   rentFallbackThreshold  BigInt @map("rent_fallback_threshold")
 
-  /// QR매장 인센티브 (HANDOFF 3.6 A-4, 4장 1번)
-  incentiveConsultAmount       BigInt  @map("incentive_consult_amount")
-  incentiveMinGuaranteeAmount  BigInt  @map("incentive_min_guarantee_amount")
-  incentivePayConsultOnlyCases Boolean @map("incentive_pay_consult_only_cases")
-  /// the party type whose split share is the incentive base
-  incentivePartyTypeId         String  @map("incentive_party_type_id")
+  // QR매장 몫 = 배분 규칙표(splitRules)의 해당 당사자 유형 행. 상담 선지급·최소 보장은 2026-12-01 삭제 (HANDOFF 2.3 / 4장 1번).
 
   /// 끝수 처리 (원 단위)
   roundingMode         RoundingMode @map("rounding_mode")
@@ -824,7 +851,6 @@ model FeeRuleVersion {
   /// rounding remainder goes to this party type
   remainderPartyTypeId String       @map("remainder_party_type_id")
 
-  incentiveParty PartyType      @relation("FeeRuleIncentiveParty", fields: [incentivePartyTypeId], references: [id], onDelete: Restrict)
   remainderParty PartyType      @relation("FeeRuleRemainderParty", fields: [remainderPartyTypeId], references: [id], onDelete: Restrict)
   brackets       FeeBracket[]
   splitRules     FeeSplitRule[]
@@ -899,7 +925,7 @@ model Contract {
   deposit          BigInt? // 원
   monthlyRent      BigInt?     @map("monthly_rent") // 원
   feeRuleVersionId String      @map("fee_rule_version_id")
-  /// full copy of the applied version (brackets, rent formula, splits, incentive, rounding, party types)
+  /// full copy of the applied version (brackets, rent formula, splits, rounding, party types)
   feeRuleSnapshot  Json        @map("fee_rule_snapshot")
   /// 계약 건별 예외 (HANDOFF 3.6 A-5). overrideReason is required whenever override is set (DB CHECK).
   override         Json?
@@ -914,6 +940,7 @@ model Contract {
   feeRuleVersion  FeeRuleVersion            @relation(fields: [feeRuleVersionId], references: [id], onDelete: Restrict)
   fees            BrokerageFee[]
   overrideHistory ContractOverrideHistory[]
+  submission      ContractSubmission?
 
   @@index([feeRuleVersionId])
   @@map("contracts")
@@ -965,36 +992,17 @@ model FeeSplit {
   amount      BigInt
   /// true = rounding remainder row (goes to the version's remainder party type)
   isRemainder Boolean      @default(false) @map("is_remainder")
+  /// monthly payout this share was paid in (every party type, incl. the QR store share — replaces `incentives`)
+  payoutId    String?      @map("payout_id")
 
   fee       BrokerageFee @relation(fields: [feeId], references: [id], onDelete: Cascade)
   partyType PartyType    @relation(fields: [partyTypeId], references: [id], onDelete: Restrict)
+  payout    Payout?      @relation(fields: [payoutId], references: [id])
 
   @@index([feeId])
+  @@index([payoutId])
   @@index([partyTypeId, accountKind, accountId])
   @@map("fee_splits")
-}
-
-model Incentive {
-  id          String          @id @default(cuid())
-  storeId     String          @map("store_id")
-  inquiryId   String          @map("inquiry_id")
-  type        IncentiveType
-  amount      BigInt
-  earnedAt    DateTime        @map("earned_at")
-  /// YYYY-MM
-  settleMonth String          @map("settle_month")
-  status      IncentiveStatus @default(ESTIMATED)
-  payoutId    String?         @map("payout_id")
-  createdAt   DateTime        @default(now()) @map("created_at")
-  updatedAt   DateTime        @updatedAt @map("updated_at")
-
-  store   Store   @relation(fields: [storeId], references: [id])
-  inquiry Inquiry @relation(fields: [inquiryId], references: [id])
-  payout  Payout? @relation(fields: [payoutId], references: [id])
-
-  @@unique([inquiryId, type])
-  @@index([storeId, settleMonth])
-  @@map("incentives")
 }
 
 /// Commerce fee split of one product (shop item / travel product / partner ad), versioned & immutable.
@@ -1177,11 +1185,106 @@ model Payout {
   updatedAt   DateTime     @updatedAt @map("updated_at")
 
   partyType   PartyType          @relation(fields: [partyTypeId], references: [id], onDelete: Restrict)
-  incentives  Incentive[]
+  feeSplits   FeeSplit[]
   settlements SellerSettlement[]
 
   @@unique([partyTypeId, accountKind, accountId, month])
   @@map("payouts")
+}
+
+// ───────────────────────────── broker raw material / contracts ─────────────────────────────
+
+/// 자료 올리기: ORIGINAL files a broker uploads for a listing (no category). Never public. ADMIN promotes photos into
+/// listing media; videos are transcoded in W3. purpose=contract → 계약서 사본 (PII-logged on download).
+model RawAsset {
+  id              String          @id @default(cuid())
+  listingId       String          @map("listing_id")
+  kind            RawAssetKind
+  purpose         RawAssetPurpose @default(listing)
+  /// original file name as sent by the browser (display / download only, never used as a path)
+  originalName    String          @map("original_name")
+  /// detected from magic bytes (client Content-Type is not trusted)
+  mime            String
+  sizeBytes       BigInt          @map("size_bytes")
+  storageKey      String          @unique @map("storage_key")
+  /// hex sha256 of the stored bytes
+  sha256          String
+  uploadedBy      String          @map("uploaded_by")
+  status          RawAssetStatus  @default(uploaded)
+  note            String          @default("")
+  /// media row created by "promote" (photos)
+  promotedMediaId String?         @map("promoted_media_id")
+  createdAt       DateTime        @default(now()) @map("created_at")
+  updatedAt       DateTime        @updatedAt @map("updated_at")
+
+  listing             Listing              @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  contractSubmissions ContractSubmission[]
+
+  @@index([listingId, purpose, createdAt])
+  @@index([sha256])
+  @@map("raw_assets")
+}
+
+/// 계약 내용 제출 (broker) → ADMIN confirm creates/updates the Contract (fee rule snapshot at confirm time).
+/// One per inquiry. Broker edits only while SUBMITTED / REJECTED.
+model ContractSubmission {
+  id                 String                   @id @default(cuid())
+  inquiryId          String                   @unique @map("inquiry_id")
+  listingId          String                   @map("listing_id")
+  officeId           String                   @map("office_id")
+  submittedBy        String                   @map("submitted_by")
+  dealKind           FeeDealKind              @map("deal_kind")
+  contractDate       DateTime                 @map("contract_date") @db.Date
+  deposit            BigInt? // 원
+  monthlyRent        BigInt?                  @map("monthly_rent") // 원
+  salePrice          BigInt?                  @map("sale_price") // 원
+  leaseStart         DateTime?                @map("lease_start") @db.Date
+  leaseEnd           DateTime?                @map("lease_end") @db.Date
+  /// 대금 집행 완료 시각 (null = not yet)
+  paymentCompletedAt DateTime?                @map("payment_completed_at")
+  /// 계약서 사본: raw_assets row with purpose=contract, kind=document
+  documentRawAssetId String?                  @map("document_raw_asset_id")
+  note               String                   @default("")
+  status             ContractSubmissionStatus @default(SUBMITTED)
+  reviewedBy         String?                  @map("reviewed_by")
+  reviewedAt         DateTime?                @map("reviewed_at")
+  rejectReason       String?                  @map("reject_reason")
+  /// contract created / updated on confirm
+  contractId         String?                  @unique @map("contract_id")
+  createdAt          DateTime                 @default(now()) @map("created_at")
+  updatedAt          DateTime                 @updatedAt @map("updated_at")
+
+  inquiry  Inquiry   @relation(fields: [inquiryId], references: [id], onDelete: Restrict)
+  listing  Listing   @relation(fields: [listingId], references: [id], onDelete: Restrict)
+  document RawAsset? @relation(fields: [documentRawAssetId], references: [id], onDelete: Restrict)
+  contract Contract? @relation(fields: [contractId], references: [id], onDelete: Restrict)
+
+  @@index([status, createdAt])
+  @@index([officeId])
+  @@index([listingId])
+  @@map("contract_submissions")
+}
+
+/// Machine-translation queue (HANDOFF 2.8). Results are written as source=machine, reviewStatus=draft — never published
+/// automatically. Processed by runTranslationJobs() (src/server/translate/jobs.ts).
+model TranslationJob {
+  id         String                @id @default(cuid())
+  targetType TranslationTargetType @map("target_type")
+  targetId   String                @map("target_id")
+  lang       Lang
+  status     TranslationJobStatus  @default(pending)
+  attempts   Int                   @default(0)
+  error      String?
+  /// claim marker of the runner processing the job (stale claims are retried)
+  lockedAt   DateTime?             @map("locked_at")
+  provider   String?
+  doneAt     DateTime?             @map("done_at")
+  createdAt  DateTime              @default(now()) @map("created_at")
+  updatedAt  DateTime              @updatedAt @map("updated_at")
+
+  @@index([status, createdAt])
+  @@index([targetType, targetId, lang, status])
+  @@map("translation_jobs")
 }
 
 // ───────────────────────────── commerce / content ─────────────────────────────

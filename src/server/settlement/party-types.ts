@@ -41,7 +41,7 @@ export async function createPartyType(db: Db, body: unknown, actor: Actor, ip?: 
 async function currentUsage(db: DbLike, id: string) {
   const now = new Date();
   const current = await db.feeRuleVersion.findFirst({ where: { effectiveFrom: { lte: now } }, orderBy: [{ effectiveFrom: "desc" }, { version: "desc" }], include: { splitRules: true } });
-  const inFeeRules = !!current && (current.incentivePartyTypeId === id || current.remainderPartyTypeId === id || current.splitRules.some((s) => s.partyTypeId === id));
+  const inFeeRules = !!current && (current.remainderPartyTypeId === id || current.splitRules.some((s) => s.partyTypeId === id));
   return { inFeeRules };
 }
 
@@ -62,7 +62,7 @@ export async function deletePartyType(db: Db, id: string, actor: Actor, ip?: str
     where: { id },
     include: {
       _count: {
-        select: { splitRules: true, incentiveVersions: true, remainderVersions: true, feeSplits: true, productSplitRows: true, templateRows: true, orderSplits: true, payouts: true },
+        select: { splitRules: true, remainderVersions: true, feeSplits: true, productSplitRows: true, templateRows: true, orderSplits: true, payouts: true },
       },
     },
   });

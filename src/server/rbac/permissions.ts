@@ -22,6 +22,10 @@ export const ACTIONS = [
   "listing:i18n:original",
   /** zh-CN / en translations + review status (ADMIN + INTERPRETER) */
   "listing:i18n:translate",
+  /** 자료 올리기: upload / list / download / delete ORIGINAL files of a listing (ADMIN + BROKER own office; never INTERPRETER) */
+  "listing:raw",
+  /** copy a raw photo into listing media (ADMIN) */
+  "listing:raw:promote",
   // offices & users
   "office:read",
   "office:manage",
@@ -38,6 +42,10 @@ export const ACTIONS = [
   "inquiry:update",
   "inquiry:assign",
   "inquiry:attribution_override",
+  // contract records (broker submits, ADMIN confirms → fee rule snapshot)
+  "contract:read",
+  "contract:submit",
+  "contract:review",
   // stores (W2/W4)
   "store:manage",
   "store:read_own",
@@ -66,15 +74,16 @@ export type Action = (typeof ACTIONS)[number];
 
 const ALL = ACTIONS.filter(
   (a) =>
-    // ADMIN does not create listings nor edit an office as "own" (legal items are broker-only)
-    a !== "listing:create" && a !== "office:update_own" && !a.startsWith("me:") && !a.endsWith("_own"),
+    // ADMIN does not create listings, edit an office as "own" (legal items are broker-only) nor submit contracts (brokers do)
+    a !== "listing:create" && a !== "office:update_own" && a !== "contract:submit" && !a.startsWith("me:") && !a.endsWith("_own"),
 );
 
 export const ROLE_PERMISSIONS: Record<Role, readonly Action[]> = {
   ADMIN: ALL,
   BROKER: [
     "listing:read", "listing:create", "listing:update", "listing:delete", "listing:submit", "listing:withdraw",
-    "listing:media", "listing:i18n:original", "office:read", "office:update_own", "inquiry:read", "inquiry:update",
+    "listing:media", "listing:i18n:original", "listing:raw", "office:read", "office:update_own", "inquiry:read", "inquiry:update",
+    "contract:read", "contract:submit",
   ],
   INTERPRETER: ["listing:read", "listing:i18n:translate", "office:i18n:translate", "inquiry:read", "inquiry:update"],
   STORE: ["store:read_own"],

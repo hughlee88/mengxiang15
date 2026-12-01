@@ -62,7 +62,6 @@ export const feeRuleContentSchema = z
     brackets: z.array(bracketSchema).max(200),
     rentFormula: z.object({ monthlyMultiplier: z.number().int().min(1).max(100000), fallbackMultiplier: z.number().int().min(1).max(100000), fallbackThreshold: zWon }).strict(),
     splits: z.array(splitRuleSchema).max(200),
-    incentive: z.object({ consultAmount: zWon, minGuaranteeAmount: zWon, payConsultOnlyCases: z.boolean(), partyTypeId: zId }).strict(),
     rounding: z.object({ mode: z.enum(values(RoundingMode)), unit: z.number().int().min(1).max(1000000) }).strict(),
     remainderPartyTypeId: zId,
   })

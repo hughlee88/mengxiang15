@@ -30,11 +30,20 @@ Seeded data
   - party types `pt_broker` 공인중개사(OFFICE) · `pt_platform` 플랫폼(PLATFORM) · `pt_store` QR매장(ATTRIBUTED_STORE) ·
     `pt_interpreter` 통역원(ASSIGNED_INTERPRETER) · `pt_supplier` 판매자·여행사·광고주(PRODUCT_SUPPLIER)
   - fee rule version 1: 임대 임차인 측 4000/4000/600/1400bp, 임대인 측 6000/4000bp, 매매 비어 있음(SALE_RULES_MISSING 경고),
-    상담 10,000원 · 최소 보장 10,000원 · 상담만 진행 건 지급, 원 단위 절사, 나머지 → 플랫폼
+    원 단위 절사, 나머지 → 플랫폼. (QR매장 상담 선지급·최소 보장은 2026-12-01 삭제 — `qr_incentive_simplify` 마이그레이션.
+    QR매장 몫 = 배분 규칙표의 `pt_store` 행, 계약 확인 + 대금 집행 완료 시 지급)
   - bracket table of v1: one EXAMPLE row only (주택 임대차 5천만~1억, 0.4%, 한도 30만 원, note "조례 확인 필요") — the
     full table must be confirmed against the 제주특별자치도 중개보수 조례 and entered as a NEW version before W4 settlement
   - commerce templates v1: SHOP / TRAVEL = 플랫폼 1000bp(부가세 별도) + QR매장 0bp, AD = empty
   - rule versions are immutable (DB triggers): change them through the admin API, which creates new versions
+
+- Seed listings carry 물건 번호 `R-00001`…`R-00005` (kept across re-seeds; new listings take the next sequence value).
+- Seed inquiry `seed_inq_1`: RENT on `seed_r1`, attributed to `seed_store_1` (AUTO_SINGLE), interpreter `interp1`, status
+  CONTACTED (consulted). Try the contract flow: as broker1 `POST /api/inquiries/seed_inq_1/contract-submission`, upload
+  the 계약서 사본 with `PUT /api/listings/seed_r1/raw?purpose=contract&name=…`, then as admin `POST …/confirm`.
+  Re-seeding deletes its contract submission and resets the inquiry (a Contract created earlier stays — snapshots are immutable).
+- Auto translation: set `TRANSLATOR=dev` in `.env` and enable the `autoTranslate` feature flag to get fake
+  "[机器翻译] …" / "[MT] …" drafts when Korean text is saved.
 
 Re-running the seed resets the seed listings/media and the seed users' passwords, lockouts and status. The seed shop
 item's fee split is only created once (existing versions are immutable and kept).

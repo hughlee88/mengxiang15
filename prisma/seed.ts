@@ -12,6 +12,7 @@ import { hash } from "@node-rs/argon2";
 import { PrismaClient, type Prisma } from "../src/server/db/generated/client";
 import { probeFile } from "../src/server/media/probe";
 import { initProductFeeSplitFromTemplate } from "../src/server/settlement/product-fee-splits";
+import { nextListingNo } from "../src/server/listings/number";
 
 if (process.env.NODE_ENV === "production") {
   console.error("Refusing to seed: NODE_ENV=production. The seed is for local development only.");
@@ -29,6 +30,7 @@ const DEV_PIN = "2580";
 const OFFICE_ID = "seed_office_1";
 const STORE_ID = "seed_store_1";
 const SHOP_ITEM_ID = "seed_shop_1";
+const INQUIRY_ID = "seed_inq_1";
 
 type Cat = "main" | "room" | "living" | "view" | "items" | "defects" | "exterior" | "mapWide";
 type SeedMedia = { cat: Cat; file: string; lv?: "severe" | "moderate" | "minor"; note?: string };
@@ -42,7 +44,7 @@ interface SeedListing {
   zh: { title: string; desc: string; tags: string[] };
   /** zh-CN translations of the Korean free-text legal values (listing_i18n.fields) */
   zhFields: Record<string, string>;
-  legal: Omit<Prisma.ListingUncheckedCreateInput, "sec" | "officeId" | "createdBy">;
+  legal: Omit<Prisma.ListingUncheckedCreateInput, "sec" | "officeId" | "createdBy" | "listingNo">;
   media: SeedMedia[];
 }
 
@@ -125,10 +127,10 @@ async function main() {
   await db.officeI18n.upsert({ where: { officeId_lang: { officeId: OFFICE_ID, lang: "zh_CN" } }, create: { officeId: OFFICE_ID, lang: "zh_CN", ...officeZh }, update: officeZh });
   const broker1 = await upsertStaff("broker1@m15.local", "BROKER", "중개사 대표(개발)", { officeId: OFFICE_ID }, pwHash);
   await upsertStaff("broker2@m15.local", "BROKER", "중개사 직원(개발)", { officeId: OFFICE_ID }, pwHash);
-  await upsertStaff("interp1@m15.local", "INTERPRETER", "통역원1(개발)", {}, pwHash);
+  const interp1 = await upsertStaff("interp1@m15.local", "INTERPRETER", "통역원1(개발)", {}, pwHash);
   await upsertStaff("interp2@m15.local", "INTERPRETER", "통역원2(개발)", {}, pwHash);
   await upsertStaff("store1@m15.local", "STORE", "매장 사장님(개발)", { storeId: STORE_ID }, pwHash);
-  await db.user.upsert({
+  const customer = await db.user.upsert({
     where: { wechatId: "demo_wechat_01" },
     create: { role: "CUSTOMER", wechatId: "demo_wechat_01", nickname: "小王(dev)", pinHash },
     update: { pinHash, status: "ACTIVE", failedAttempts: 0, lockedUntil: null },
@@ -143,14 +145,18 @@ async function main() {
   await db.shopItem.upsert({ where: { id: SHOP_ITEM_ID }, create: { id: SHOP_ITEM_ID, ...shopItem }, update: shopItem });
   await db.$transaction((tx) => initProductFeeSplitFromTemplate(tx, "SHOP_ITEM", SHOP_ITEM_ID, { id: admin.id, role: "ADMIN" }));
 
-  // Listings (replace seed rows)
-  await db.listing.deleteMany({ where: { id: { in: LISTINGS.map((l) => l.id) } } });
+  // Listings (replace seed rows). 물건 번호 of an existing seed listing is kept; new ones take the next sequence value.
+  const seedIds = LISTINGS.map((l) => l.id);
+  const prevNo = new Map((await db.listing.findMany({ where: { id: { in: seedIds } }, select: { id: true, listingNo: true } })).map((r) => [r.id, r.listingNo]));
+  // contract submissions reference listings (RESTRICT); raw assets cascade with the listing (files under storage/raw are left)
+  await db.contractSubmission.deleteMany({ where: { listingId: { in: seedIds } } });
+  await db.listing.deleteMany({ where: { id: { in: seedIds } } });
   const now = Date.now();
   for (const [i, s] of LISTINGS.entries()) {
     const approved = s.status === "approved";
     await db.listing.create({
       data: {
-        ...s.legal, id: s.id, sec: "rent", area: s.area, officeId: OFFICE_ID, status: s.status, createdBy: broker1.id, updatedBy: broker1.id,
+        ...s.legal, id: s.id, listingNo: prevNo.get(s.id) ?? (await nextListingNo(db, "rent")), sec: "rent", area: s.area, officeId: OFFICE_ID, status: s.status, createdBy: broker1.id, updatedBy: broker1.id,
         submittedAt: new Date(now - 86_400_000), approvedAt: approved ? new Date(now - i * 60_000) : null, approvedBy: approved ? admin.id : null,
       },
     });
@@ -184,7 +190,22 @@ async function main() {
       });
     }
   }
-  console.log(`Seeded: 7 staff users + 1 customer, office ${OFFICE_ID}, store ${STORE_ID}, shop item ${SHOP_ITEM_ID}, ${LISTINGS.length} listings, media → ${STORAGE}`);
+
+  // One inquiry on seed_r1, attributed to seed_store_1 (single QR scan → AUTO_SINGLE), interpreter assigned, consult
+  // started. Used to exercise the contract-submission flow (POST /api/inquiries/seed_inq_1/contract-submission).
+  const inquiry = {
+    kind: "RENT" as const, targetType: "listing", targetId: "seed_r1", userId: customer.id, wechatId: "demo_wechat_01", name: "小王(dev)",
+    checkIn: new Date("2026-12-15"), checkOut: new Date("2027-03-15"), people: 1, note: "seed inquiry", lang: "zh_CN" as const,
+    status: "CONTACTED" as const, consultedAt: new Date(now - 3_600_000), contractedAt: null, paidAt: null, closedAt: null,
+    deposit: null, monthlyRent: null, contractAmount: null,
+    officeId: OFFICE_ID, interpreterId: interp1.id, storeId: STORE_ID, attributionMethod: "AUTO_SINGLE" as const, candidateStoreIds: [STORE_ID],
+    consentAt: new Date(now - 7_200_000), consentVersion: "2026-12-v1", firstResponseAt: new Date(now - 7_000_000), reminderSentAt: null,
+  };
+  await db.inquiry.upsert({ where: { id: INQUIRY_ID }, create: { id: INQUIRY_ID, ...inquiry }, update: inquiry });
+  if (await db.contract.findUnique({ where: { inquiryId: INQUIRY_ID } }))
+    console.warn(`note: ${INQUIRY_ID} already has a contract (snapshot is immutable) — confirming a new submission updates its amounts`);
+
+  console.log(`Seeded: 7 staff users + 1 customer, office ${OFFICE_ID}, store ${STORE_ID}, shop item ${SHOP_ITEM_ID}, ${LISTINGS.length} listings, inquiry ${INQUIRY_ID}, media → ${STORAGE}`);
 }
 
 main()

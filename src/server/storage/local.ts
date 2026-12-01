@@ -1,12 +1,16 @@
-import { createReadStream } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, rm, stat, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream as NodeWebReadableStream } from "node:stream/web";
 import { assertSafeKey, type StorageAdapter, type StoredObject } from "./types";
 
 /** Files under STORAGE_DIR (default ./storage, gitignored). Served only through /api/media/[id] with auth checks. */
 export class LocalDiskStorage implements StorageAdapter {
   readonly driver = "local" as const;
+  readonly supportsDirectUpload = false;
   private root: string;
 
   constructor(root: string) {
@@ -26,6 +30,21 @@ export class LocalDiskStorage implements StorageAdapter {
     const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
     await writeFile(tmp, data);
     await rename(tmp, p);
+  }
+
+  async putStream(key: string, body: ReadableStream<Uint8Array>, _contentType: string): Promise<{ size: number }> {
+    void _contentType;
+    const p = this.resolve(key);
+    await mkdir(path.dirname(p), { recursive: true });
+    const tmp = `${p}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+    try {
+      await pipeline(Readable.fromWeb(body as unknown as NodeWebReadableStream<Uint8Array>), createWriteStream(tmp, { flags: "wx" }));
+      await rename(tmp, p);
+    } catch (e) {
+      await rm(tmp, { force: true }).catch(() => {});
+      throw e;
+    }
+    return { size: (await stat(p)).size };
   }
 
   async stat(key: string) {
