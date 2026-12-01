@@ -175,7 +175,7 @@ export async function ListingDetail({ locale, id }: { locale: Locale; id: string
           </div>
           <h1 lang={l.text.lang} style={{ fontSize: 19, lineHeight: 1.3, margin: "4px 0 8px" }}>{title}</h1>
           <div className="fine">
-            {subLabel(l, tr)} · {tr("detail.id", { id: l.id })}
+            {subLabel(l, tr)} · {tr("detail.listingNo")} <span translate="no">{l.listingNo}</span>
           </div>
           {l.text.desc && <p lang={l.text.lang} style={{ whiteSpace: "pre-wrap" }}>{l.text.desc}</p>}
           {l.text.tags.length > 0 && (

@@ -50,7 +50,7 @@
   "price.saleNegotiable": "售价面议",
   "price.negotiable": "面议",
   "detail.title": "房源详情",
-  "detail.id": "编号 {id}",
+  "detail.listingNo": "房源编号",
   "detail.photos": "照片",
   "detail.photoCount": "{n} 张",
   "detail.enlarge": "放大查看",

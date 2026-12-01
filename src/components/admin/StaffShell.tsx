@@ -15,7 +15,7 @@ export function useMe(): Me {
 const STAFF_AREA_ROLES = ["ADMIN", "BROKER", "INTERPRETER"];
 
 /** Staff area chrome: loads /api/auth/me, redirects to /admin/login when signed out, menus by permission. */
-export function StaffShell({ current, children }: { current: "listings" | "editor"; children: ReactNode }) {
+export function StaffShell({ current, need, children }: { current: "listings" | "editor" | "upload" | "contract"; need?: string; children: ReactNode }) {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   useEffect(() => {
     api<{ user: Me | null }>("/api/auth/me")
@@ -42,6 +42,7 @@ export function StaffShell({ current, children }: { current: "listings" | "edito
     );
   }
   const p = new Set(me.permissions);
+  const allowed = !need || p.has(need);
   return (
     <MeContext value={me}>
       <header className="abar">
@@ -49,6 +50,9 @@ export function StaffShell({ current, children }: { current: "listings" | "edito
         <nav className="anav" aria-label="관리 메뉴">
           {p.has("listing:read") && (
             <Link href="/admin" aria-current={current === "listings" ? "page" : undefined}>매물 관리</Link>
+          )}
+          {p.has("listing:raw") && (
+            <Link href="/admin/upload" aria-current={current === "upload" ? "page" : undefined}>자료 올리기</Link>
           )}
           {p.has("inquiry:read") && <span title="W2에서 제공">상담 관리 (준비 중)</span>}
           {p.has("store:manage") && <span title="W2에서 제공">QR 매장 (준비 중)</span>}
@@ -58,7 +62,9 @@ export function StaffShell({ current, children }: { current: "listings" | "edito
         <span className="who">{me.name ?? me.email} · {ROLE_KO[me.role]}</span>
         <button className="mini" onClick={logout}>로그아웃</button>
       </header>
-      <main className="amain" id="main">{children}</main>
+      <main className="amain" id="main">
+        {allowed ? children : <div className="empty" role="alert">이 계정은 이 화면을 쓸 수 없습니다. <Link href="/admin">매물 관리로</Link></div>}
+      </main>
     </MeContext>
   );
 }

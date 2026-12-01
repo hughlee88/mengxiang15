@@ -50,7 +50,7 @@
   "price.saleNegotiable": "Price negotiable",
   "price.negotiable": "Negotiable",
   "detail.title": "Listing",
-  "detail.id": "Listing no. {id}",
+  "detail.listingNo": "Listing No.",
   "detail.photos": "Photos",
   "detail.photoCount": "{n} photos",
   "detail.enlarge": "Enlarge",

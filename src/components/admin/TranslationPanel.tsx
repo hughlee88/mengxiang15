@@ -10,6 +10,13 @@ import { useFlash } from "./flash";
 type Lang = "zh-CN" | "en";
 const LANG_KO: Record<Lang, string> = { "zh-CN": "중국어(간체)", en: "영어" };
 const STALE_KO = "원문 변경됨 · 재검수 필요";
+export const MT_DRAFT_KO = "자동 번역 초안 · 검수 필요";
+
+/** machine draft that no interpreter has reviewed yet */
+export function MtDraftBadge({ row }: { row: { source: string; reviewStatus: string } | null | undefined }) {
+  if (!row || row.source !== "machine" || row.reviewStatus !== "draft") return null;
+  return <span className="bd mt">{MT_DRAFT_KO}</span>;
+}
 
 export function StaleBadge({ show }: { show: boolean }) {
   if (!show) return null;
@@ -42,6 +49,8 @@ export function TranslationPanel({
           <button key={x} className={`mini ${lang === x ? "pri" : ""}`} aria-pressed={lang === x} onClick={() => { setLang(x); setOk(null); }}>
             {LANG_KO[x]} · {l.i18n[x] ? REVIEW_KO[l.i18n[x]!.reviewStatus] : "없음"}
             {l.i18n[x]?.stale ? " · 재검수 필요" : ""}
+            {l.i18n[x]?.source === "machine" && l.i18n[x]?.reviewStatus === "draft" ? " · 자동 번역 초안" : ""}
+            {l.i18n[x]?.machineSuggestion ? " · 새 자동 번역" : ""}
           </button>
         ))}
       </div>
@@ -126,7 +135,31 @@ function TranslationForm({
           {cur.sourceChangedAt && <span className="fine">한국어 원문 변경 {new Date(cur.sourceChangedAt).toLocaleString("ko-KR")} · 확인 후 다시 저장하면 표시가 사라집니다.</span>}
         </p>
       )}
+      {cur?.source === "machine" && cur.reviewStatus === "draft" && (
+        <p className="badges" style={{ margin: "0 0 8px" }}>
+          <MtDraftBadge row={cur} />
+          <span className="fine">플랫폼이 한국어 원문으로 만든 자동 번역입니다. 통역원이 확인·수정한 뒤 &lsquo;공개&rsquo;로 저장해야 고객 화면에 나옵니다.</span>
+        </p>
+      )}
       {!canTranslate && <p className="fine">번역문은 플랫폼 운영자·통역원만 수정할 수 있습니다 (보기 전용).</p>}
+
+      {cur?.machineSuggestion && (
+        <MachineSuggestionBox
+          lang={lang}
+          s={cur.machineSuggestion}
+          now={{ title, desc, tags, fields }}
+          fieldLabels={Object.fromEntries(need.map((f) => [f.key, f.label]))}
+          canApply={canTranslate}
+          onApply={() => {
+            const m = cur.machineSuggestion!;
+            setTitle(m.title);
+            setDesc(m.desc);
+            setTags(m.tags.join(lang === "zh-CN" ? "，" : ", "));
+            setFields((f) => ({ ...f, ...m.fields }));
+            setOk("자동 번역을 입력란에 적용했습니다. 확인 후 저장하세요 (아직 저장되지 않았습니다).");
+          }}
+        />
+      )}
 
       <div className="side">
         <div>
@@ -212,7 +245,12 @@ interface OfficeI18nView {
   lang: Lang;
   original: Record<OfficeKey, string>;
   needsTranslation: OfficeKey[];
-  translation: (Record<OfficeKey, string> & { source: string; reviewStatus: string; reviewedAt: string | null; stale: boolean; sourceChangedAt: string | null; updatedAt: string }) | null;
+  translation:
+    | (Record<OfficeKey, string> & {
+        source: string; reviewStatus: string; reviewedAt: string | null; stale: boolean; sourceChangedAt: string | null; updatedAt: string;
+        machineSuggestion: (Record<OfficeKey, string> & { provider: string; createdAt: string }) | null;
+      })
+    | null;
 }
 
 /** 중개사무소 명칭·소재지·성명 번역 (사무소 단위, 모든 매물에 공통). Broker: read-only. */
@@ -265,7 +303,34 @@ function OfficeForm({ v, lang, canEdit, onSaved }: { v: OfficeI18nView; lang: La
       <p className="badges" style={{ margin: 0 }}>
         <span className={`bd ${t?.reviewStatus === "published" ? "pub" : ""}`}>{t ? `${REVIEW_KO[t.reviewStatus]} · ${SOURCE_KO[t.source] ?? t.source}` : "번역 없음"}</span>
         <StaleBadge show={!!t?.stale} />
+        <MtDraftBadge row={t} />
       </p>
+      {t?.machineSuggestion && (
+        <div className="sugg" role="region" aria-label={`중개사무소 ${LANG_KO[lang]} 새 자동 번역`}>
+          <b>새 자동 번역 <span className="bd mt">{MT_DRAFT_KO}</span></b>
+          <span className="fine">한국어 원문이 바뀌어 새로 만든 자동 번역입니다 ({new Date(t.machineSuggestion.createdAt).toLocaleString("ko-KR")}). 현재 번역은 그대로 유지됩니다.</span>
+          {(Object.keys(OFFICE_KO) as OfficeKey[]).map((k) => (
+            <div key={k} className="side" style={{ gap: 8 }}>
+              <div><div className="fine">{OFFICE_KO[k]} · 현재 번역</div><div className="ro" lang={htmlLang}>{vals[k] || "(없음)"}</div></div>
+              <div><div className="fine">{OFFICE_KO[k]} · 자동 번역</div><div className="ro" lang={htmlLang}>{t.machineSuggestion![k] || "(없음)"}</div></div>
+            </div>
+          ))}
+          {canEdit && (
+            <div className="acts-row">
+              <button
+                className="mini"
+                onClick={() => {
+                  const m = t.machineSuggestion!;
+                  setVals({ name: m.name, addr: m.addr, brokerName: m.brokerName });
+                  setOk("자동 번역을 입력란에 적용했습니다. 확인 후 저장하세요 (아직 저장되지 않았습니다).");
+                }}
+              >
+                자동 번역 적용
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       {!canEdit && <p className="fine">사무소 번역은 플랫폼 운영자·통역원만 수정할 수 있습니다 (보기 전용).</p>}
       {(Object.keys(OFFICE_KO) as OfficeKey[]).map((k) => {
         const id = `tr-o-${lang}-${k}`;
@@ -302,6 +367,47 @@ function OfficeForm({ v, lang, canEdit, onSaved }: { v: OfficeI18nView; lang: La
         </>
       )}
       <ErrorBox error={err} />
+    </div>
+  );
+}
+
+type Suggestion = NonNullable<NonNullable<StaffListing["i18n"]["zh-CN"]>["machineSuggestion"]>;
+
+/** Machine translation kept aside (row is human / reviewed / published): current form values vs. the suggestion. */
+function MachineSuggestionBox({
+  lang, s, now, fieldLabels, canApply, onApply,
+}: {
+  lang: Lang;
+  s: Suggestion;
+  now: { title: string; desc: string; tags: string; fields: Record<string, string> };
+  fieldLabels: Record<string, string>;
+  canApply: boolean;
+  onApply: () => void;
+}) {
+  const htmlLang = lang === "zh-CN" ? "zh-CN" : "en";
+  const rows: [string, string, string][] = [
+    ["제목", now.title, s.title],
+    ["소개문", now.desc, s.desc],
+    ["태그", now.tags, s.tags.join(lang === "zh-CN" ? "，" : ", ")],
+    ...Object.entries(s.fields).map(([k, v]): [string, string, string] => [fieldLabels[k] ?? k, now.fields[k] ?? "", v]),
+  ];
+  return (
+    <div className="sugg" role="region" aria-label={`${LANG_KO[lang]} 새 자동 번역`} style={{ marginBottom: 12 }}>
+      <b>새 자동 번역 <span className="bd mt">{MT_DRAFT_KO}</span></b>
+      <span className="fine">
+        한국어 원문이 바뀌어 새로 만든 자동 번역입니다 ({new Date(s.createdAt).toLocaleString("ko-KR")}). 현재 번역은 그대로 유지되며, 적용해도 저장하기 전까지는 바뀌지 않습니다.
+      </span>
+      {rows.map(([label, cur, mt]) => (
+        <div key={label} className="side" style={{ gap: 8 }}>
+          <div><div className="fine">{label} · 현재 번역</div><div className="ro" lang={htmlLang}>{cur || "(없음)"}</div></div>
+          <div><div className="fine">{label} · 자동 번역</div><div className="ro" lang={htmlLang}>{mt || "(없음)"}</div></div>
+        </div>
+      ))}
+      {canApply && (
+        <div className="acts-row">
+          <button className="mini" onClick={onApply}>자동 번역 적용</button>
+        </div>
+      )}
     </div>
   );
 }

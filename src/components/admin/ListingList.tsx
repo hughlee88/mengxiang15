@@ -19,6 +19,8 @@ export function ListingList() {
   const router = useRouter();
   const [status, setStatus] = useState("");
   const [sec, setSec] = useState("");
+  const [qText, setQText] = useState("");
+  const [q, setQ] = useState("");
   const [rows, setRows] = useState<Row[] | null>(null);
   const [meta, setMeta] = useState<{ nextCursor: string | null; rentCount: number; rentMax: number } | null>(null);
   const [err, setErr] = useState<unknown>(null);
@@ -28,12 +30,13 @@ export function ListingList() {
   const load = useCallback(
     async (cursor?: string) => {
       setErr(null);
-      const q = new URLSearchParams();
-      if (status) q.set("status", status);
-      if (sec) q.set("sec", sec);
-      if (cursor) q.set("cursor", cursor);
+      const qs = new URLSearchParams();
+      if (status) qs.set("status", status);
+      if (sec) qs.set("sec", sec);
+      if (q.trim()) qs.set("q", q.trim());
+      if (cursor) qs.set("cursor", cursor);
       try {
-        const d = await api<ListResp>(`/api/listings?${q}`);
+        const d = await api<ListResp>(`/api/listings?${qs}`);
         setRows((prev) => (cursor && prev ? [...prev, ...d.items] : d.items));
         setMeta({ nextCursor: d.nextCursor, rentCount: d.rentCount, rentMax: d.rentMax });
       } catch (e) {
@@ -41,7 +44,7 @@ export function ListingList() {
         if (!cursor) setRows([]);
       }
     },
-    [status, sec],
+    [status, sec, q],
   );
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- initial fetch for the current filters
@@ -53,7 +56,7 @@ export function ListingList() {
     setErr(null);
     try {
       const l = await api<{ id: string }>("/api/listings", { method: "POST", json: secV === "rent" ? { sec: "rent" } : { sec: "estate", ptype } });
-      router.push(`/admin/listings/${l.id}`);
+      router.push(`/admin/listings/${l.id}?new=1`);
     } catch (e) {
       setErr(e);
       setBusy(false);
@@ -82,7 +85,22 @@ export function ListingList() {
           <p className="fine">작성 중(draft)으로 만들어지고, 내용을 채운 뒤 &lsquo;승인 요청&rsquo;을 누르면 운영자가 검토합니다.</p>
         </div>
       )}
-      <div className="filters">
+      <form
+        className="filters"
+        role="search"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setQ(qText);
+        }}
+      >
+        <label htmlFor="lq" style={{ flex: "1 1 220px" }}>
+          검색
+          <input id="lq" type="search" value={qText} onChange={(e) => setQText(e.target.value)} placeholder="물건 번호 또는 제목" maxLength={100} />
+        </label>
+        <button className="mini pri" type="submit">검색</button>
+        {q && (
+          <button className="mini" type="button" onClick={() => { setQText(""); setQ(""); }}>검색 지우기</button>
+        )}
         <label>
           상태
           <select value={status} onChange={(e) => setStatus(e.target.value)}>
@@ -97,12 +115,12 @@ export function ListingList() {
             {Object.entries(SEC_KO).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
         </label>
-      </div>
+      </form>
       <ErrorBox error={err} />
       {rows === null ? (
         <div className="empty" role="status">불러오는 중…</div>
       ) : rows.length === 0 ? (
-        <div className="empty">조건에 맞는 매물이 없습니다.</div>
+        <div className="empty">{q ? `'${q}'에 맞는 매물이 없습니다.` : "조건에 맞는 매물이 없습니다."}</div>
       ) : (
         <div>
           {rows.map((r) => {
@@ -119,8 +137,8 @@ export function ListingList() {
                   <span className="thumb" aria-hidden="true" />
                 )}
                 <div>
-                  <b>{r.titleKo || r.titleZh || "(제목 없음)"}</b>
-                  <div className="fine">{SEC_KO[r.sec]} · {where} · {r.officeName} · {r.id}</div>
+                  <div><span className="lnocol" translate="no">{r.listingNo}</span> <b>{r.titleKo || r.titleZh || "(제목 없음)"}</b></div>
+                  <div className="fine">{SEC_KO[r.sec]} · {where} · {r.officeName}</div>
                   {price && <div className="fine">{price}</div>}
                   <div className="badges">
                     <span className={`bd ${r.status}`}>{STATUS_KO[r.status]}</span>

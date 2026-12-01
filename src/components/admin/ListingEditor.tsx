@@ -13,6 +13,8 @@ import { api, ApiErr } from "./api";
 import { ErrorBox, MissingList } from "./ErrorBox";
 import { SEC_KO, STATUS_KO } from "./labels";
 import { MediaManager } from "./MediaManager";
+import { CopyNo } from "./CopyNo";
+import { RawSection } from "./RawSection";
 import { StaleBadge, TranslationPanel } from "./TranslationPanel";
 import { FlashProvider, useFlash } from "./flash";
 import { useMe } from "./StaffShell";
@@ -59,7 +61,7 @@ function toApi(type: string, label: string, v: string): unknown {
   return s === "" ? null : s;
 }
 
-export function ListingEditor({ id }: { id: string }) {
+export function ListingEditor({ id, justCreated = false }: { id: string; justCreated?: boolean }) {
   const [l, setL] = useState<StaffListing | null>(null);
   const [loadErr, setLoadErr] = useState<unknown>(null);
 
@@ -87,6 +89,7 @@ export function ListingEditor({ id }: { id: string }) {
   // success messages live in FlashProvider, outside the subtree that remounts on every save (key=updatedAt)
   return (
     <FlashProvider>
+      {justCreated && <NewListingNotice no={l.listingNo} />}
       <EditorBody key={l.updatedAt} l={l} onChange={setL} />
     </FlashProvider>
   );
@@ -210,11 +213,11 @@ function EditorBody({ l, onChange }: { l: StaffListing; onChange: (l: StaffListi
       <div className="row" style={{ marginBottom: 10 }}>
         <div>
           <Link href="/admin" className="fine">← 매물 목록</Link>
+          <div style={{ margin: "6px 0" }}><CopyNo no={l.listingNo} big /></div>
           <h1 style={{ fontSize: 20, margin: "4px 0" }}>{title}</h1>
           <div className="badges">
             <span className={`bd ${l.status}`}>{STATUS_KO[l.status]}</span>
             <span className="bd">{l.sec === "rent" ? SEC_KO.rent : `${SEC_KO.estate} · ${kindLabel}`}</span>
-            <span className="bd">{l.id}</span>
             <StaleBadge show={!!(l.i18n["zh-CN"]?.stale || l.i18n.en?.stale || l.officeI18n["zh-CN"]?.stale || l.officeI18n.en?.stale)} />
           </div>
         </div>
@@ -238,7 +241,10 @@ function EditorBody({ l, onChange }: { l: StaffListing; onChange: (l: StaffListi
         </div>
       </section>
 
-      <MediaManager l={l} canEdit={can("media")} onChange={onChange} />
+      {me.permissions.includes("listing:raw") && <RawSection l={l} onChange={onChange} />}
+
+      {/* per-category media manager: ADMIN (and read-only for interpreters); brokers upload originals instead (원본 자료) */}
+      {me.role !== "BROKER" && <MediaManager l={l} canEdit={can("media")} onChange={onChange} />}
 
       <section className="asec" aria-labelledby="s-ko">
         <h2 id="s-ko">한국어 소개 (원문) {lock("플랫폼·중개사")}</h2>
@@ -386,5 +392,26 @@ function StatusPanel({ l, role, onChange }: { l: StaffListing; role: string; onC
       {msg && <p className="msg-ok" role="status">{msg}</p>}
       <ErrorBox error={err} />
     </section>
+  );
+}
+
+/** Shown once after a broker creates a listing (?new=1): the issued 물건 번호 + where to upload originals. */
+function NewListingNotice({ no }: { no: string }) {
+  useEffect(() => {
+    // drop ?new=1 so a reload does not announce the number again
+    const u = new URL(window.location.href);
+    if (u.searchParams.has("new")) {
+      u.searchParams.delete("new");
+      window.history.replaceState(null, "", u);
+    }
+  }, []);
+  return (
+    <div className="newmsg" role="status">
+      <b>물건 번호 {no}가 발급되었습니다. 이 번호로 사진·영상을 올려 주세요.</b>
+      <div className="acts-row">
+        <Link className="mini pri" href={`/admin/upload?no=${encodeURIComponent(no)}`}>자료 올리기 ({no})</Link>
+        <span className="fine">아래에서 기본 정보와 법정 표시 항목을 계속 입력할 수 있습니다.</span>
+      </div>
+    </div>
   );
 }

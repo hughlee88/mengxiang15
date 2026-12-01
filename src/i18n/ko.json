@@ -50,7 +50,7 @@
   "price.saleNegotiable": "매매가 협의",
   "price.negotiable": "협의",
   "detail.title": "매물 상세",
-  "detail.id": "매물 번호 {id}",
+  "detail.listingNo": "물건 번호",
   "detail.photos": "사진",
   "detail.photoCount": "{n}장",
   "detail.enlarge": "크게 보기",
