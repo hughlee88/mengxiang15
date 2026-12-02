@@ -46,7 +46,7 @@ async function Detail({ params }: { params: PageProps<"/[locale]/ad/[id]">["para
   const areaKey = x.area ? (x.area === "nohyeong" || x.area === "yeon" ? x.area : "other") : null;
   return (
     <>
-      <ContentHeader locale={locale} back={`/${locale}/ad`} titleKey="ad.detailTitle" />
+      <ContentHeader locale={locale} back={`/${locale}/ad`} titleKey="ad.detailTitle" fav={{ type: "partner", id: x.id }} />
       <main id="main">
         <Carousel items={slidesOf(x.media, x.text.title)} slideLabel={tr("detail.slide", { n: "{n}", total: "{total}" })} />
         <section className="sec">

@@ -1,0 +1,356 @@
+"use client";
+
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import Link from "next/link";
+import type { commerceMonthOverview, commerceSummary } from "@/server/commerce/settlement";
+import { api } from "./api";
+import { ErrorBox } from "./ErrorBox";
+import { fmtDateTime } from "./labels";
+import { OrderDialog } from "./OrderDialog";
+import {
+  CATEGORY_KO, PAYOUT_STATUS_KO, SELLER_TYPE_KO, STATEMENT_STATUS_BD, STATEMENT_STATUS_KO, addMonths, kstLocalInput, kstLocalToIso, kstMonth, won,
+} from "./OrderLabels";
+
+type Overview = Awaited<ReturnType<typeof commerceMonthOverview>>;
+type Payout = Overview["payouts"][number];
+type Summary = Awaited<ReturnType<typeof commerceSummary>>;
+interface Statement {
+  id?: string;
+  sellerType: string;
+  sellerId: string | null;
+  sellerName: string | null;
+  gross: number;
+  refunds: number;
+  deductions: Record<string, { code: string; nameKo: string; amount: number; vatAmount: number }> | unknown;
+  deductionTotal: number;
+  net: number;
+  carryIn: number;
+  payable: number;
+  orderCount: number;
+  status: string;
+  lateRows?: number;
+  payout?: Payout | null;
+}
+
+const dedLines = (d: Statement["deductions"]) =>
+  Object.values((d ?? {}) as Record<string, { nameKo: string; amount: number; vatAmount: number }>).map((x) => `${x.nameKo} ${won(x.amount)}${x.vatAmount ? ` + 부가세 ${won(x.vatAmount)}` : ""}`);
+
+/** 쇼핑·여행 정산 (판매자·여행사 월 결산): 미리보기 → 결산(close) · 다시 결산(reopen) · 지급 처리 · 결제 완료·이행 대기 · 월별/업체별 합계. */
+export function CommerceSettlement() {
+  const [month, setMonth] = useState(() => addMonths(kstMonth(), -1));
+  const [ov, setOv] = useState<Overview | null>(null);
+  const [err, setErr] = useState<unknown>(null);
+  const [ok, setOk] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<null | "close" | "reopen">(null);
+  const [pay, setPay] = useState<Payout | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setOv(await api<Overview>(`/api/admin/commerce/settlement?month=${month}`));
+      setErr(null);
+    } catch (e) {
+      setErr(e);
+      setOv(null);
+    }
+  }, [month]);
+  useEffect(() => {
+    const h = setTimeout(load, 0);
+    return () => clearTimeout(h);
+  }, [load]);
+
+  const statements = (ov?.statements ?? []) as Statement[];
+  const aw = ov?.awaitingFulfilment;
+  const isCurrentOrFuture = month >= kstMonth();
+
+  return (
+    <>
+      <h1 style={{ fontSize: 20, margin: "0 0 6px" }}>쇼핑·여행 정산</h1>
+      <p className="fine" style={{ marginTop: 0 }}>
+        정산 월 = 이행(쇼핑: 고객 수령 / 여행: 이용 완료) 시각의 한국 시간 월. 결산하면 판매자·여행사별 정산서와 지급 대상이 만들어지고, 익월 지급 기한 전에 지급합니다.
+      </p>
+      <div className="filters">
+        <label>
+          정산 월
+          <input type="month" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} />
+        </label>
+        <button className="mini" type="button" onClick={() => setMonth(addMonths(month, -1))}>← 이전 달</button>
+        <button className="mini" type="button" onClick={() => setMonth(addMonths(month, 1))}>다음 달 →</button>
+        {ov && !ov.closing && (
+          <button className="mini pri" type="button" disabled={isCurrentOrFuture} onClick={() => setConfirm("close")} title={isCurrentOrFuture ? "끝나지 않은 달은 결산할 수 없습니다" : undefined}>
+            {month} 결산하기
+          </button>
+        )}
+        {ov?.closing && <button className="mini" type="button" onClick={() => setConfirm("reopen")}>다시 결산 (reopen)</button>}
+      </div>
+      {ok && <p className="msg-ok" role="status">{ok}</p>}
+      <ErrorBox error={err} />
+      {!ov ? (
+        !err && <p className="fine" role="status">불러오는 중…</p>
+      ) : (
+        <>
+          <p className="note">
+            {ov.closing
+              ? `결산 완료 · ${fmtDateTime(ov.closing.closedAt)}${ov.closing.reopenCount ? ` · 다시 결산 ${ov.closing.reopenCount}회` : ""}`
+              : isCurrentOrFuture
+                ? "아직 끝나지 않은 달입니다. 아래는 지금까지의 미리보기입니다."
+                : "결산 전입니다. 아래 정산서는 미리보기(PREVIEW)이며 결산하면 확정됩니다."}
+            {" · "}지급 대상 합계 {won(ov.totals.all)} (대기 {won(ov.totals.pending)} · 지급 {won(ov.totals.paid)})
+          </p>
+
+          <section className="asec" aria-labelledby="cm-st">
+            <h2 id="cm-st">판매자·여행사 정산서 {ov.closing ? "" : "(미리보기)"}</h2>
+            {statements.length === 0 ? (
+              <p className="fine">이 달에 정산할 판매자·여행사 주문이 없습니다. (플랫폼 직접 판매는 정산서가 없습니다)</p>
+            ) : (
+              <div className="tblwrap">
+                <table className="tbl">
+                  <thead>
+                    <tr>
+                      <th scope="col">공급자</th><th scope="col">상태</th><th scope="col">매출</th><th scope="col">환불</th><th scope="col">차감 (수수료+부가세)</th>
+                      <th scope="col">정산액</th><th scope="col">이월</th><th scope="col">지급액</th><th scope="col">주문</th><th scope="col">지급</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {statements.map((s) => (
+                      <tr key={s.id ?? `${s.sellerType}|${s.sellerId}`}>
+                        <td>{s.sellerName ?? s.sellerId}<div className="fine">{SELLER_TYPE_KO[s.sellerType] ?? s.sellerType}</div></td>
+                        <td className="nw"><span className={`bd ${STATEMENT_STATUS_BD[s.status] ?? ""}`}>{STATEMENT_STATUS_KO[s.status] ?? s.status}</span></td>
+                        <td className="money nw">{won(s.gross)}</td>
+                        <td className="money nw">{won(s.refunds)}</td>
+                        <td className="money">{won(s.deductionTotal)}{dedLines(s.deductions).map((l) => <div key={l} className="fine">{l}</div>)}</td>
+                        <td className="money nw">{won(s.net)}</td>
+                        <td className="money nw">{won(s.carryIn)}</td>
+                        <td className="money nw"><b>{won(s.payable)}</b></td>
+                        <td className="nw">{s.orderCount}건{s.lateRows ? <div className="fine">이전 달 이월분 포함</div> : null}</td>
+                        <td className="nw">
+                          {s.payout ? (
+                            s.payout.status === "PENDING" ? (
+                              <button className="mini pri sm" onClick={() => setPay(s.payout!)}>지급 처리</button>
+                            ) : (
+                              <span className="bd approved">지급 {s.payout.paidAt ? fmtDateTime(s.payout.paidAt) : ""}</span>
+                            )
+                          ) : s.status === "CARRIED" ? <span className="fine">다음 달로 이월</span> : "—"}
+                          {s.payout && <div className="fine">기한 {s.payout.dueDate}</div>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          {aw && (
+            <section className="asec" aria-labelledby="cm-aw">
+              <h2 id="cm-aw">{aw.label}</h2>
+              <p className="fine" style={{ marginTop: 0 }}>{aw.note}</p>
+              <p><b>{aw.orderCount}건 · {won(aw.paidTotal)}</b> <span className="fine">(기준 {fmtDateTime(aw.asOf)})</span></p>
+              {aw.orders.length > 0 && (
+                <div className="tblwrap">
+                  <table className="tbl">
+                    <thead><tr><th scope="col">주문</th><th scope="col">분류</th><th scope="col">공급자</th><th scope="col">결제</th><th scope="col">금액</th><th scope="col">이용일</th></tr></thead>
+                    <tbody>
+                      {aw.orders.map((x) => (
+                        <tr key={x.id}>
+                          <td className="nw"><Link className="rowlink" href={`/admin/orders/${x.id}`}>{x.orderNo}</Link></td>
+                          <td>{CATEGORY_KO[x.category] ?? x.category}</td>
+                          <td>{x.sellerName}</td>
+                          <td className="fine nw">{fmtDateTime(x.paidAt)}</td>
+                          <td className="money nw">{won(x.paidAmount)}</td>
+                          <td className="nw">{x.serviceDate ?? "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+
+          <section className="asec" aria-labelledby="cm-po">
+            <h2 id="cm-po">지급 대상 ({month})</h2>
+            {ov.payouts.length === 0 ? (
+              <p className="fine">{ov.closing ? "지급할 대상이 없습니다." : "결산하면 지급 대상이 만들어집니다."}</p>
+            ) : (
+              <div className="tblwrap">
+                <table className="tbl">
+                  <thead><tr><th scope="col">당사자</th><th scope="col">받는 계정</th><th scope="col">금액</th><th scope="col">지급 기한</th><th scope="col">상태</th><th scope="col">처리</th></tr></thead>
+                  <tbody>
+                    {ov.payouts.map((p) => (
+                      <tr key={p.id}>
+                        <td>{p.partyName}</td>
+                        <td>{p.accountName ?? p.accountId}</td>
+                        <td className="money nw">{won(p.total)}</td>
+                        <td className="nw">{p.dueDate}</td>
+                        <td className="nw">{PAYOUT_STATUS_KO[p.status] ?? p.status}{p.paidAt ? <div className="fine">{fmtDateTime(p.paidAt)}{p.bankRef ? ` · ${p.bankRef}` : ""}</div> : null}</td>
+                        <td>{p.status === "PENDING" ? <button className="mini pri sm" onClick={() => setPay(p)}>지급 처리</button> : "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </>
+      )}
+
+      <CommerceSummary />
+
+      <OrderDialog open={confirm !== null} title={confirm === "reopen" ? `${month} 다시 결산` : `${month} 결산`} onClose={() => setConfirm(null)}>
+        <CloseMonth
+          month={month}
+          reopen={confirm === "reopen"}
+          onDone={(r) => {
+            setConfirm(null);
+            setOv(r);
+            setOk(confirm === "reopen" ? `${month}을(를) 다시 결산했습니다.` : `${month} 결산을 마쳤습니다. 정산서 ${r.statements.length}건 · 지급 대상 ${r.payouts.length}건`);
+          }}
+        />
+      </OrderDialog>
+      <OrderDialog open={pay !== null} title="지급 처리" onClose={() => setPay(null)}>
+        {pay && <PayPayout p={pay} onDone={() => { setPay(null); setOk("지급을 기록했습니다."); load(); }} />}
+      </OrderDialog>
+    </>
+  );
+}
+
+function CloseMonth({ month, reopen, onDone }: { month: string; reopen: boolean; onDone: (r: Overview) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
+  return (
+    <div className="f">
+      <p style={{ margin: 0 }}>
+        {reopen
+          ? "지급 전 정산서와 지급 대상을 지우고 지금 기록으로 다시 만듭니다. 이미 지급한 건은 바뀌지 않습니다. 이후 달이 결산되어 있으면 다시 결산할 수 없습니다."
+          : `${month}까지 이행된 주문(이전 달 미정산분 포함)으로 판매자·여행사별 정산서를 확정하고 지급 대상을 만듭니다. 결산 후 들어오는 환불은 다음 달에 차감됩니다.`}
+      </p>
+      <ErrorBox error={err} />
+      <button
+        className="mini pri"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          setErr(null);
+          try {
+            onDone(await api<Overview>("/api/admin/commerce/settlement/close", { method: "POST", json: { month, ...(reopen ? { reopen: true } : {}) } }));
+          } catch (e) {
+            setErr(e);
+            setBusy(false);
+          }
+        }}
+      >
+        {busy ? "처리 중…" : reopen ? "다시 결산" : "결산 확정"}
+      </button>
+    </div>
+  );
+}
+
+function PayPayout({ p, onDone }: { p: Payout; onDone: () => void }) {
+  const [paidAt, setPaidAt] = useState(() => kstLocalInput());
+  const [bankRef, setBankRef] = useState("");
+  const [memo, setMemo] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setErr(null);
+    try {
+      await api(`/api/admin/payouts/${p.id}/pay`, { method: "POST", json: { paidAt: kstLocalToIso(paidAt), bankRef: bankRef.trim(), ...(memo.trim() ? { memo: memo.trim() } : {}) } });
+      onDone();
+    } catch (e2) {
+      setErr(e2);
+      setBusy(false);
+    }
+  }
+  return (
+    <form className="f" onSubmit={submit}>
+      <p style={{ margin: 0 }}>{p.partyName} · {p.accountName ?? p.accountId} · <b>{won(p.total)}</b> · 기한 {p.dueDate}</p>
+      <p className="fine" style={{ margin: 0 }}>지급 처리는 되돌릴 수 없습니다.</p>
+      <label>
+        지급 시각 (한국 시간) *
+        <input type="datetime-local" value={paidAt} max={kstLocalInput()} onChange={(e) => setPaidAt(e.target.value)} required />
+      </label>
+      <label>
+        이체 참조 (은행 거래번호 등) *
+        <input value={bankRef} onChange={(e) => setBankRef(e.target.value)} maxLength={100} required />
+      </label>
+      <label>
+        메모 (선택)
+        <input value={memo} onChange={(e) => setMemo(e.target.value)} maxLength={500} />
+      </label>
+      <ErrorBox error={err} />
+      <button className="mini pri" type="submit" disabled={busy || !bankRef.trim()}>{busy ? "처리 중…" : "지급 완료로 기록"}</button>
+    </form>
+  );
+}
+
+/** 기간별(월) / 업체별 합계 — GET /api/admin/commerce/settlement/summary */
+function CommerceSummary() {
+  const [groupBy, setGroupBy] = useState<"month" | "supplier">("month");
+  const [from, setFrom] = useState(() => addMonths(kstMonth(), -5));
+  const [to, setTo] = useState(() => kstMonth());
+  const [res, setRes] = useState<Summary | null>(null);
+  const [err, setErr] = useState<unknown>(null);
+  useEffect(() => {
+    if (!from || !to) return;
+    let live = true;
+    api<Summary>(`/api/admin/commerce/settlement/summary?groupBy=${groupBy}&from=${from}&to=${to}`).then(
+      (d) => {
+        if (!live) return;
+        setRes(d);
+        setErr(null);
+      },
+      (e) => live && setErr(e),
+    );
+    return () => {
+      live = false;
+    };
+  }, [groupBy, from, to]);
+  const rows = res?.rows ?? [];
+  const isMonth = res?.groupBy === "month";
+  return (
+    <section className="asec" aria-labelledby="cm-sum">
+      <h2 id="cm-sum">합계 ({groupBy === "month" ? "월별" : "업체별"})</h2>
+      <div className="filters">
+        <div className="chips2" role="group" aria-label="묶는 기준" style={{ margin: 0 }}>
+          <button type="button" className="pill" aria-pressed={groupBy === "month"} onClick={() => setGroupBy("month")}>월별</button>
+          <button type="button" className="pill" aria-pressed={groupBy === "supplier"} onClick={() => setGroupBy("supplier")}>업체별</button>
+        </div>
+        <label>시작 월<input type="month" value={from} max={to} onChange={(e) => setFrom(e.target.value)} /></label>
+        <label>끝 월<input type="month" value={to} min={from} onChange={(e) => setTo(e.target.value)} /></label>
+      </div>
+      <p className="fine" style={{ marginTop: 0 }}>정산 월(이행 월) 기준입니다. 결제됐지만 이행 전인 주문은 포함하지 않습니다.{groupBy === "month" ? " 광고비는 그 달에 입금 완료된 청구만 합산합니다." : ""}</p>
+      <ErrorBox error={err} />
+      {rows.length === 0 ? (
+        <p className="fine">{res ? "기간 안에 정산 기록이 없습니다." : "불러오는 중…"}</p>
+      ) : (
+        <div className="tblwrap">
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th scope="col">{isMonth ? "월" : "업체"}</th><th scope="col">주문</th><th scope="col">매출</th><th scope="col">환불</th><th scope="col">순매출</th>
+                <th scope="col">수수료 (당사자별)</th><th scope="col">판매자 몫</th><th scope="col">플랫폼 수익</th>{isMonth && <th scope="col">광고비</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.key}>
+                  <td className="nw">{isMonth ? r.key : (("sellerName" in r ? r.sellerName : null) ?? r.key)}</td>
+                  <td>{r.orderCount}</td>
+                  <td className="money nw">{won(r.gross)}</td>
+                  <td className="money nw">{won(r.refunds)}</td>
+                  <td className="money nw">{won(r.net)}</td>
+                  <td className="fine">{r.fees.map((f) => <div key={f.partyTypeId}>{f.nameKo} {won(f.amount)}{f.vatAmount ? ` (+부가세 ${won(f.vatAmount)})` : ""}</div>)}</td>
+                  <td className="money nw">{won(r.supplierNet)}</td>
+                  <td className="money nw">{won(r.platformRevenue)}{r.platformVat ? <div className="fine">부가세 {won(r.platformVat)}</div> : null}</td>
+                  {isMonth && <td className="money nw">{won(("adFees" in r ? r.adFees : 0) as number)}</td>}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}

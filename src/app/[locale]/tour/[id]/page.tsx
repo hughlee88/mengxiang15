@@ -45,7 +45,7 @@ async function Detail({ params }: { params: PageProps<"/[locale]/tour/[id]">["pa
   const wechat = x.contact?.wechatId ?? null;
   return (
     <>
-      <ContentHeader locale={locale} back={`/${locale}/tour`} titleKey="tour.detailTitle" />
+      <ContentHeader locale={locale} back={`/${locale}/tour`} titleKey="tour.detailTitle" fav={{ type: "tour", id: x.id }} />
       <main id="main">
         <Carousel items={slidesOf(x.media, x.text.title)} slideLabel={tr("detail.slide", { n: "{n}", total: "{total}" })} />
         <section className="sec">

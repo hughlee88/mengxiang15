@@ -15,6 +15,7 @@ import { IntentButton } from "./IntentButton";
 import { INQUIRY_KEYS } from "./inquiry-keys";
 import { IconBack } from "./icons";
 import { LangSwitcher } from "./LangSwitcher";
+import { FavoriteSlot } from "./MyPageFavorite";
 import { priceLine, subLabel } from "./format";
 import type { PublicListing } from "./types";
 
@@ -171,8 +172,11 @@ export async function ListingDetail({ locale, id }: { locale: Locale; id: string
       <main id="main">
         <Carousel items={carousel} slideLabel={tr("detail.slide", { n: "{n}", total: "{total}" })} />
         <section className="sec">
-          <div className="price">
-            {p1} {p2 && <small>{p2}</small>}
+          <div className="cm-titlerow">
+            <div className="price">
+              {p1} {p2 && <small>{p2}</small>}
+            </div>
+            <FavoriteSlot type="listing" id={l.id} locale={locale} />
           </div>
           <h1 lang={l.text.lang} style={{ fontSize: 19, lineHeight: 1.3, margin: "4px 0 8px" }}>{title}</h1>
           <div className="fine">

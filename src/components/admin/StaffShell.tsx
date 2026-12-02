@@ -23,7 +23,7 @@ export function contentHome(role: string) {
   return `/admin/content/${contentSlugsFor(role)[0] ?? "shop-items"}`;
 }
 
-export type ShellPage = "listings" | "properties" | "editor" | "upload" | "contract" | "inquiries" | "stores" | "store" | "content" | "approvals" | "agencies";
+export type ShellPage = "listings" | "properties" | "editor" | "upload" | "contract" | "inquiries" | "stores" | "store" | "content" | "approvals" | "agencies" | "settings" | "settlement" | "mysettlement" | "orders" | "commerce" | "ads" | "stats" | "commerceown";
 
 /** Staff area chrome: loads /api/auth/me, redirects to /admin/login when signed out, menus by permission. */
 export function StaffShell({ current, need, children }: { current: ShellPage; need?: string; children: ReactNode }) {
@@ -33,7 +33,7 @@ export function StaffShell({ current, need, children }: { current: ShellPage; ne
       .then((d) => {
         if (!d.user) window.location.replace("/admin/login");
         else if (d.user.role === "STORE" && current !== "store") window.location.replace(STORE_HOME);
-        else if (SUPPLIER_ROLES.includes(d.user.role) && current !== "content") window.location.replace(contentHome(d.user.role));
+        else if (SUPPLIER_ROLES.includes(d.user.role) && current !== "content" && current !== "commerceown") window.location.replace(contentHome(d.user.role));
         else setMe(d.user);
       })
       .catch(() => setMe(null));
@@ -87,7 +87,26 @@ export function StaffShell({ current, need, children }: { current: ShellPage; ne
           {p.has("store:read_own") && (
             <Link href={STORE_HOME} aria-current={current === "store" ? "page" : undefined}>내 매장</Link>
           )}
-          {p.has("settlement:manage") && <span title="W4에서 제공">정산 (준비 중)</span>}
+          {p.has("settlement:manage") && (
+            <Link href="/admin/settlement" aria-current={current === "settlement" ? "page" : undefined}>부동산 정산</Link>
+          )}
+          {p.has("settlement:read_own") && (me.role === "BROKER" || me.role === "INTERPRETER") && (
+            <Link href="/admin/settlement/mine" aria-current={current === "mysettlement" ? "page" : undefined}>내 정산</Link>
+          )}
+          {p.has("feerules:write") && (
+            <Link href="/admin/settings" aria-current={current === "settings" ? "page" : undefined}>설정</Link>
+          )}
+          {p.has("orders:manage") && (
+            <>
+              <Link href="/admin/orders" aria-current={current === "orders" ? "page" : undefined}>주문</Link>
+              <Link href="/admin/commerce" aria-current={current === "commerce" ? "page" : undefined}>쇼핑·여행 정산</Link>
+              <Link href="/admin/ads" aria-current={current === "ads" ? "page" : undefined}>광고비</Link>
+            </>
+          )}
+          {p.has("stats:read") && <Link href="/admin/stats" aria-current={current === "stats" ? "page" : undefined}>통계</Link>}
+          {p.has("commerce:settlement_own") && (
+            <Link href="/admin/commerce/own" aria-current={current === "commerceown" ? "page" : undefined}>내 정산</Link>
+          )}
         </nav>
         <span className="sp" style={{ flex: 1 }} />
         <span className="who">{me.name ?? me.email} · {ROLE_KO[me.role]}</span>

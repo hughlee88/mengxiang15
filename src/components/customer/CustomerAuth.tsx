@@ -72,6 +72,12 @@ export function CustomerAuth({ locale, s }: { locale: Locale; s: S }) {
       setErr(errText(r.code));
       return;
     }
+    // ?next=/<locale>/… (same-site path only): back to the page that asked for login (마이페이지, ♡)
+    const next = new URLSearchParams(window.location.search).get("next");
+    if (next && next.startsWith(`/${locale}/`) && !next.startsWith("//")) {
+      window.location.assign(next);
+      return;
+    }
     setMe((r.data as { user: Me }).user);
   }
 

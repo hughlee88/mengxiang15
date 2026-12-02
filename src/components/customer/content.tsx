@@ -10,6 +10,8 @@ import { FeedVideo } from "./FeedVideo";
 import type { CarouselItem } from "./Carousel";
 import { IconBack } from "./icons";
 import { LangSwitcher } from "./LangSwitcher";
+import type { FavoriteType } from "./FavoriteButton";
+import { FavoriteSlot } from "./MyPageFavorite";
 
 export interface PubMedia {
   id: string;
@@ -75,7 +77,7 @@ export function slidesOf(media: PubMedia[], alt: string, cats: string[] = ["vide
 }
 
 /** sticky detail header: back link + title + language switcher */
-export function ContentHeader({ locale, back, titleKey }: { locale: Locale; back: string; titleKey: MsgKey }) {
+export function ContentHeader({ locale, back, titleKey, fav }: { locale: Locale; back: string; titleKey: MsgKey; fav?: { type: FavoriteType; id: string } }) {
   const tr = translator(locale);
   return (
     <header className="shh top">
@@ -83,6 +85,7 @@ export function ContentHeader({ locale, back, titleKey }: { locale: Locale; back
         <IconBack />
       </Link>
       <span style={{ fontWeight: 700, flex: 1 }}>{tr(titleKey)}</span>
+      {fav && <FavoriteSlot type={fav.type} id={fav.id} locale={locale} />}
       <LangSwitcher locale={locale} label={tr("lang.label")} names={{ "zh-CN": tr("lang.zh-CN"), ko: tr("lang.ko"), en: tr("lang.en") }} />
     </header>
   );

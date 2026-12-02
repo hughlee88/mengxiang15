@@ -45,7 +45,7 @@ async function Detail({ params }: { params: PageProps<"/[locale]/shop/[id]">["pa
   const defect = x.cond === "USED" ? extraText(x, "defect", tr) : "";
   return (
     <>
-      <ContentHeader locale={locale} back={back} titleKey="shop.detailTitle" />
+      <ContentHeader locale={locale} back={back} titleKey="shop.detailTitle" fav={{ type: "shop", id: x.id }} />
       <main id="main">
         <Carousel items={slidesOf(x.media, x.text.title)} slideLabel={tr("detail.slide", { n: "{n}", total: "{total}" })} />
         <section className="sec">

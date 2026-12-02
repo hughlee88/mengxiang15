@@ -5,6 +5,7 @@ import Link from "next/link";
 import type { Locale } from "@/i18n";
 import type { InquiryKind, InquiryStrings, InquiryTerms, TourLimits } from "./inquiry-keys";
 import { SellPhotoPicker, type SellPhoto, type SellPhotoLimits } from "./SellPhotoPicker";
+import { clearResubmit, takeResubmit } from "./MyPageResubmit";
 
 type Kind = InquiryKind;
 interface Candidate { id: string; code: string; name: string; photoUrl: string | null }
@@ -118,6 +119,27 @@ export function InquiryForm({
       live = false;
     };
   }, [locale]);
+
+  // 再次提交 from 마이페이지: the earlier answers of the same kind + target, taken once (MyPageResubmit)
+  useEffect(() => {
+    const p = takeResubmit(kind, listingId ?? targetId);
+    if (!p) return;
+    const h = setTimeout(() => {
+      clearResubmit();
+      if (p.moveIn) setMoveIn(p.moveIn);
+      if (p.stayMonths) {
+        setStayUnit("months");
+        setStay(String(p.stayMonths));
+      } else if (p.stayDays) {
+        setStayUnit("days");
+        setStay(String(p.stayDays));
+      }
+      if (p.people) setPeople(String(p.people));
+      if (p.date) setDate(p.date);
+      if (p.message) setMessage(p.message);
+    }, 0);
+    return () => clearTimeout(h);
+  }, [kind, listingId, targetId]);
 
   useEffect(() => {
     if (pop) popOk.current?.focus();

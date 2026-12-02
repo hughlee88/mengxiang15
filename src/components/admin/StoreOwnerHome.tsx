@@ -5,6 +5,7 @@ import type { getOwnStore } from "@/server/stores/service";
 import { api } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import { STORE_STATUS_BD, STORE_STATUS_KO } from "./labels";
+import { SettlementOwn } from "./SettlementOwn";
 import { StatsPanel } from "./StoreStats";
 
 type Own = Awaited<ReturnType<typeof getOwnStore>>;
@@ -54,6 +55,11 @@ export function StoreOwnerHome() {
         <p className="fine" style={{ marginTop: 0 }}>우리 매장 QR로 들어온 손님의 임대·부동산·상담 문의 기준입니다.</p>
         <StatsPanel url="/api/store/dashboard" />
       </section>
+      <SettlementOwn
+        url="/api/store/settlement"
+        title="우리 매장 정산"
+        intro="우리 매장으로 귀속된 손님이 임대·부동산 계약을 하면 중개보수 중 매장 몫이 정산됩니다. 계약 확인 후 '예상', 대금 집행이 끝나면 '지급 대상', 지급하면 '지급 완료'로 바뀝니다."
+      />
     </>
   );
 }

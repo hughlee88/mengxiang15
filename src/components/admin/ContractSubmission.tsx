@@ -6,6 +6,7 @@ import { formatWon } from "@/lib/money";
 import { api, ApiErr } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import { fmtTime } from "./RawAssets";
+import { FeeCard, SIDE_KO, CLASS_KO, COLLECTED_KO, parsePct, pctBp, bpToInput, persistedFeeView, won, type FeeView, type PersistedFee } from "./SettlementCommon";
 import { useMe } from "./StaffShell";
 import { formatBytes, uploadErrorKo, uploadRawFile, type RawAsset } from "./upload";
 
@@ -17,7 +18,12 @@ interface Submission {
   contractDate: string;
   deposit: number | null;
   monthlyRent: number | null;
+  annualRent: number | null;
   salePrice: number | null;
+  officetelQualified: boolean | null;
+  agreedRateBp: Partial<Record<Side, number>>;
+  feeCollectedFrom: Collected;
+  brokerVatIncluded: boolean;
   leaseStart: string | null;
   leaseEnd: string | null;
   paymentCompletedAt: string | null;
@@ -32,8 +38,53 @@ interface Submission {
   editable: boolean;
   updatedAt: string;
 }
+type Side = "TENANT" | "LANDLORD" | "BUYER" | "SELLER";
+type Collected = Side | "BOTH";
+interface PreviewShare { partyTypeId: string; partyCode: string | null; partyName: string | null; ratioBp: number; amount: number; isRemainder: boolean; accountKind: string | null; accountId: string | null; note: string | null }
+interface PreviewSide {
+  side: Side; status: string; maxRateBp: number | null; agreedRateBp: number | null; rateAppliedBp: number | null; negotiable: boolean;
+  capAmount: number | null; capApplied: boolean; feeAmount: number; brokerVatAmount: number | null; lines: string[]; shares: PreviewShare[] | null;
+}
+interface Preview { feeRuleVersion: number; propertyClass: string; paySides: Side[]; transactionAmount: number; basis: Record<string, unknown>; sides: PreviewSide[] }
+type PreviewOrError = Preview | { error: { code: string; message: string; details: unknown } };
+interface OfficetelHint { suggested: boolean | null; areaM2: string | null; maxAreaM2: number | null }
 interface ContractInfo { id: string; feeRuleVersion: number; createdAt: string; supersedesId: string | null; confirmNote: string | null }
-interface View { inquiryId: string; listingId: string; listingNo: string; submission: Submission | null; contract?: ContractInfo | null }
+interface View {
+  inquiryId: string; listingId: string; listingNo: string; submission: Submission | null; contract?: ContractInfo | null;
+  settlement?: PersistedFee[] | null; feePreview?: PreviewOrError | null; officetel?: OfficetelHint | null;
+}
+
+const PAYER_SIDES: Record<"LEASE" | "SALE", Side[]> = { LEASE: ["TENANT", "LANDLORD"], SALE: ["BUYER", "SELLER"] };
+const paySidesOf = (deal: "LEASE" | "SALE", from: Collected): Side[] => (from === "BOTH" ? PAYER_SIDES[deal] : PAYER_SIDES[deal].includes(from) ? [from] : []);
+
+function previewView(sd: PreviewSide): FeeView {
+  return {
+    ...sd,
+    shares: sd.shares
+      ? sd.shares.map((x, i) => ({ key: `${x.partyTypeId}-${i}`, partyName: x.partyName ?? x.partyCode ?? x.partyTypeId, accountKind: x.accountKind, accountId: x.accountId, ratioBp: x.ratioBp, amount: x.amount, isRemainder: x.isRemainder, note: x.note }))
+      : null,
+  };
+}
+
+/** 중개보수 미리보기 (rules in force now). ADMIN previews include the split rows. */
+function FeePreviewBox({ p, title }: { p: Preview; title?: string }) {
+  const total = p.sides.reduce((a, x) => a + x.feeAmount, 0);
+  const vat = p.sides.reduce((a, x) => a + (x.brokerVatAmount ?? 0), 0);
+  return (
+    <div className="rs-preview" aria-live="polite">
+      <h3 style={{ marginTop: 0 }}>{title ?? "중개보수 미리보기"} <span className="lock">지금 적용 중인 규칙 v{p.feeRuleVersion} 기준 · 확인 시점 규칙으로 확정</span></h3>
+      <p className="badges" style={{ margin: "0 0 8px" }}>
+        <span className="bd">{CLASS_KO[p.propertyClass] ?? p.propertyClass}</span>
+        <span className="bd">거래금액 {won(p.transactionAmount)}</span>
+        <span className="bd approved">중개보수 합계 {won(total)}</span>
+        {vat > 0 && <span className="bd">부가세 별도 {won(vat)}</span>}
+      </p>
+      <div className="rs-grid">
+        {p.sides.map((sd) => <FeeCard key={sd.side} f={previewView(sd)} sharesTitle={`${SIDE_KO[sd.side]} 배분 (예상)`} />)}
+      </div>
+    </div>
+  );
+}
 
 const STATUS_KO: Record<Submission["status"], string> = { SUBMITTED: "운영자 확인 대기", CONFIRMED: "운영자 확인 완료", REJECTED: "반려됨 · 수정 후 다시 제출" };
 const STATUS_BD: Record<Submission["status"], string> = { SUBMITTED: "pending", CONFIRMED: "approved", REJECTED: "miss" };
@@ -44,17 +95,23 @@ const WARN_KO: Record<string, string> = {
 /** "PAYEE_UNRESOLVED:pt_code" → Korean (party type code is shown as-is) */
 function warnKo(w: string) {
   if (WARN_KO[w]) return WARN_KO[w];
+  const [code, side, party] = w.split(":");
+  const sk = side ? (SIDE_KO[side] ?? side) : "";
+  if (code === "RULES_MISSING") return `${sk} 중개보수의 배분 규칙이 없어 아직 지급되지 않습니다. '설정'에서 규칙을 입력한 뒤 정산 화면에서 '현재 규칙 적용'을 누르세요.`;
+  if (code === "FEE_BRACKET_MISSING") return `${sk}: 적용할 요율 구간이 없어 중개보수가 0원입니다. 정산 화면에서 예외로 금액을 입력하세요.`;
+  if (code === "UNRESOLVED_TO_PLATFORM") return `${sk} ${party ?? ""} 몫은 받을 계정이 없어 플랫폼에 귀속되었습니다.`;
   const m = /^PAYEE_UNRESOLVED:(.+)$/.exec(w);
   if (m) return `지급받을 계정을 자동으로 정하지 못한 당사자가 있습니다 (${m[1]}). 정산(W4) 때 운영자가 지정해야 합니다.`;
   return w;
 }
 const FIELD_KO: Record<string, string> = {
-  deposit: "보증금", monthlyRent: "월세", salePrice: "매매가", leaseStart: "임대 시작일", leaseEnd: "임대 종료일", contractDate: "계약일",
+  deposit: "보증금", monthlyRent: "월세", annualRent: "연세", salePrice: "매매가", leaseStart: "임대 시작일", leaseEnd: "임대 종료일", contractDate: "계약일",
 };
 
-/** 3 choices on screen → backend dealKind LEASE (월세·전세: 전세 = 월세 없음) / SALE */
-type Kind = "monthly" | "jeonse" | "sale";
-const KIND_KO: Record<Kind, string> = { monthly: "월세", jeonse: "전세", sale: "매매" };
+/** 4 choices on screen → backend dealKind LEASE (월세·연세·전세: 전세 = 월세 없음) / SALE */
+type Kind = "monthly" | "annual" | "jeonse" | "sale";
+const KIND_KO: Record<Kind, string> = { monthly: "월세", annual: "연세", jeonse: "전세", sale: "매매" };
+const kindOf = (s: Submission): Kind => (s.dealKind === "SALE" ? "sale" : s.annualRent ? "annual" : s.monthlyRent ? "monthly" : "jeonse");
 
 const digits = (s: string) => s.replace(/\D/g, "").replace(/^0+(?=\d)/, "").slice(0, 15);
 const withCommas = (d: string) => d.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -165,14 +222,41 @@ export function ContractSubmissionPage({ inquiryId }: { inquiryId: string }) {
         <p className="empty">담당 공인중개사가 아직 계약 내용을 제출하지 않았습니다.</p>
       )}
 
+      {s && s.status !== "CONFIRMED" && !(isBroker && s.editable) && v.feePreview && (
+        <section className="asec" aria-labelledby="s-pv">
+          <h2 id="s-pv">중개보수 미리보기</h2>
+          {"error" in v.feePreview ? <div className="missing" role="alert">{v.feePreview.error.message}</div> : <FeePreviewBox p={v.feePreview} title="제출된 내용 기준 계산" />}
+        </section>
+      )}
+      {s?.status === "CONFIRMED" && v.settlement && <SettlementSection fees={v.settlement} broker={isBroker && !isAdmin} />}
+
       {isAdmin && s && <AdminActions key={s.updatedAt} inquiryId={v.inquiryId} s={s} onSaved={onSaved} />}
       {isBroker && s?.status === "CONFIRMED" && <p className="fine">운영자가 확인한 계약은 수정할 수 없습니다. 바꿀 내용이 있으면 운영자에게 문의하세요.</p>}
     </div>
   );
 }
 
+/** confirmed contract: persisted fees + shares with status and payout (BROKER: own office's shares only) */
+function SettlementSection({ fees, broker }: { fees: PersistedFee[]; broker: boolean }) {
+  const total = fees.reduce((a, f) => a + f.feeAmount, 0);
+  return (
+    <section className="asec" aria-labelledby="s-st">
+      <h2 id="s-st">중개보수 · 정산 <span className="lock">계약 확인 시점 규칙으로 확정</span></h2>
+      <p className="badges" style={{ margin: "0 0 8px" }}>
+        <span className="bd approved">중개보수 합계 {won(total)}</span>
+        {fees.some((f) => f.status !== "OK") && <span className="bd miss">배분 미완료 항목 있음</span>}
+      </p>
+      {fees.length === 0 && <p className="fine">계산된 중개보수가 없습니다.</p>}
+      <div className="rs-grid">
+        {fees.map((f) => <FeeCard key={f.id} f={persistedFeeView(f)} sharesTitle={broker ? `${SIDE_KO[f.side] ?? f.side} · 우리 사무소 몫` : `${SIDE_KO[f.side] ?? f.side} 배분`} />)}
+      </div>
+      <p className="fine">상태: 예상(대금 집행 전) → 지급 대상(대금 집행 완료) → 지급 중(월 결산) → 지급 완료. 플랫폼 보유 몫은 지급하지 않습니다.</p>
+    </section>
+  );
+}
+
 function SubmissionView({ s }: { s: Submission }) {
-  const kind: Kind = s.dealKind === "SALE" ? "sale" : s.monthlyRent ? "monthly" : "jeonse";
+  const kind: Kind = kindOf(s);
   const rows: [string, string][] = [
     ["거래 종류", KIND_KO[kind]],
     ["계약일", s.contractDate],
@@ -180,9 +264,14 @@ function SubmissionView({ s }: { s: Submission }) {
       ? ([
           ["보증금", formatWon(s.deposit)],
           ...(kind === "monthly" ? ([["월세", formatWon(s.monthlyRent)]] as [string, string][]) : []),
+          ...(kind === "annual" ? ([["연세", formatWon(s.annualRent)]] as [string, string][]) : []),
           ["임대 기간", `${s.leaseStart ?? "-"} ~ ${s.leaseEnd ?? "-"}`],
         ] as [string, string][])
       : ([["매매가", formatWon(s.salePrice)]] as [string, string][])),
+    ...(s.officetelQualified !== null ? ([["오피스텔 주거용 요건", s.officetelQualified ? "충족" : "충족하지 않음"]] as [string, string][]) : []),
+    ["중개보수를 받는 쪽", COLLECTED_KO[s.feeCollectedFrom] ?? s.feeCollectedFrom],
+    ...(Object.entries(s.agreedRateBp).map(([k, bp]) => [`${SIDE_KO[k] ?? k} 합의 요율`, pctBp(bp)]) as [string, string][]),
+    ["부가세", s.brokerVatIncluded ? "별도 수령" : "별도 수령 안 함"],
     ["대금 집행 완료", s.paymentCompletedAt ? fmtTime(s.paymentCompletedAt) : "아직 기록 없음"],
     ["메모", s.note || "-"],
   ];
@@ -212,7 +301,17 @@ function SubmissionView({ s }: { s: Submission }) {
 }
 
 function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; onSaved: (s: Submission, msg: string) => void }) {
-  const [kind, setKind] = useState<Kind>(s ? (s.dealKind === "SALE" ? "sale" : s.monthlyRent ? "monthly" : "jeonse") : "monthly");
+  const [kind, setKind] = useState<Kind>(s ? kindOf(s) : "monthly");
+  const [annualRent, setAnnualRent] = useState(moneyStr(s?.annualRent ?? null));
+  const [officetelQ, setOfficetelQ] = useState<boolean | null>(s?.officetelQualified ?? view.officetel?.suggested ?? null);
+  const [collected, setCollected] = useState<Collected>(s?.feeCollectedFrom ?? "BOTH");
+  const [vatIncl, setVatIncl] = useState(s?.brokerVatIncluded ?? false);
+  const [agreed, setAgreed] = useState<Partial<Record<Side, string>>>(() => Object.fromEntries(Object.entries(s?.agreedRateBp ?? {}).map(([k, bp]) => [k, bpToInput(bp)])));
+  /** sides whose bracket is 협의 (negotiable) → max rate (from the preview / AGREED_RATE_REQUIRED) */
+  const [negSides, setNegSides] = useState<Partial<Record<Side, number>>>(() => Object.fromEntries(Object.keys(s?.agreedRateBp ?? {}).map((k) => [k, 10000])));
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [previewErr, setPreviewErr] = useState<{ code: string; message: string } | null>(null);
+  const [previewing, setPreviewing] = useState(false);
   const [contractDate, setContractDate] = useState(s?.contractDate ?? "");
   const [deposit, setDeposit] = useState(moneyStr(s?.deposit ?? null));
   const [monthlyRent, setMonthlyRent] = useState(moneyStr(s?.monthlyRent ?? null));
@@ -227,6 +326,70 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
   const lease = kind !== "sale";
+  const deal: "LEASE" | "SALE" = lease ? "LEASE" : "SALE";
+  const paySides = paySidesOf(deal, collected);
+
+  /** request body (shared by submit and preview); agreed rates only for negotiable paying sides with a valid value */
+  const body = (() => {
+    const agreedRateBp: Partial<Record<Side, number>> = {};
+    for (const side of paySides) {
+      if (negSides[side] === undefined) continue;
+      const bp = parsePct(agreed[side] ?? "");
+      if (bp !== null) agreedRateBp[side] = bp;
+    }
+    return {
+      dealKind: deal,
+      contractDate,
+      deposit: lease ? deposit || null : null,
+      monthlyRent: kind === "monthly" ? monthlyRent || null : null,
+      annualRent: kind === "annual" ? annualRent || null : null,
+      salePrice: lease ? null : salePrice || null,
+      leaseStart: lease ? leaseStart || null : null,
+      leaseEnd: lease ? leaseEnd || null : null,
+      paymentCompletedAt: fromLocalInput(paid),
+      documentRawAssetId: doc?.id ?? null,
+      note,
+      officetelQualified: view.officetel ? officetelQ : null,
+      agreedRateBp,
+      feeCollectedFrom: collected,
+      brokerVatIncluded: vatIncl,
+    };
+  })();
+
+  const amountsReady = !!contractDate && (lease ? !!deposit && !!leaseStart && !!leaseEnd && (kind !== "monthly" || !!monthlyRent) && (kind !== "annual" || !!annualRent) : !!salePrice) && (!view.officetel || officetelQ !== null);
+  const previewKey = amountsReady ? JSON.stringify({ ...body, note: "", documentRawAssetId: null, paymentCompletedAt: null }) : "";
+
+  // live 중개보수 미리보기 (debounced; nothing is saved)
+  useEffect(() => {
+    if (!previewKey) return;
+    let live = true;
+    const t = setTimeout(async () => {
+      setPreviewing(true);
+      try {
+        const r = await api<Preview>(`/api/inquiries/${encodeURIComponent(view.inquiryId)}/contract-submission/preview`, { method: "POST", json: JSON.parse(previewKey) });
+        if (!live) return;
+        setPreview(r);
+        setPreviewErr(null);
+        // keep agreed-rate inputs exactly for the negotiable sides of this result
+        const next: Partial<Record<Side, number>> = {};
+        for (const sd of r.sides) if (sd.negotiable && sd.maxRateBp !== null) next[sd.side] = sd.maxRateBp;
+        setNegSides((cur) => (JSON.stringify(cur) === JSON.stringify(next) ? cur : next));
+      } catch (e) {
+        if (!live) return;
+        setPreview(null);
+        if (e instanceof ApiErr && e.code === "AGREED_RATE_REQUIRED") {
+          const d = e.details as { side: Side; maxRateBp: number };
+          setNegSides((cur) => (cur[d.side] === d.maxRateBp ? cur : { ...cur, [d.side]: d.maxRateBp }));
+        }
+        setPreviewErr(e instanceof ApiErr ? { code: e.code, message: e.message } : { code: "UNKNOWN", message: String((e as Error)?.message ?? e) });
+      }
+      if (live) setPreviewing(false);
+    }, 450);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [previewKey, view.inquiryId]);
 
   async function pickDoc(f: File | undefined) {
     if (!f) return;
@@ -247,6 +410,9 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
     if (!contractDate) missing.push("계약일");
     if (lease && !deposit) missing.push("보증금");
     if (kind === "monthly" && !monthlyRent) missing.push("월세");
+    if (kind === "annual" && !annualRent) missing.push("연세");
+    if (view.officetel && officetelQ === null) missing.push("오피스텔 주거용 요건 충족 여부");
+    for (const side of paySides) if (negSides[side] !== undefined && parsePct(agreed[side] ?? "") === null) missing.push(`${SIDE_KO[side]} 합의 요율`);
     if (lease && !leaseStart) missing.push("임대 시작일");
     if (lease && !leaseEnd) missing.push("임대 종료일");
     if (!lease && !salePrice) missing.push("매매가");
@@ -258,18 +424,6 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
       setErr(new Error("임대 종료일은 시작일보다 늦어야 합니다."));
       return;
     }
-    const body = {
-      dealKind: lease ? "LEASE" : "SALE",
-      contractDate,
-      deposit: lease ? deposit : null,
-      monthlyRent: kind === "monthly" ? monthlyRent : null,
-      salePrice: lease ? null : salePrice,
-      leaseStart: lease ? leaseStart : null,
-      leaseEnd: lease ? leaseEnd : null,
-      paymentCompletedAt: fromLocalInput(paid),
-      documentRawAssetId: doc?.id ?? null,
-      note,
-    };
     setBusy(true);
     try {
       const url = `/api/inquiries/${encodeURIComponent(view.inquiryId)}/contract-submission`;
@@ -287,9 +441,19 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
       <h2 id="s-cf">{s ? (s.status === "REJECTED" ? "계약 내용 수정 · 다시 제출" : "계약 내용 수정") : "계약 내용 입력"}</h2>
       <fieldset style={{ border: 0, padding: 0, margin: "0 0 10px" }}>
         <legend className="fine">거래 종류 *</legend>
-        <div className="seg" style={{ gridTemplateColumns: "repeat(3,minmax(0,1fr))" }}>
+        <div className="seg" style={{ gridTemplateColumns: "repeat(4,minmax(0,1fr))" }}>
           {(Object.keys(KIND_KO) as Kind[]).map((k) => (
-            <button key={k} type="button" aria-pressed={kind === k} onClick={() => setKind(k)}>{KIND_KO[k]}</button>
+            <button
+              key={k}
+              type="button"
+              aria-pressed={kind === k}
+              onClick={() => {
+                setKind(k);
+                if ((k === "sale") !== (kind === "sale")) setCollected("BOTH");
+              }}
+            >
+              {KIND_KO[k]}
+            </button>
           ))}
         </div>
       </fieldset>
@@ -299,6 +463,7 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
           <>
             <MoneyInput id="c-deposit" label="보증금 (원)" value={deposit} onChange={setDeposit} required />
             {kind === "monthly" && <MoneyInput id="c-rent" label="월세 (원)" value={monthlyRent} onChange={setMonthlyRent} required />}
+            {kind === "annual" && <MoneyInput id="c-arent" label="연세 (원/년)" value={annualRent} onChange={setAnnualRent} required />}
             <label htmlFor="c-ls">임대 시작일 *<input id="c-ls" type="date" value={leaseStart} onChange={(e) => setLeaseStart(e.target.value)} /></label>
             <label htmlFor="c-le">임대 종료일 *<input id="c-le" type="date" value={leaseEnd} onChange={(e) => setLeaseEnd(e.target.value)} /></label>
           </>
@@ -311,6 +476,49 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
           <span className="fine">잔금 지급이 끝났을 때 입력합니다. 나중에 운영자가 기록할 수도 있습니다.</span>
         </label>
       </div>
+      <h3>중개보수</h3>
+      {view.officetel && (
+        <fieldset className="rs-row" style={{ marginBottom: 10 }}>
+          <legend>오피스텔 주거용 요건 *</legend>
+          <p className="fine" style={{ margin: 0 }}>
+            전용 {view.officetel.maxAreaM2 ?? 85}㎡ 이하 + 입식부엌·화장실·목욕시설을 갖추면 주거용 요율을 적용합니다.
+            {view.officetel.areaM2 && ` 매물 전용면적 ${view.officetel.areaM2}㎡`}
+            {view.officetel.suggested !== null && ` → 제안: ${view.officetel.suggested ? "충족" : "충족하지 않음"} (현장 확인 후 선택)`}
+          </p>
+          <label className="chkrow"><input type="radio" name="c-otq" checked={officetelQ === true} onChange={() => setOfficetelQ(true)} /> 요건 충족 (주거용 오피스텔 요율)</label>
+          <label className="chkrow"><input type="radio" name="c-otq" checked={officetelQ === false} onChange={() => setOfficetelQ(false)} /> 충족하지 않음 (그 외 요율)</label>
+        </fieldset>
+      )}
+      <div className="grid2">
+        <label htmlFor="c-coll">
+          중개보수를 받는 쪽 *
+          <select id="c-coll" value={collected} onChange={(e) => setCollected(e.target.value as Collected)}>
+            <option value="BOTH">{lease ? "양쪽 모두 (임차인·임대인)" : "양쪽 모두 (매수인·매도인)"}</option>
+            {PAYER_SIDES[deal].map((sd) => <option key={sd} value={sd}>{COLLECTED_KO[sd]}</option>)}
+          </select>
+        </label>
+        {paySides.filter((sd) => negSides[sd] !== undefined).map((sd) => (
+          <label key={sd} htmlFor={`c-agr-${sd}`}>
+            {SIDE_KO[sd]} 합의 요율 (%) *
+            <input id={`c-agr-${sd}`} inputMode="decimal" value={agreed[sd] ?? ""} onChange={(e) => setAgreed({ ...agreed, [sd]: e.target.value })} placeholder={negSides[sd] !== 10000 ? `상한 ${pctBp(negSides[sd])} 이내` : "예: 0.5"} aria-invalid={!!agreed[sd] && parsePct(agreed[sd]!) === null ? true : undefined} />
+            <span className="fine">협의 구간: 상한요율{negSides[sd] !== 10000 ? ` ${pctBp(negSides[sd])}` : ""} 이내에서 실제 합의한 요율</span>
+          </label>
+        ))}
+      </div>
+      <label className="chkrow"><input type="checkbox" checked={vatIncl} onChange={(e) => setVatIncl(e.target.checked)} /> 중개보수 부가세를 별도로 받음 (표시만 · 배분하지 않음)</label>
+      <div className="rs-sub" style={{ marginTop: 6 }}>
+        {!amountsReady ? (
+          <p className="fine" style={{ margin: 0 }}>계약일·금액·임대 기간{view.officetel ? "·오피스텔 요건" : ""}을 입력하면 중개보수를 미리 계산합니다.</p>
+        ) : preview ? (
+          <FeePreviewBox p={preview} />
+        ) : previewErr ? (
+          <div className={previewErr.code === "AGREED_RATE_REQUIRED" ? "rs-note warn" : "missing"} role="alert">{previewErr.message}</div>
+        ) : (
+          <p className="fine" role="status" style={{ margin: 0 }}>계산 중…</p>
+        )}
+        {previewing && preview && <p className="fine" role="status" style={{ margin: "6px 0 0" }}>다시 계산 중…</p>}
+      </div>
+
       <label htmlFor="c-note" style={{ marginTop: 10 }}>메모 (선택)<textarea id="c-note" rows={3} maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} /></label>
 
       <h3>계약서 사본 *</h3>

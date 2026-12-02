@@ -14,7 +14,10 @@ export const TABS = [
 ] as const;
 export type TabKey = (typeof TABS)[number]["key"];
 
-/** Sticky header: logo, language switcher, login, 6 tabs (demo .top/.bar/.tabs). Server component. */
+/**
+ * Sticky header: logo, language switcher, account, 6 tabs (demo .top/.bar/.tabs). Server component.
+ * The person icon opens /me (마이페이지); /me sends guests — and everyone while the `mypage` flag is off — to login.
+ */
 export function Header({ locale, active }: { locale: Locale; active: TabKey | null }) {
   const tr = translator(locale);
   return (
@@ -26,7 +29,7 @@ export function Header({ locale, active }: { locale: Locale; active: TabKey | nu
         </Link>
         <span className="sp" />
         <LangSwitcher locale={locale} label={tr("lang.label")} names={{ "zh-CN": tr("lang.zh-CN"), ko: tr("lang.ko"), en: tr("lang.en") }} />
-        <Link className="ib" href={`/${locale}/login`} prefetch={false} aria-label={tr("nav.login")}>
+        <Link className="ib" href={`/${locale}/me`} prefetch={false} aria-label={tr("nav.account")}>
           <IconUser />
         </Link>
       </div>

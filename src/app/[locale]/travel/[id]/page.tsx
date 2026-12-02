@@ -51,7 +51,7 @@ async function Detail({ params }: { params: PageProps<"/[locale]/travel/[id]">["
         : x.capacity ? tr("travel.peopleMax", { n: x.capacity }) : "";
   return (
     <>
-      <ContentHeader locale={locale} back={back} titleKey="travel.detailTitle" />
+      <ContentHeader locale={locale} back={back} titleKey="travel.detailTitle" fav={{ type: "travel", id: x.id }} />
       <main id="main">
         <Carousel items={slidesOf(x.media, x.text.title)} slideLabel={tr("detail.slide", { n: "{n}", total: "{total}" })} />
         <section className="sec">

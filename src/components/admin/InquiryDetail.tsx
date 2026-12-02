@@ -320,6 +320,15 @@ export function InquiryDetail({ id }: { id: string }) {
               </div>
             </>
           )}
+          {isAdmin && (d.kind === "SHOP" || d.kind === "TOUR") && (
+            <>
+              <h3>주문 (쇼핑·여행)</h3>
+              <div className="acts-row">
+                <Link className="mini pri" href={`/admin/orders/new?inquiryId=${id}`}>주문 만들기</Link>
+                <Link className="mini" href={`/admin/orders?inquiryId=${id}`}>이 문의의 주문 보기</Link>
+              </div>
+            </>
+          )}
         </section>
       </div>
 
