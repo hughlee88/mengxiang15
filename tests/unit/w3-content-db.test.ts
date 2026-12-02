@@ -322,9 +322,10 @@ d("W3 content — DB", () => {
     // suppliers cannot open inquiries (customer data stays with the platform)
     expect(await code(svc.inq.getInquiry(seller1 as never, sel.inquiry.id, "ip"))).toBe("FORBIDDEN");
 
-    // store dashboard: commerce / land report / sell requests are attributed but never counted for the store
+    // store dashboard: commerce / sell requests are attributed but never counted for the store;
+    // the land report counts as a real-estate inquiry (owner decision 2026-12-04) → exactly +1
     const dashAfter = await svc.stats.computeStoreStats(db, st.id, p, { includeCommerce: false });
-    expect(dashAfter.inquiries).toBe(dashBefore.inquiries);
+    expect(dashAfter.inquiries).toBe(dashBefore.inquiries + 1);
     expect(await db.inquiry.count({ where: { storeId: st.id, kind: { in: ["SHOP", "TOUR", "AD"] } } })).toBe(4);
   });
 

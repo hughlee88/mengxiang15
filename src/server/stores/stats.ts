@@ -12,7 +12,7 @@ import type { Actor } from "../rbac/ownership";
 import { serializeStoreStats, type StoreStatsFull } from "../rbac/serializers";
 
 /** inquiry kinds shown on the store dashboard (real estate + consult; never commerce) */
-export const STORE_INQUIRY_KINDS = ["RENT", "ESTATE", "ASK"] as const;
+export const STORE_INQUIRY_KINDS = ["RENT", "ESTATE", "ASK", "LAND_REPORT"] as const; // LAND_REPORT: 사업자 결정 2026-12-04 (부동산 관련 문의로 매장 실적에 표시)
 const MAX_RANGE_DAYS = 400;
 
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
