@@ -3,7 +3,8 @@
  * re-split deltas, monthly supplier statements + payouts (carry-over, reopen, paid lock), supplier own views,
  * QR store aggregation (ADMIN only), partner ad invoices, customer mypage + favorites.
  * THROWAWAY database only (`prisma migrate deploy` + `prisma db seed`); skipped unless M15_TEST_DATABASE_URL is set.
- * Uses past months 2026-08 … 2026-10 for payments / closings.
+ * Uses past months 2026-08 … 2026-10 for payments / closings (+ 2026-11 … 2027-01 with an explicit `now` for the
+ * fulfilment-month basis, owner decision 2026-12-05: settlement month = KST month of fulfilment, not of payment).
  */
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -43,6 +44,7 @@ d("W4 commerce (DB)", () => {
   let admin: Actor, seller1: Actor, seller2: Actor, agency: Actor, store1: Actor, customer: Actor, customer2: Actor, advertiser: Actor;
   const SELLER_ITEM = "w4c_seller_item";
   const FIXED_ITEM = "w4c_fixed_item";
+  const BASIS_ITEM = "w4c_basis_item";
 
   async function inquiry(kind: "SHOP" | "TOUR", targetType: string, targetId: string, extra: Record<string, unknown> = {}) {
     const id = `w4c_inq_${++seq}`;
@@ -90,6 +92,7 @@ d("W4 commerce (DB)", () => {
     customer2 = { id: c2.id, role: "CUSTOMER" };
     await sellerItem(SELLER_ITEM, 120_000, 2);
     await sellerItem(FIXED_ITEM, 60_000, 5);
+    await sellerItem(BASIS_ITEM, 50_000, 3);
     const { putProductSplit } = await import("@/server/settlement/product-fee-splits");
     await putProductSplit(db, admin as never, "SHOP_ITEM", FIXED_ITEM, { rows: [{ partyTypeId: "pt_platform", mode: "FIXED", amountWon: 50_000 }], reason: "정액 시험" });
   });
@@ -98,7 +101,7 @@ d("W4 commerce (DB)", () => {
   });
 
   // shared state between the ordered tests below
-  let orderA = "", orderB = "", orderC = "", travel = "";
+  let orderA = "", orderB = "", orderC = "", travel = "", orderN = "";
 
   it("migration data: refund settings, VAT flag on the platform party type, commerce rounding", async () => {
     const { getSetting } = await import("@/server/settings");
@@ -108,7 +111,7 @@ d("W4 commerce (DB)", () => {
     expect((await db.partyType.findMany({ where: { vatOnFee: true } })).map((p) => p.resolver)).toEqual(["PLATFORM"]);
   });
 
-  it("create from a SHOP inquiry: attribution + customer from the inquiry, snapshots, ORIGINAL splits (no month until paid)", async () => {
+  it("create from a SHOP inquiry: attribution + customer from the inquiry, snapshots, ORIGINAL splits (no month until fulfilled)", async () => {
     const inq = await inquiry("SHOP", "shop_item", SELLER_ITEM);
     expect(await code(O.createOrder(db, admin as never, { inquiryId: inq, storeId: "seed_store_2" }))).toBe("ATTRIBUTION_FROM_INQUIRY");
     expect(await code(O.createOrder(db, admin as never, { inquiryId: inq, unitPrice: 100_000 }))).toBe("PRICE_NOTE_REQUIRED");
@@ -132,8 +135,11 @@ d("W4 commerce (DB)", () => {
     expect(await code(pay(orderA, "2026-08-10T10:00:00+09:00", 119_999))).toBe("PAID_AMOUNT_MISMATCH");
     expect(await code(pay(orderA, new Date(Date.now() + 3_600_000).toISOString(), 120_000))).toBe("PAID_AT_IN_FUTURE");
     const a = await pay(orderA, "2026-08-10T10:00:00+09:00", 120_000);
-    expect(a).toMatchObject({ status: "PAID", settleMonth: "2026-08", stockDeducted: 1, payment: { method: "TRANSFER", amount: 120_000, reference: "bank-1" } });
-    expect(a.splits.every((s) => s.month === "2026-08")).toBe(true);
+    // paid ≠ settled: no settlement month until fulfilment (owner decision 2026-12-05)
+    expect(a).toMatchObject({ status: "PAID", settleMonth: null, stockDeducted: 1, payment: { method: "TRANSFER", amount: 120_000, reference: "bank-1" } });
+    expect(a.splits.every((s) => s.month === null)).toBe(true);
+    // DB guard: a month cannot be put on the rows of an unfulfilled order
+    await expect(db.orderSplit.updateMany({ where: { orderId: orderA }, data: { month: "2026-08" } })).rejects.toThrow(/SETTLE_BEFORE_FULFIL/);
     expect((await db.shopItem.findUniqueOrThrow({ where: { id: SELLER_ITEM } })).stock).toBe(1);
     expect(await code(pay(orderA, "2026-08-10T10:00:00+09:00", 120_000))).toBe("ORDER_NOT_PENDING_PAYMENT");
     // two pending orders for the last unit: the second confirmation fails
@@ -164,6 +170,9 @@ d("W4 commerce (DB)", () => {
     const c1 = await O.cancelOrder(db, admin as never, d1, { reason: "단순 변심", requestedAt: "2026-10-02T09:00:00+09:00", refund: { method: "WECHAT", refundedAt: "2026-10-02T10:00:00+09:00" } });
     expect(c1.order).toMatchObject({ status: "REFUNDED", refundAmount: 18_000, retainedAmount: 0, stockDeducted: 0 });
     expect(c1.order.lines.every((l) => l.amount === 0 && l.vatAmount === 0)).toBe(true);
+    // refunded in full before fulfilment → never in a statement: no month on any row
+    expect(c1.order.settleMonth).toBeNull();
+    expect(c1.order.splits.every((s) => s.month === null)).toBe(true);
     expect((await db.shopItem.findUniqueOrThrow({ where: { id: "seed_shop_x5" } })).stock).toBe(1);
     expect(await code(O.cancelOrder(db, admin as never, d1, { reason: "again" }))).toBe("ORDER_ALREADY_CANCELLED");
 
@@ -179,7 +188,9 @@ d("W4 commerce (DB)", () => {
     expect(await code(O.cancelOrder(db, admin as never, e, { reason: "x", requestedAt: nextDay, unopened: true }))).toBe("NOT_CANCELLABLE");
     expect(await O.refundQuote(db, e, { requestedAt: nextDay, unopened: true })).toMatchObject({ cancellable: false, ruleCode: "SHOP_NOT_REFUNDABLE", refundAmount: 0 });
     const ok = await O.cancelOrder(db, admin as never, e, { reason: "미개봉 반품", requestedAt: sameDay, unopened: true, refund: { method: "CASH", refundedAt: sameDay } });
-    expect(ok.order).toMatchObject({ status: "REFUNDED", refundAmount: 25_000 });
+    expect(ok.order).toMatchObject({ status: "REFUNDED", refundAmount: 25_000, settleMonth: "2026-10" });
+    // received → ORIGINAL rows in the receipt month; the refund after receipt is an adjustment in its own month
+    expect(ok.order.splits.map((s) => [s.kind, s.month])).toEqual(ok.order.splits.map((s) => [s.kind, "2026-10"]));
     expect(ok.order.refunds[0]).toMatchObject({ ruleCode: "SHOP_SAME_DAY_UNOPENED", unopened: true, restockedQty: 1, method: "CASH" });
     expect((ok.order.refunds[0]!.ruleDetail as { policy: { settingId: string } }).policy.settingId).toBe("set_refund_shop_1");
     expect((await db.shopItem.findUniqueOrThrow({ where: { id: "seed_shop_x4" } })).stock).toBe(1);
@@ -204,6 +215,9 @@ d("W4 commerce (DB)", () => {
     const adj = c.order.splits.filter((s) => s.kind === "ADJUSTMENT");
     expect(adj.map((s) => [s.partyCode, s.amount, s.vatAmount, s.month])).toEqual([["PLATFORM", -8_900, -890, "2026-09"], ["SUPPLIER", -79_210, 0, "2026-09"]]);
     expect(adj.reduce((a, s) => a + s.amount + s.vatAmount, 0)).toBe(-89_000);
+    // cancelled before the service with money retained → the order ends: ORIGINAL rows settle in the cancellation month
+    expect(c.order.settleMonth).toBe("2026-09");
+    expect(c.order.splits.every((s) => s.month === "2026-09")).toBe(true);
 
     // same-day cancellation: allowed, nothing refunded → CANCELLED, full amount stays as sales
     const t2 = (await O.createOrder(db, admin as never, { kind: "TRAVEL", itemId: "seed_travel_1", qty: 2, serviceDate: "2026-09-25" })).order.id;
@@ -211,10 +225,19 @@ d("W4 commerce (DB)", () => {
     const c2 = await O.cancelOrder(db, admin as never, t2, { reason: "당일 취소", requestedAt: "2026-09-25T08:00:00+09:00" });
     expect(c2.order).toMatchObject({ status: "CANCELLED", refundAmount: 0, retainedAmount: 178_000 });
     expect(c2.order.splits.filter((s) => s.kind === "ADJUSTMENT")).toEqual([]);
+    expect(c2.order.splits.every((s) => s.month === "2026-09")).toBe(true); // month of the cancellation request (nothing refunded)
     // after the service date: override only
     const t3 = (await O.createOrder(db, admin as never, { kind: "TRAVEL", itemId: "seed_travel_1", qty: 2, serviceDate: "2026-09-26" })).order.id;
     await pay(t3, "2026-09-03T10:00:00+09:00", 178_000);
     expect(await code(O.cancelOrder(db, admin as never, t3, { reason: "노쇼", requestedAt: "2026-09-27T09:00:00+09:00" }))).toBe("NOT_CANCELLABLE");
+    expect(await O.refundQuote(db, t3, { requestedAt: "2026-09-27T09:00:00+09:00" })).toMatchObject({ cancellable: false, refundAmount: 0 });
+    // override needs a reason (schema)
+    expect(await code(O.cancelOrder(db, admin as never, t3, { reason: "노쇼", requestedAt: "2026-09-27T09:00:00+09:00", override: { refundAmount: 0, reason: " " } }))).not.toBeNull();
+    expect((await O.adminOrderView(db, t3)).status).toBe("PAID");
+    // no-show, no refund: the operator records the service as done → settles in the service month
+    const f3 = await O.fulfilOrder(db, admin as never, t3, { fulfilledAt: "2026-09-26T18:00:00+09:00" });
+    expect(f3).toMatchObject({ status: "FULFILLED", settleMonth: "2026-09" });
+    expect(await code(O.fulfilOrder(db, admin as never, t3, {}))).toBe("ORDER_NOT_PAID");
   });
 
   it("FIXED fee capped at the retained amount on a partial (override) refund; sums stay exact", async () => {
@@ -235,6 +258,9 @@ d("W4 commerce (DB)", () => {
 
   it("monthly supplier statements: close, pay, refund after the paid month → negative adjustment next month → CARRIED → absorbed", async () => {
     expect(await code(ST.closeCommerceMonth(db, admin as never, { month: "2099-01" }))).toBe("MONTH_NOT_ENDED");
+    // order A (paid 08-10) is received 08-11 → August
+    expect(await code(O.fulfilOrder(db, admin as never, orderA, { fulfilledAt: "2026-08-09T10:00:00+09:00" }))).toBe("FULFILLED_BEFORE_PAID");
+    expect((await O.fulfilOrder(db, admin as never, orderA, { fulfilledAt: "2026-08-11T10:00:00+09:00" })).splits.every((s) => s.month === "2026-08")).toBe(true);
     const aug = await ST.closeCommerceMonth(db, admin as never, { month: "2026-08" });
     const sA = (aug.statements as { sellerId: string; gross: number; refunds: number; deductionTotal: number; net: number; payable: number; status: string; payout: { id: string; total: number; dueDate: string } | null }[]).find((s) => s.sellerId === seller1.id)!;
     expect(sA).toMatchObject({ gross: 120_000, refunds: 0, deductionTotal: 13_200, net: 106_800, payable: 106_800, status: "CONFIRMED" });
@@ -248,8 +274,7 @@ d("W4 commerce (DB)", () => {
     expect(await code(db.orderSplit.update({ where: { id: paidRow.id }, data: { payoutId: null } }))).toBe("PAYOUT_LOCKED");
     expect(await code(db.orderSplit.update({ where: { id: paidRow.id }, data: { amount: BigInt(1) } }))).toBe("IMMUTABLE_SPLIT");
 
-    // forced partial refund of order A dated in the closed month → lands in 2026-09
-    await O.fulfilOrder(db, admin as never, orderA, { fulfilledAt: "2026-08-11T10:00:00+09:00" });
+    // refund after fulfilment, dated in the closed month → negative adjustment in the next open month (2026-09)
     const r = await O.cancelOrder(db, admin as never, orderA, {
       reason: "부분 하자", requestedAt: "2026-08-20T10:00:00+09:00", override: { refundAmount: 20_000, reason: "운영자 보상" }, refund: { method: "TRANSFER", refundedAt: "2026-08-20T11:00:00+09:00" },
     });
@@ -263,14 +288,23 @@ d("W4 commerce (DB)", () => {
     // seller1, Sept: FIXED item (paid 60,000, override refund 30,000) + order A adjustment (refund 20,000)
     const s9 = st9.find((x) => x.sellerId === seller1.id)!;
     expect(s9).toMatchObject({ gross: 60_000, refunds: 50_000, deductionTotal: 27_800, net: -17_800, carryIn: 0, payable: -17_800, status: "CARRIED", payout: null });
-    // agency, Sept: 3 travel orders (one 50% refunded, one cancelled same day = all retained)
+    // agency, Sept: 3 travel orders — one 50% refunded before the service (net only: 89,000, no refund line), one
+    // cancelled same day (all retained), one no-show fulfilled 09-26
     const a9 = st9.find((x) => x.sellerType === "AGENCY")!;
-    expect(a9).toMatchObject({ sellerId: "seed_agency_1", gross: 534_000, refunds: 89_000, deductionTotal: 48_950, net: 396_050, payable: 396_050, status: "CONFIRMED" });
+    expect(a9).toMatchObject({ sellerId: "seed_agency_1", gross: 445_000, refunds: 0, deductionTotal: 48_950, net: 396_050, payable: 396_050, status: "CONFIRMED" });
     expect(a9.payout).toMatchObject({ total: 396_050, dueDate: "2026-10-05" });
 
+    // October: order B (paid 10-05) received 10-06; order N paid 10-20 but not received yet → not in October
+    orderN = (await O.createOrder(db, admin as never, { inquiryId: await inquiry("SHOP", "shop_item", BASIS_ITEM) })).order.id;
+    await pay(orderN, "2026-10-20T10:00:00+09:00", 50_000);
+    await O.fulfilOrder(db, admin as never, orderB, { fulfilledAt: "2026-10-06T15:00:00+09:00" });
     const oct = await ST.closeCommerceMonth(db, admin as never, { month: "2026-10" });
+    const nNo = (await O.adminOrderView(db, orderN)).orderNo;
+    expect(oct.awaitingFulfilment).toMatchObject({ label: "결제 완료 · 이행 대기", orderCount: 1, paidTotal: 50_000, bySupplier: [{ sellerType: "SELLER", sellerId: seller1.id, orderCount: 1, paidTotal: 50_000 }] });
+    expect(oct.awaitingFulfilment.orders.map((o) => [o.orderNo, o.paidAmount])).toEqual([[nNo, 50_000]]);
+    expect((await ST.commerceMonthOverview(db, { month: "2026-09" })).awaitingFulfilment.orderCount).toBe(0); // paid after September
     const s10 = (oct.statements as St[]).find((x) => x.sellerId === seller1.id)!;
-    expect(s10).toMatchObject({ gross: 120_000, net: 106_800, carryIn: -17_800, payable: 89_000, status: "CONFIRMED" });
+    expect(s10).toMatchObject({ gross: 120_000, net: 106_800, carryIn: -17_800, payable: 89_000, status: "CONFIRMED", orderCount: 1 });
     expect(s10.payout).toMatchObject({ total: 89_000, dueDate: "2026-11-05" });
     expect((await db.sellerSettlement.findUniqueOrThrow({ where: { id: s9.id } })).carriedIntoId).toBe(s10.id);
     // platform-sold orders have no supplier statement
@@ -292,7 +326,7 @@ d("W4 commerce (DB)", () => {
     // summary (기간별 / 업체별)
     const byMonth = await ST.commerceSummary(db, admin as never, { groupBy: "month", from: "2026-08", to: "2026-10" });
     const m9 = byMonth.rows.find((x) => x.key === "2026-09")!;
-    expect(m9).toMatchObject({ gross: 594_000, refunds: 139_000, supplierNet: 378_250 });
+    expect(m9).toMatchObject({ gross: 505_000, refunds: 50_000, supplierNet: 378_250 });
     const bySup = await ST.commerceSummary(db, admin as never, { groupBy: "supplier", from: "2026-08", to: "2026-10" });
     expect(bySup.rows.find((x) => x.sellerId === seller1.id)).toMatchObject({ gross: 300_000, refunds: 50_000, supplierNet: 195_800 });
     expect(await code(ST.commerceSummary(db, seller1 as never, { groupBy: "month", from: "2026-08", to: "2026-10" }))).toBe("FORBIDDEN");
@@ -301,7 +335,8 @@ d("W4 commerce (DB)", () => {
   it("supplier own view: own orders / statements only, no customer data; other supplier sees nothing; STORE / CUSTOMER forbidden", async () => {
     const own = await OWN.supplierOwnSettlement(db, seller1, { from: "2026-08-01", to: "2026-10-31" });
     if (own.kind !== "SELLER") throw new Error("kind");
-    expect(own.orders.map((o) => o.orderNo).length).toBe(3); // order A, FIXED item, order B
+    expect(own.orders.map((o) => o.orderNo).length).toBe(4); // order A, FIXED item, order B, order N (listed by payment date)
+    expect(own.orders.find((o) => o.itemId === BASIS_ITEM)).toMatchObject({ status: "PAID", settleMonth: null });
     const text = JSON.stringify(own);
     expect(text).not.toMatch(/userId|visitorId|inquiryId|storeId|seed_store_1|demo_wechat_01|accountId|wechat/);
     const a = own.orders.find((o) => o.itemId === SELLER_ITEM && o.refundAmount === 20_000)!;
@@ -319,11 +354,12 @@ d("W4 commerce (DB)", () => {
 
   it("QR store: ADMIN stats aggregate commerce net of refunds by category; the store dashboard never contains it", async () => {
     const full = (await stats.adminStoreStats(admin, "seed_store_1", { from: "2026-08-01", to: "2026-10-31" }, db)) as import("@/server/rbac/serializers").StoreStatsFull;
-    // store-attributed: order A (120,000 − 20,000) + order B 120,000 (LIVING); travel order 178,000 − 89,000
-    expect(full.commerce).toEqual({ luxury: { count: 0, amount: 0 }, living: { count: 2, amount: 220_000 }, special: { count: 0, amount: 0 }, travel: { count: 1, amount: 89_000 } });
+    // store-attributed, by PAYMENT date (sales statistics, unlike the fulfilment-month settlement): order A (120,000 −
+    // 20,000) + order B 120,000 + order N 50,000 (paid in October, not received yet) (LIVING); travel 178,000 − 89,000
+    expect(full.commerce).toEqual({ luxury: { count: 0, amount: 0 }, living: { count: 3, amount: 270_000 }, special: { count: 0, amount: 0 }, travel: { count: 1, amount: 89_000 } });
     const dash = await stats.storeDashboard(store1, { from: "2026-08-01", to: "2026-10-31" }, db);
     expect(Object.keys(dash).sort()).toEqual(["consulted", "contracts", "inquiries", "period", "scans", "shares", "sharesNote", "storeCode", "storeId", "storeName", "visitors"]);
-    expect(JSON.stringify(dash)).not.toMatch(/commerce|living|travel|220000|89000/i);
+    expect(JSON.stringify(dash)).not.toMatch(/commerce|living|travel|270000|89000/i);
     expect(await code(stats.adminStoreStats(store1, "seed_store_1", {}, db))).toBe("FORBIDDEN");
     // orders API is ADMIN only (route-level RBAC)
     const { can } = await import("@/server/rbac/permissions");
@@ -391,5 +427,51 @@ d("W4 commerce (DB)", () => {
     expect((await res.json()).data.items.map((f: { id: string }) => f.id)).toEqual(["seed_partner_1"]);
     const st = await createSession(store1.id, "STORE", null, null);
     expect((await route.GET(req(st.token), { params: Promise.resolve({}) } as never)).status).toBe(403);
+  });
+
+  it("fulfilment-month basis: paid in Oct + received in Dec → December statement; paid & refunded before receipt → no rows; refund after receipt in a closed month → next month negative", async () => {
+    type St = { sellerId: string; gross: number; refunds: number; deductionTotal: number; net: number; carryIn: number; payable: number; orderCount: number; status: string; payout: { id: string; total: number; dueDate: string } | null };
+    // P: paid in November, cancelled before receipt → full refund (beforeReceipt: "full")
+    const p = (await O.createOrder(db, admin as never, { kind: "SHOP", itemId: BASIS_ITEM })).order.id;
+    await pay(p, "2026-11-03T10:00:00+09:00", 50_000);
+    const nov = await ST.commerceMonthOverview(db, { month: "2026-11" });
+    expect(nov.awaitingFulfilment.orders.map((o) => o.id).sort()).toEqual([orderN, p].sort());
+    expect(nov.awaitingFulfilment).toMatchObject({ orderCount: 2, paidTotal: 100_000 });
+    expect(nov.statements).toEqual([]); // paid ≠ settled
+    const cp = await O.cancelOrder(db, admin as never, p, { reason: "수령 전 취소", requestedAt: "2026-11-04T09:00:00+09:00", refund: { method: "WECHAT", refundedAt: "2026-11-04T10:00:00+09:00" } });
+    expect(cp.order).toMatchObject({ status: "REFUNDED", refundAmount: 50_000, retainedAmount: 0, settleMonth: null });
+    expect(cp.order.refunds[0]).toMatchObject({ ruleCode: "SHOP_BEFORE_RECEIPT", amount: 50_000 });
+    expect(cp.order.splits.some((s) => s.kind === "ADJUSTMENT")).toBe(true);
+    expect(cp.order.splits.every((s) => s.month === null)).toBe(true);
+
+    // N: paid 10-20 (October), received 12-01 → December
+    const fn = await O.fulfilOrder(db, admin as never, orderN, { fulfilledAt: "2026-12-01T10:00:00+09:00" });
+    expect(fn.settleMonth).toBe("2026-12");
+    expect(fn.splits.every((s) => s.month === "2026-12")).toBe(true);
+    expect(await code(db.orderSplit.updateMany({ where: { orderId: orderN }, data: { month: "2026-11" } }))).toBe("IMMUTABLE_SPLIT"); // write-once
+
+    const closeAt = new Date("2027-01-02T00:00:00+09:00");
+    const nov2 = await ST.closeCommerceMonth(db, admin as never, { month: "2026-11" }, undefined, closeAt);
+    expect(nov2.statements).toEqual([]);
+    expect(nov2.awaitingFulfilment.orderCount).toBe(0);
+    const dec = await ST.closeCommerceMonth(db, admin as never, { month: "2026-12" }, undefined, closeAt);
+    const sts = dec.statements as St[];
+    expect(sts.map((x) => x.sellerId)).toEqual([seller1.id]);
+    expect(sts[0]).toMatchObject({ gross: 50_000, refunds: 0, deductionTotal: 5_500, net: 44_500, carryIn: 0, payable: 44_500, orderCount: 1, status: "CONFIRMED" });
+    expect(sts[0]!.payout).toMatchObject({ total: 44_500, dueDate: "2027-01-05" });
+
+    // refund after receipt dated in the closed December → negative adjustment in January
+    const janNow = new Date("2027-01-03T10:00:00+09:00");
+    const rn = await O.cancelOrder(db, admin as never, orderN, { reason: "하자", override: { refundAmount: 10_000, reason: "운영자 보상" }, refund: { method: "TRANSFER", refundedAt: "2026-12-20T10:00:00+09:00" } }, undefined, janNow);
+    expect(rn.order).toMatchObject({ status: "PARTIALLY_REFUNDED", settleMonth: "2026-12" });
+    const adj = rn.order.splits.filter((s) => s.kind === "ADJUSTMENT");
+    expect(adj.map((s) => [s.partyCode, s.amount, s.vatAmount, s.month])).toEqual([["PLATFORM", -1_000, -100, "2027-01"], ["SUPPLIER", -8_900, 0, "2027-01"]]);
+    expect((await db.payout.findUniqueOrThrow({ where: { id: sts[0]!.payout!.id } })).total).toBe(BigInt(44_500));
+    const jan = await ST.commerceMonthOverview(db, { month: "2027-01" }, janNow);
+    expect(jan.statements).toEqual([expect.objectContaining({ sellerId: seller1.id, gross: 0, refunds: 10_000, deductionTotal: -1_100, net: -8_900, carryIn: 0, payable: -8_900, status: "PREVIEW" })]);
+
+    // summary by settlement month: P never appears, N in December, its refund in January
+    const sum = await ST.commerceSummary(db, admin as never, { groupBy: "month", from: "2026-11", to: "2027-01" });
+    expect(sum.rows.map((r) => [r.key, r.gross, r.refunds])).toEqual([["2026-12", 50_000, 0], ["2027-01", 0, 10_000]]);
   });
 });

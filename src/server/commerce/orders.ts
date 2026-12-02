@@ -3,14 +3,21 @@
  *
  *  create  — from a SHOP / TOUR inquiry (customer, attributed QR store and assigned interpreter come from the inquiry)
  *            or directly. Freezes: unit price, product fee split version (+ party types, VAT rate, rounding, payees) and
- *            the refund policy in force. ORIGINAL order_splits are computed now (month null until paid).
+ *            the refund policy in force. ORIGINAL order_splits are computed now (month null until fulfilled).
  *  confirm — 결제 확인 (method / amount = order amount / paidAt / reference). Shop stock is taken here (409 OUT_OF_STOCK).
- *            Settlement month = KST month of paidAt, or the next month not yet closed.
+ *            No settlement month yet: the platform holds the customer's money until fulfilment ("결제 완료 · 이행 대기").
  *  fulfil  — shop: received by the customer (the KST day of receipt drives the refund rule); travel: service done.
+ *            Settlement month (owner decision 2026-12-05) = KST month of fulfilledAt, or the next month not yet closed;
+ *            written once on the ORIGINAL order_splits and orders.settle_month.
  *  close   — FULFILLED → CLOSED (no more cancellation except ADMIN override).
  *  cancel  — refund per the order's refund policy snapshot (or ADMIN override with reason). The retained amount is
- *            re-split with the same snapshot; ADJUSTMENT rows hold the deltas, in the refund's KST month (or the next
- *            open month when that month is already closed — paid records are never touched).
+ *            re-split with the same snapshot; ADJUSTMENT rows hold the deltas.
+ *            · after fulfilment: ADJUSTMENT rows go to the refund's KST month (or the next open month when that month is
+ *              already closed — paid records are never touched) = negative adjustment.
+ *            · before fulfilment (the cancellation ends the order): fully refunded → no month on any row (never in a
+ *              statement); something retained (travel cancellation fee, same-day cancellation, override) → ORIGINAL and
+ *              ADJUSTMENT rows get the KST month of the cancellation (refundedAt; requestedAt when nothing is refunded) or the next open month, and statements
+ *              show only the net (see statementTotals).
  */
 import { moneyToApi } from "@/lib/money";
 import { writeAudit } from "../audit";
@@ -370,12 +377,11 @@ export async function confirmPayment(db: Db, actor: Actor, id: string, body: unk
         if (u.count !== 1) throw new ApiError(409, "OUT_OF_STOCK", "재고가 부족합니다. 결제 확인 전에 재고를 확인하세요.");
         stockDeducted = o.qty;
       }
-      const month = await openCommerceMonth(tx, kstMonthOf(paidAt));
+      // no settlement month here: it is assigned at fulfilment (owner decision 2026-12-05)
       await guardedUpdate(tx, id, ["PENDING_PAYMENT"], {
-        status: "PAID", paymentMethod: b.method, paidAmount: b.amount, paidAt, paymentRef: b.reference ?? null, confirmedBy: actor.id, confirmedAt: now, stockDeducted, settleMonth: month,
+        status: "PAID", paymentMethod: b.method, paidAmount: b.amount, paidAt, paymentRef: b.reference ?? null, confirmedBy: actor.id, confirmedAt: now, stockDeducted,
       });
-      await tx.orderSplit.updateMany({ where: { orderId: id, kind: "ORIGINAL", month: null }, data: { month } });
-      await writeAudit(tx, { actor, action: "order.payment.confirm", targetType: "order", targetId: id, before: { status: o.status }, after: { status: "PAID", method: b.method, amount: b.amount, paidAt, reference: b.reference ?? null, settleMonth: month, stockDeducted }, ip });
+      await writeAudit(tx, { actor, action: "order.payment.confirm", targetType: "order", targetId: id, before: { status: o.status }, after: { status: "PAID", method: b.method, amount: b.amount, paidAt, reference: b.reference ?? null, stockDeducted }, ip });
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
   );
@@ -387,13 +393,20 @@ export async function fulfilOrder(db: Db, actor: Actor, id: string, body: unknow
   const b = fulfilSchema.parse(body ?? {});
   const at = b.fulfilledAt ? new Date(b.fulfilledAt) : now;
   assertNotFuture(at, now, "FULFILLED_AT_IN_FUTURE");
-  await db.$transaction(async (tx) => {
-    const o = await tx.order.findUnique({ where: { id }, select: { status: true } });
-    if (!o) throw notFound();
-    if (o.status !== "PAID") throw new ApiError(409, "ORDER_NOT_PAID", "결제 확인된 주문만 완료 처리할 수 있습니다.", { status: o.status });
-    await guardedUpdate(tx, id, ["PAID"], { status: "FULFILLED", fulfilledAt: at, fulfilledBy: actor.id });
-    await writeAudit(tx, { actor, action: "order.fulfil", targetType: "order", targetId: id, before: { status: o.status }, after: { status: "FULFILLED", fulfilledAt: at }, ip });
-  });
+  await db.$transaction(
+    async (tx) => {
+      const o = await tx.order.findUnique({ where: { id }, select: { status: true, paidAt: true } });
+      if (!o) throw notFound();
+      if (o.status !== "PAID") throw new ApiError(409, "ORDER_NOT_PAID", "결제 확인된 주문만 완료 처리할 수 있습니다.", { status: o.status });
+      if (o.paidAt && at.getTime() < o.paidAt.getTime()) throw new ApiError(400, "FULFILLED_BEFORE_PAID", "완료 시각이 결제 시각보다 앞설 수 없습니다.", { paidAt: o.paidAt.toISOString() });
+      // settlement month = KST month of fulfilment (next open month when already closed); written once
+      const month = await openCommerceMonth(tx, kstMonthOf(at));
+      await guardedUpdate(tx, id, ["PAID"], { status: "FULFILLED", fulfilledAt: at, fulfilledBy: actor.id, settleMonth: month });
+      await tx.orderSplit.updateMany({ where: { orderId: id, kind: "ORIGINAL", month: null }, data: { month } });
+      await writeAudit(tx, { actor, action: "order.fulfil", targetType: "order", targetId: id, before: { status: o.status }, after: { status: "FULFILLED", fulfilledAt: at, settleMonth: month }, ip });
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+  );
   return adminOrderView(db, id);
 }
 
@@ -524,17 +537,23 @@ export async function cancelOrder(db: Db, actor: Actor, id: string, body: unknow
       const target = computeCommerceSplit(o.feeSplitSnapshot as unknown as CommerceSnapshot, retainedAfter, o.qty).lines;
       const deltas = splitDeltas(o.splits, target);
       if (sumLines(deltas) !== -refund) throw new ApiError(500, "SPLIT_MISMATCH", "환불 배분 계산이 맞지 않습니다.");
-      const month = await openCommerceMonth(tx, kstMonthOf(refundedAt));
-      if (deltas.length) await tx.orderSplit.createMany({ data: deltas.map((l) => ({ orderId: id, ...lineCreate(l, { kind: "ADJUSTMENT", month, refundId: r.id }) })) });
+      // settlement month: after fulfilment → refund month (negative adjustment). Before fulfilment the cancellation ends
+      // the order: nothing retained → no month on any row (never in a statement); otherwise the retained net settles in
+      // the cancellation month (refundedAt; requestedAt when nothing is refunded, e.g. travel same-day cancellation).
+      const fulfilled = o.fulfilledAt !== null;
+      const monthAt = refund > ZERO ? refundedAt : requestedAt;
+      const month = fulfilled || retainedAfter > ZERO ? await openCommerceMonth(tx, kstMonthOf(monthAt)) : null;
       const totalRefund = o.refundAmount + refund;
       const status: OrderStatus = totalRefund === ZERO ? "CANCELLED" : totalRefund === o.paidAmount ? "REFUNDED" : "PARTIALLY_REFUNDED";
       await guardedUpdate(tx, id, [o.status], {
         status, refundAmount: totalRefund, refundedAt: refund > ZERO ? refundedAt : o.refundedAt, cancelledAt: now, cancelledBy: actor.id, cancelReason: b.reason,
-        stockDeducted: o.stockDeducted - restockedQty,
+        stockDeducted: o.stockDeducted - restockedQty, ...(!fulfilled && month ? { settleMonth: month } : {}),
       });
+      if (deltas.length) await tx.orderSplit.createMany({ data: deltas.map((l) => ({ orderId: id, ...lineCreate(l, { kind: "ADJUSTMENT", month, refundId: r.id }) })) });
+      if (!fulfilled && month) await tx.orderSplit.updateMany({ where: { orderId: id, kind: "ORIGINAL", month: null }, data: { month } });
       await writeAudit(tx, {
         actor, action: b.override ? "order.cancel.override" : "order.cancel", targetType: "order", targetId: id, before: { status: o.status, refundAmount: o.refundAmount },
-        after: { status, refund, computed: q.refundAmount, ruleCode: r.ruleCode, overrideReason: b.override?.reason ?? null, reason: b.reason, month, restockedQty, policySettingId: q.policy?.settingId ?? null }, ip,
+        after: { status, refund, computed: q.refundAmount, ruleCode: r.ruleCode, beforeFulfilment: !fulfilled,overrideReason: b.override?.reason ?? null, reason: b.reason, month, restockedQty, policySettingId: q.policy?.settingId ?? null }, ip,
       });
       return { refundId: r.id };
     },

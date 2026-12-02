@@ -61,7 +61,8 @@ export async function computeStoreStats(db: Db, storeId: string, p: Period, opts
     sharesNote: "정산 기준일: 대금 집행 완료일(집행 전 건은 계약일). estimated = 예상, confirmed = 지급 대상(대금 집행 완료), paid = 지급 완료",
   };
   if (opts.includeCommerce) {
-    // shop / travel orders of customers attributed to the store, by payment date (KST period); amount = paid − refunded
+    // shop / travel orders of customers attributed to the store, by payment date (KST period; sales statistics — the
+    // supplier settlement uses the fulfilment month instead, see commerce/settlement.ts); amount = paid − refunded
     const orders = await db.order.findMany({
       where: { storeId, paidAt: range, paidAmount: { not: null } },
       select: { category: true, paidAmount: true, refundAmount: true },

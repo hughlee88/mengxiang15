@@ -1,9 +1,17 @@
 /**
  * Commerce monthly settlement (HANDOFF 4장 6번: 판매자·여행사별 월 결산, 익월 payout.dueDay일 이전 지급, 환불·취소 반영).
  *
- * Basis: every order_splits row carries a settlement month — the KST month of the payment confirmation (paidAt) for
- * ORIGINAL rows and of the refund for ADJUSTMENT rows; a row whose month is already closed goes to the next open month,
- * so closed / paid records are never changed (a refund after a paid month = negative adjustment next month).
+ * Basis (owner decision 2026-12-05): the settlement month is the KST month in which the order is FULFILLED (travel:
+ * service done / shop: received by the customer), NOT the payment month. The platform keeps the customer's money from
+ * payment until then; paid-but-unfulfilled orders are in no statement (overview: "결제 완료 · 이행 대기" with totals).
+ *  - ORIGINAL rows get the month at fulfilment; ADJUSTMENT rows of a refund after fulfilment get the KST month of the
+ *    refund. A month already closed → the next open month, so closed / paid records are never changed (a refund after
+ *    a closed month = negative adjustment in the next open month). The month is written once (DB trigger).
+ *  - refund before fulfilment (ends the order): full refund → no month on any row, never in a statement; partial /
+ *    zero refund → ORIGINAL + ADJUSTMENT rows in the cancellation month, shown as net only (gross = retained amount,
+ *    refunds = 0 for that order).
+ *  - The admin store stats commerce section (stores/stats.ts) stays on the payment date (sales statistics) — a sale
+ *    can therefore appear there in an earlier month than in the supplier statement.
  *
  * closeCommerceMonth(M) picks every row with month ≤ M not yet in a statement:
  *  - per supplier (seller user / agency) one statement: gross (payments) − refunds − deductions (other parties' fees +
@@ -34,9 +42,12 @@ const ZERO = BigInt(0);
 
 const rowInclude = {
   partyType: { select: { code: true, nameKo: true, resolver: true, sort: true } },
-  order: { select: { id: true, sellerType: true, sellerId: true, paidAmount: true } },
+  order: { select: { id: true, sellerType: true, sellerId: true, paidAmount: true, fulfilledAt: true } },
 } satisfies Prisma.OrderSplitInclude;
 type Row = Prisma.OrderSplitGetPayload<{ include: typeof rowInclude }>;
+
+/** ADJUSTMENT row of a refund before fulfilment (the order was never fulfilled) — shown as net, not as a refund */
+const preFulfilmentAdj = (r: Pick<Row, "kind" | "order">) => r.kind === "ADJUSTMENT" && r.order.fulfilledAt === null;
 
 export interface StatementTotals {
   gross: bigint;
@@ -48,7 +59,10 @@ export interface StatementTotals {
   lateRows: number;
 }
 
-/** Pure: statement figures of a set of rows (one supplier). gross − refunds − deductionTotal = net (asserted). */
+/**
+ * Pure: statement figures of a set of rows (one supplier). gross − refunds − deductionTotal = net (asserted).
+ * Refunds before fulfilment are netted into gross (net effect only); refunds after fulfilment are shown as refunds.
+ */
 export function statementTotals(rows: readonly Row[], month: string): StatementTotals {
   let gross = ZERO;
   let adj = ZERO;
@@ -57,7 +71,8 @@ export function statementTotals(rows: readonly Row[], month: string): StatementT
   const deductions: StatementTotals["deductions"] = {};
   for (const r of rows) {
     if (r.kind === "ORIGINAL" && r.isSupplierRemainder) gross += r.base;
-    if (r.kind === "ADJUSTMENT") adj += r.amount + r.vatAmount;
+    if (preFulfilmentAdj(r)) gross += r.amount + r.vatAmount;
+    else if (r.kind === "ADJUSTMENT") adj += r.amount + r.vatAmount;
     if (r.isSupplierRemainder) net += r.amount;
     else {
       const d = deductions[r.partyTypeId] ?? { code: r.partyType.code, nameKo: r.partyType.nameKo, amount: ZERO, vatAmount: ZERO };
@@ -194,7 +209,7 @@ export async function closeCommerceMonth(db: Db, actor: Actor, body: unknown, ip
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
   );
-  return { ...(await commerceMonthOverview(db, { month })), removedPayouts: res.removedPayouts, removedStatements: res.removedStatements, dueDateWeekend: due.weekend, dueDateNote: due.note };
+  return { ...(await commerceMonthOverview(db, { month }, now)), removedPayouts: res.removedPayouts, removedStatements: res.removedStatements, dueDateWeekend: due.weekend, dueDateNote: due.note };
 }
 
 const payoutSelect = { id: true, partyTypeId: true, accountKind: true, accountId: true, month: true, seq: true, total: true, dueDate: true, status: true, paidAt: true, paidBy: true, bankRef: true, memo: true, partyType: { select: { code: true, nameKo: true } } } satisfies Prisma.PayoutSelect;
@@ -218,8 +233,49 @@ function statementView(s: StatementRow, names: Map<string, string>) {
   };
 }
 
-/** GET /api/admin/commerce/settlement?month=YYYY-MM — closing, statements (stored, or a live preview while open), payouts */
-export async function commerceMonthOverview(db: Db, q: unknown) {
+/**
+ * "결제 완료 · 이행 대기": orders paid by the end of `month` that are still PAID now (not fulfilled, not cancelled). They
+ * are in no statement yet — the platform holds the money until fulfilment (then: the fulfilment month's statement).
+ */
+export async function awaitingFulfilment(db: Db | Tx, month: string, now = new Date()) {
+  const { end } = kstMonthRange(month);
+  const orders = await db.order.findMany({
+    where: { status: "PAID", paidAt: { not: null, lt: end } },
+    select: { id: true, orderNo: true, kind: true, category: true, sellerType: true, sellerId: true, paidAt: true, paidAmount: true, serviceDate: true },
+    orderBy: [{ paidAt: "asc" }, { orderNo: "asc" }],
+  });
+  const names = await accountNames(db, orders.map((o) => supplierPayee(o.sellerType, o.sellerId)));
+  const nameOf = (t: SellerType, id: string | null) => {
+    const p = supplierPayee(t, id);
+    return p.accountId ? (names.get(`${p.accountKind}:${p.accountId}`) ?? null) : "플랫폼 직접 판매";
+  };
+  const by = new Map<string, { sellerType: SellerType; sellerId: string | null; orderCount: number; paidTotal: bigint }>();
+  for (const o of orders) {
+    const k = supplierKey(o.sellerType, o.sellerId);
+    const x = by.get(k) ?? { sellerType: o.sellerType, sellerId: o.sellerId, orderCount: 0, paidTotal: ZERO };
+    x.orderCount += 1;
+    x.paidTotal += o.paidAmount ?? ZERO;
+    by.set(k, x);
+  }
+  return {
+    label: "결제 완료 · 이행 대기",
+    asOf: now.toISOString(),
+    note: "이 달 말까지 결제가 확인됐고 지금도 이행(쇼핑: 고객 수령 / 여행: 이용 완료) 전인 주문입니다. 어느 정산서에도 들어가지 않으며, 이행된 달(한국 시간)의 정산에 들어갑니다. 그때까지 대금은 플랫폼이 보관합니다. 이행 전 전액 환불되면 정산에 나타나지 않습니다.",
+    orderCount: orders.length,
+    paidTotal: moneyToApi(orders.reduce((a, o) => a + (o.paidAmount ?? ZERO), ZERO)),
+    bySupplier: [...by.values()].map((x) => ({ sellerType: x.sellerType, sellerId: x.sellerId, sellerName: nameOf(x.sellerType, x.sellerId), orderCount: x.orderCount, paidTotal: moneyToApi(x.paidTotal) })),
+    orders: orders.map((o) => ({
+      id: o.id, orderNo: o.orderNo, kind: o.kind, category: o.category, sellerType: o.sellerType, sellerId: o.sellerId, sellerName: nameOf(o.sellerType, o.sellerId),
+      paidAt: o.paidAt!.toISOString(), paidAmount: moneyToApi(o.paidAmount), serviceDate: o.serviceDate ? o.serviceDate.toISOString().slice(0, 10) : null,
+    })),
+  };
+}
+
+/**
+ * GET /api/admin/commerce/settlement?month=YYYY-MM — closing, statements (stored, or a live preview while open), payouts,
+ * and the paid-but-unfulfilled orders (awaitingFulfilment, not in any statement).
+ */
+export async function commerceMonthOverview(db: Db, q: unknown, now = new Date()) {
   const month = assertMonth(monthQuery.parse(q).month);
   const closing = await db.commerceClosing.findUnique({ where: { month } });
   const [stmts, payouts] = closing
@@ -256,13 +312,15 @@ export async function commerceMonthOverview(db: Db, q: unknown) {
     statements: closing ? stmts.map((s) => statementView(s, names)) : preview,
     payouts: payouts.map((p) => payoutView(p, names)),
     totals: { all: moneyToApi(sum()), pending: moneyToApi(sum("PENDING")), paid: moneyToApi(sum("PAID")) },
+    awaitingFulfilment: await awaitingFulfilment(db, month, now),
   };
 }
 
 /**
  * GET /api/admin/commerce/settlement/summary?groupBy=month|supplier&from=YYYY-MM&to=YYYY-MM — by settlement month of the
- * rows: gross, refunds, fees per party (+VAT), supplier net, platform revenue (platform-resolver fees + platform-sold
- * remainders), ad fees (PAID partner invoices of the month, month grouping only).
+ * rows (= fulfilment month; paid-but-unfulfilled orders are not included): gross, refunds, fees per party (+VAT),
+ * supplier net, platform revenue (platform-resolver fees + platform-sold remainders), ad fees (PAID partner invoices of
+ * the month, month grouping only). Refunds before fulfilment are netted into gross, as in the statements.
  */
 export async function commerceSummary(db: Db, actor: Actor, q: unknown) {
   if (!can(actor.role, "orders:manage")) throw forbidden();
@@ -281,7 +339,8 @@ export async function commerceSummary(db: Db, actor: Actor, q: unknown) {
     const x = b.groupBy === "month" ? g(r.month!) : g(supplierKey(r.order.sellerType, r.order.sellerId), { sellerType: r.order.sellerType, sellerId: r.order.sellerId });
     x.orders.add(r.orderId);
     if (r.kind === "ORIGINAL" && r.isSupplierRemainder) x.gross += r.base;
-    if (r.kind === "ADJUSTMENT") x.refunds -= r.amount + r.vatAmount;
+    if (preFulfilmentAdj(r)) x.gross += r.amount + r.vatAmount;
+    else if (r.kind === "ADJUSTMENT") x.refunds -= r.amount + r.vatAmount;
     const platformSold = r.order.sellerType === "PLATFORM";
     if (r.isSupplierRemainder) {
       if (platformSold) x.platformRevenue += r.amount;

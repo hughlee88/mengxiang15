@@ -27,7 +27,7 @@ export async function supplierOwnSettlement(db: Db, actor: Actor, q: unknown, no
   if (!can(actor.role, "commerce:settlement_own")) throw forbidden();
   const p = parsePeriod(ownQuery.parse(q), now);
   const months = { gte: kstMonthOf(p.start), lte: kstMonthOf(new Date(p.end.getTime() - 1)) };
-  const note = `금액은 원 단위 정수입니다. 정산 월 = 결제 확인(또는 환불) 시각의 한국 시간 월, 이미 결산한 달이면 다음 달. 조회 기준 ${kstDateOf(now)}.`;
+  const note = `금액은 원 단위 정수입니다. 정산 월 = 이행 완료(쇼핑: 고객 수령 / 여행: 이용 완료) 시각의 한국 시간 월(이행 후 환불은 환불 시각의 월), 이미 결산한 달이면 다음 달. 결제됐지만 이행 전인 주문은 정산 전(settleMonth 없음)이며, 주문 목록은 결제일 기준입니다. 조회 기준 ${kstDateOf(now)}.`;
 
   if (actor.role === "ADVERTISER") {
     if (!actor.partnerId) throw forbidden();

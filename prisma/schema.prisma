@@ -1393,7 +1393,8 @@ model Order {
   cancelledAt          DateTime?      @map("cancelled_at")
   cancelledBy          String?        @map("cancelled_by")
   cancelReason         String?        @map("cancel_reason")
-  /// YYYY-MM: KST month of paidAt (sales month)
+  /// YYYY-MM settlement month (= ORIGINAL order_splits.month): KST month of fulfilment, or of a cancellation before
+  /// fulfilment that retained money; null while paid but not fulfilled. Sales statistics use paidAt instead.
   settleMonth          String?        @map("settle_month")
   /// supplier statement that first included the payment
   settlementId         String?        @map("settlement_id")
@@ -1466,8 +1467,9 @@ model OrderSplit {
   vatAmount           BigInt         @default(0) @map("vat_amount")
   isSupplierRemainder Boolean        @default(false) @map("is_supplier_remainder")
   sort                Int            @default(0)
-  /// YYYY-MM settlement month (KST month of payment / refund; moved to the next open month when that month is
-  /// already closed). null until the order is paid.
+  /// YYYY-MM settlement month, written once: ORIGINAL = KST month of fulfilment; ADJUSTMENT = KST month of the refund
+  /// (after fulfilment) — moved to the next open month when that month is already closed. Refund before fulfilment:
+  /// null on every row when fully refunded, else the cancellation month. null until then (paid ≠ settled).
   month               String?
   /// supplier statement (seller_settlements) that included the row
   settlementId        String?        @map("settlement_id")
