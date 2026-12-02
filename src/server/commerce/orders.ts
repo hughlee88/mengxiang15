@@ -8,7 +8,11 @@
  *            No settlement month yet: the platform holds the customer's money until fulfilment ("결제 완료 · 이행 대기").
  *  fulfil  — shop: received by the customer (the KST day of receipt drives the refund rule); travel: service done.
  *            Settlement month (owner decision 2026-12-05) = KST month of fulfilledAt, or the next month not yet closed;
- *            written once on the ORIGINAL order_splits and orders.settle_month.
+ *            written once on the ORIGINAL order_splits and orders.settle_month. fulfilmentType NORMAL.
+ *  no-show — travel only (owner decision): PAID and the service date (KST) has passed → FULFILLED with fulfilmentType
+ *            NO_SHOW, nothing refunded (the payment is the agency's sale). Settlement month = KST month of the SERVICE
+ *            DATE (next open month when closed), not the month it was processed. A later ADMIN override refund follows
+ *            the "after fulfilment" rule below.
  *  close   — FULFILLED → CLOSED (no more cancellation except ADMIN override).
  *  cancel  — refund per the order's refund policy snapshot (or ADMIN override with reason). The retained amount is
  *            re-split with the same snapshot; ADJUSTMENT rows hold the deltas.
@@ -17,7 +21,8 @@
  *            · before fulfilment (the cancellation ends the order): fully refunded → no month on any row (never in a
  *              statement); something retained (travel cancellation fee, same-day cancellation, override) → ORIGINAL and
  *              ADJUSTMENT rows get the KST month of the cancellation (refundedAt; requestedAt when nothing is refunded) or the next open month, and statements
- *              show only the net (see statementTotals).
+ *              show only the net (see statementTotals). Exception: a travel order cancelled after its service date
+ *              (= a no-show handled by ADMIN override with a partial refund) uses the service date's month instead.
  */
 import { moneyToApi } from "@/lib/money";
 import { writeAudit } from "../audit";
@@ -31,8 +36,8 @@ import { kstMonthOf, nextMonth } from "../settlement/months";
 import { buildProductFeeSplitSnapshot, getProductSplitAt } from "../settlement/product-fee-splits";
 import { getFeeRuleVersionAt } from "../settlement/fee-rules";
 import { parsePeriod } from "../stores/stats";
-import { evaluateShop, evaluateTravel, type RefundEvaluation, type RefundPolicySnapshot, type ShopRefundRule, type TravelTier } from "./refund-rules";
-import { cancelSchema, confirmPaymentSchema, fulfilSchema, orderCreateSchema, orderListQuery, refundQuoteSchema } from "./schemas";
+import { evaluateShop, evaluateTravel, serviceDatePassed, serviceMonth, type RefundEvaluation, type RefundPolicySnapshot, type ShopRefundRule, type TravelTier } from "./refund-rules";
+import { cancelSchema, confirmPaymentSchema, fulfilSchema, noShowSchema, orderCreateSchema, orderListQuery, refundQuoteSchema } from "./schemas";
 import { computeCommerceSplit, refundOf, splitDeltas, sumLines, type CommerceSnapshot, type PayeeRef, type SplitLine } from "./split";
 
 type DbLike = Db | Tx;
@@ -108,6 +113,9 @@ function serializeAdminOrder(o: OrderFull, names: Map<string, string>) {
       ? { method: o.paymentMethod, amount: moneyToApi(o.paidAmount), paidAt: iso(o.paidAt), reference: o.paymentRef, confirmedBy: o.confirmedBy, confirmedAt: iso(o.confirmedAt) }
       : null,
     fulfilledAt: iso(o.fulfilledAt),
+    /** NORMAL | NO_SHOW (null until fulfilled) */
+    fulfilmentType: o.fulfilmentType,
+    fulfilmentNote: o.fulfilmentNote,
     closedAt: iso(o.closedAt),
     cancelledAt: iso(o.cancelledAt),
     cancelReason: o.cancelReason,
@@ -401,9 +409,39 @@ export async function fulfilOrder(db: Db, actor: Actor, id: string, body: unknow
       if (o.paidAt && at.getTime() < o.paidAt.getTime()) throw new ApiError(400, "FULFILLED_BEFORE_PAID", "완료 시각이 결제 시각보다 앞설 수 없습니다.", { paidAt: o.paidAt.toISOString() });
       // settlement month = KST month of fulfilment (next open month when already closed); written once
       const month = await openCommerceMonth(tx, kstMonthOf(at));
-      await guardedUpdate(tx, id, ["PAID"], { status: "FULFILLED", fulfilledAt: at, fulfilledBy: actor.id, settleMonth: month });
+      await guardedUpdate(tx, id, ["PAID"], { status: "FULFILLED", fulfilledAt: at, fulfilledBy: actor.id, fulfilmentType: "NORMAL", settleMonth: month });
       await tx.orderSplit.updateMany({ where: { orderId: id, kind: "ORIGINAL", month: null }, data: { month } });
       await writeAudit(tx, { actor, action: "order.fulfil", targetType: "order", targetId: id, before: { status: o.status }, after: { status: "FULFILLED", fulfilledAt: at, settleMonth: month }, ip });
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+  );
+  return adminOrderView(db, id);
+}
+
+/**
+ * POST /api/admin/orders/:id/no-show {note?} — travel: the customer did not appear. No refund (rules); the payment becomes
+ * the agency's sale. Allowed for PAID travel orders whose service date (KST) has passed. Settlement month = KST month of
+ * the service date, or the next open month when that month is already closed.
+ */
+export async function noShowOrder(db: Db, actor: Actor, id: string, body: unknown, ip?: string, now = new Date()) {
+  const b = noShowSchema.parse(body ?? {});
+  await db.$transaction(
+    async (tx) => {
+      const o = await tx.order.findUnique({ where: { id }, select: { status: true, kind: true, serviceDate: true } });
+      if (!o) throw notFound();
+      if (o.kind !== "TRAVEL") throw new ApiError(409, "NO_SHOW_TRAVEL_ONLY", "노쇼 처리는 여행 주문에만 할 수 있습니다.", { kind: o.kind });
+      if (o.status !== "PAID") throw new ApiError(409, "ORDER_NOT_PAID", "결제 확인된(이용 전) 주문만 노쇼 처리할 수 있습니다.", { status: o.status });
+      if (!o.serviceDate) throw new ApiError(409, "SERVICE_DATE_MISSING", "여행 이용일이 없는 주문입니다.");
+      if (!serviceDatePassed(o.serviceDate, now))
+        throw new ApiError(409, "SERVICE_DATE_NOT_PASSED", "이용일(한국 시간)이 지난 뒤에만 노쇼 처리할 수 있습니다.", { serviceDate: day(o.serviceDate) });
+      const month = await openCommerceMonth(tx, serviceMonth(o.serviceDate));
+      const note = b.note ? b.note : null;
+      await guardedUpdate(tx, id, ["PAID"], { status: "FULFILLED", fulfilledAt: now, fulfilledBy: actor.id, fulfilmentType: "NO_SHOW", fulfilmentNote: note, settleMonth: month });
+      await tx.orderSplit.updateMany({ where: { orderId: id, kind: "ORIGINAL", month: null }, data: { month } });
+      await writeAudit(tx, {
+        actor, action: "order.no_show", targetType: "order", targetId: id, before: { status: o.status },
+        after: { status: "FULFILLED", fulfilmentType: "NO_SHOW", fulfilledAt: now, serviceDate: day(o.serviceDate), settleMonth: month, note }, ip,
+      });
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
   );
@@ -540,9 +578,13 @@ export async function cancelOrder(db: Db, actor: Actor, id: string, body: unknow
       // settlement month: after fulfilment → refund month (negative adjustment). Before fulfilment the cancellation ends
       // the order: nothing retained → no month on any row (never in a statement); otherwise the retained net settles in
       // the cancellation month (refundedAt; requestedAt when nothing is refunded, e.g. travel same-day cancellation).
+      // travel cancelled after its service date (no-show handled by override): the retained net settles in the service
+      // date's month like an explicit no-show — not in the refund month (QA)
       const fulfilled = o.fulfilledAt !== null;
       const monthAt = refund > ZERO ? refundedAt : requestedAt;
-      const month = fulfilled || retainedAfter > ZERO ? await openCommerceMonth(tx, kstMonthOf(monthAt)) : null;
+      const afterService = !fulfilled && o.kind === "TRAVEL" && o.serviceDate !== null && serviceDatePassed(o.serviceDate, requestedAt);
+      const baseMonth = afterService ? serviceMonth(o.serviceDate!) : kstMonthOf(monthAt);
+      const month = fulfilled || retainedAfter > ZERO ? await openCommerceMonth(tx, baseMonth) : null;
       const totalRefund = o.refundAmount + refund;
       const status: OrderStatus = totalRefund === ZERO ? "CANCELLED" : totalRefund === o.paidAmount ? "REFUNDED" : "PARTIALLY_REFUNDED";
       await guardedUpdate(tx, id, [o.status], {
@@ -553,7 +595,7 @@ export async function cancelOrder(db: Db, actor: Actor, id: string, body: unknow
       if (!fulfilled && month) await tx.orderSplit.updateMany({ where: { orderId: id, kind: "ORIGINAL", month: null }, data: { month } });
       await writeAudit(tx, {
         actor, action: b.override ? "order.cancel.override" : "order.cancel", targetType: "order", targetId: id, before: { status: o.status, refundAmount: o.refundAmount },
-        after: { status, refund, computed: q.refundAmount, ruleCode: r.ruleCode, beforeFulfilment: !fulfilled,overrideReason: b.override?.reason ?? null, reason: b.reason, month, restockedQty, policySettingId: q.policy?.settingId ?? null }, ip,
+        after: { status, refund, computed: q.refundAmount, ruleCode: r.ruleCode, beforeFulfilment: !fulfilled, afterService, overrideReason: b.override?.reason ?? null, reason: b.reason, month, restockedQty, policySettingId: q.policy?.settingId ?? null }, ip,
       });
       return { refundId: r.id };
     },

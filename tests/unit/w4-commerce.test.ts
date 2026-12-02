@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { computeCommerceSplit, refundOf, splitDeltas, sumLines, UNRESOLVED_TO_PLATFORM, type CommerceSnapshot } from "@/server/commerce/split";
-import { evaluateShop, evaluateTravel, kstDay } from "@/server/commerce/refund-rules";
+import { evaluateShop, evaluateTravel, kstDay, serviceDatePassed, serviceMonth } from "@/server/commerce/refund-rules";
 import { parseSettingValue } from "@/server/settings";
 
 const n = (x: number) => BigInt(x);
@@ -137,5 +137,19 @@ describe("refund rules (KST calendar days)", () => {
     expect(parseSettingValue("refund.shop", { fullRefundSameDayUnopened: true, otherwise: "none", beforeReceipt: "full" })).toBeTruthy();
     expect(() => parseSettingValue("refund.shop", { fullRefundSameDayUnopened: true, otherwise: "partial", beforeReceipt: "full" })).toThrow();
     expect(() => parseSettingValue("commerce.rounding", { mode: "FLOOR", unit: 0 })).toThrow();
+  });
+});
+
+describe("travel no-show: service date passed (KST) + settlement base month", () => {
+  const sd = new Date("2026-12-31T00:00:00.000Z"); // @db.Date 2026-12-31
+  it("passed only from the KST day after the service date", () => {
+    expect(serviceDatePassed(sd, new Date("2026-12-31T23:59:59+09:00"))).toBe(false); // service day itself
+    expect(serviceDatePassed(sd, new Date("2027-01-01T00:00:00+09:00"))).toBe(true);
+    expect(serviceDatePassed(sd, new Date("2026-12-31T15:00:00Z"))).toBe(true); // = 2027-01-01 00:00 KST
+    expect(serviceDatePassed(sd, new Date("2026-12-31T14:59:59Z"))).toBe(false);
+  });
+  it("base month = month of the service date (not of processing)", () => {
+    expect(serviceMonth(sd)).toBe("2026-12");
+    expect(serviceMonth(new Date("2027-01-01T00:00:00.000Z"))).toBe("2027-01");
   });
 });

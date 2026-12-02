@@ -43,6 +43,8 @@ export const confirmPaymentSchema = z
 
 export const fulfilSchema = z.object({ fulfilledAt: iso.optional() }).strict();
 
+export const noShowSchema = z.object({ note: z.string().trim().max(500).optional() }).strict();
+
 export const refundQuoteSchema = z.object({ requestedAt: iso.optional(), unopened: z.boolean().optional() }).strict();
 
 export const cancelSchema = z

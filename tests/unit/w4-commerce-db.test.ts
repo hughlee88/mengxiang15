@@ -474,4 +474,61 @@ d("W4 commerce (DB)", () => {
     const sum = await ST.commerceSummary(db, admin as never, { groupBy: "month", from: "2026-11", to: "2027-01" });
     expect(sum.rows.map((r) => [r.key, r.gross, r.refunds])).toEqual([["2026-12", 50_000, 0], ["2027-01", 0, 10_000]]);
   });
+  it("travel no-show: service date passed only; settles in the service date's month (closed → next open); override refund after → refund month; cancel+override after service → service month", async () => {
+    const travelOrder = async (serviceDate: string) => {
+      const id = (await O.createOrder(db, admin as never, { kind: "TRAVEL", itemId: "seed_travel_1", qty: 2, serviceDate, userId: customer.id })).order.id;
+      await pay(id, "2026-11-25T10:00:00+09:00", 178_000);
+      return id;
+    };
+    // A: service 2027-01-15, processed in February → January (open)
+    const a = await travelOrder("2027-01-15");
+    expect(await code(O.noShowOrder(db, admin as never, a, {}, undefined, new Date("2027-01-14T10:00:00+09:00")))).toBe("SERVICE_DATE_NOT_PASSED");
+    expect(await code(O.noShowOrder(db, admin as never, a, {}, undefined, new Date("2027-01-15T23:59:00+09:00")))).toBe("SERVICE_DATE_NOT_PASSED"); // service day
+    const febNow = new Date("2027-02-03T10:00:00+09:00");
+    const na = await O.noShowOrder(db, admin as never, a, { note: "현장 미도착" }, undefined, febNow);
+    expect(na).toMatchObject({ status: "FULFILLED", fulfilmentType: "NO_SHOW", fulfilmentNote: "현장 미도착", settleMonth: "2027-01", refundAmount: 0, retainedAmount: 178_000 });
+    expect(na.splits.every((s) => s.kind === "ORIGINAL" && s.month === "2027-01")).toBe(true);
+    expect(await code(O.noShowOrder(db, admin as never, a, {}, undefined, febNow))).toBe("ORDER_NOT_PAID");
+    const audit = await db.auditLog.findFirstOrThrow({ where: { targetId: a, action: "order.no_show" } });
+    expect(audit.actorId).toBe(admin.id);
+    // customer mypage: completed + noShow flag
+    const mine = (await ME.myOrders(db, customer, {})).items.find((x) => x.orderNo === na.orderNo)!;
+    expect(mine).toMatchObject({ status: "FULFILLED", noShow: true });
+
+    // override refund after the no-show → existing "refund after fulfilment" rule: negative adjustment in the refund month
+    const marNow = new Date("2027-03-02T10:00:00+09:00");
+    expect(await code(O.cancelOrder(db, admin as never, a, { reason: "노쇼 환불 요청" }, undefined, marNow))).toBe("NOT_CANCELLABLE");
+    const ra = await O.cancelOrder(db, admin as never, a, { reason: "노쇼 환불 요청", override: { refundAmount: 78_000, reason: "운영자 예외" }, refund: { method: "TRANSFER" } }, undefined, marNow);
+    expect(ra.order).toMatchObject({ status: "PARTIALLY_REFUNDED", fulfilmentType: "NO_SHOW", settleMonth: "2027-01", retainedAmount: 100_000 });
+    expect(ra.order.splits.filter((s) => s.kind === "ORIGINAL").every((s) => s.month === "2027-01")).toBe(true);
+    const adj = ra.order.splits.filter((s) => s.kind === "ADJUSTMENT");
+    expect(adj.length).toBeGreaterThan(0);
+    expect(adj.every((s) => s.month === "2027-03")).toBe(true);
+    expect(adj.reduce((t, s) => t + s.amount + s.vatAmount, 0)).toBe(-78_000);
+
+    // B: service in a closed month (2026-12, closed above; 2027-01 open) → next open month
+    const b = await travelOrder("2026-12-10");
+    const nb = await O.noShowOrder(db, admin as never, b, {}, undefined, febNow);
+    expect(nb).toMatchObject({ fulfilmentType: "NO_SHOW", settleMonth: "2027-01" });
+
+    // shop orders / unpaid orders cannot be no-shows
+    const unpaid = (await O.createOrder(db, admin as never, { kind: "TRAVEL", itemId: "seed_travel_1", qty: 2, serviceDate: "2027-01-05" })).order.id;
+    expect(await code(O.noShowOrder(db, admin as never, unpaid, {}, undefined, febNow))).toBe("ORDER_NOT_PAID");
+    const shop = (await O.createOrder(db, admin as never, { kind: "SHOP", itemId: BASIS_ITEM })).order.id;
+    expect(await code(O.noShowOrder(db, admin as never, shop, {}, undefined, febNow))).toBe("NO_SHOW_TRAVEL_ONLY");
+    // normal fulfilment is recorded as NORMAL
+    const c0 = await travelOrder("2027-01-20");
+    expect((await O.fulfilOrder(db, admin as never, c0, {}, undefined, febNow)).fulfilmentType).toBe("NORMAL");
+    await expect(db.order.update({ where: { id: unpaid }, data: { fulfilmentType: "NORMAL" } })).rejects.toThrow(/orders_fulfilment_type_check/);
+
+    // C: no-show handled by cancel + override partial refund (not fulfilled) → the service date's month, not the refund month
+    const c = await travelOrder("2027-01-22");
+    const rc = await O.cancelOrder(db, admin as never, c, { reason: "노쇼", override: { refundAmount: 50_000, reason: "부분 환불 합의" }, refund: { method: "WECHAT" } }, undefined, marNow);
+    expect(rc.order).toMatchObject({ status: "PARTIALLY_REFUNDED", settleMonth: "2027-01", retainedAmount: 128_000, fulfilmentType: null });
+    expect(rc.order.splits.every((s) => s.month === "2027-01")).toBe(true);
+    // … and a cancellation before the service date still uses the cancellation month
+    const e = await travelOrder("2027-04-20");
+    const re = await O.cancelOrder(db, admin as never, e, { reason: "고객 사정", requestedAt: "2027-03-01T10:00:00+09:00", override: { refundAmount: 100_000, reason: "협의" }, refund: { method: "WECHAT" } }, undefined, marNow);
+    expect(re.order.settleMonth).toBe("2027-03");
+  });
 });

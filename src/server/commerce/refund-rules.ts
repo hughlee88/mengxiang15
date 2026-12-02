@@ -58,6 +58,16 @@ export function dateDay(d: Date): number {
   return Math.floor(d.getTime() / DAY_MS);
 }
 
+/** travel: the KST calendar date of `at` is after the service date (the service day itself has not passed yet) */
+export function serviceDatePassed(serviceDate: Date, at: Date): boolean {
+  return kstDay(at) > dateDay(serviceDate);
+}
+
+/** YYYY-MM of a @db.Date service date (a KST calendar date stored as UTC midnight) */
+export function serviceMonth(serviceDate: Date): string {
+  return serviceDate.toISOString().slice(0, 7);
+}
+
 export function evaluateTravel(tiers: readonly TravelTier[], serviceDate: Date, requestedAt: Date): RefundEvaluation {
   const daysBefore = dateDay(serviceDate) - kstDay(requestedAt);
   if (daysBefore < 0) return { ruleCode: "TRAVEL_AFTER_SERVICE", cancellable: false, refundBp: 0, daysBefore, tier: null, note: "이용일이 지나 취소할 수 없습니다 (운영자 예외 처리만 가능)." };

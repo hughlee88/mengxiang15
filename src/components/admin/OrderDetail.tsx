@@ -10,12 +10,12 @@ import { fmtDateKst, fmtDateTime } from "./labels";
 import { OrderDialog } from "./OrderDialog";
 import {
   CATEGORY_KO, ORDER_KIND_KO, ORDER_STATUS_BD, ORDER_STATUS_KO, PAY_METHODS, PAY_METHOD_KO, PAYOUT_STATUS_KO, RULE_CODE_KO, SELLER_TYPE_KO, SPLIT_KIND_KO,
-  kstLocalInput, kstLocalToIso, parseWon, refundBpKo, refundPolicyLines, won, type RefundPolicyView,
+  kstLocalInput, kstLocalToIso, kstToday, parseWon, refundBpKo, refundPolicyLines, won, type RefundPolicyView,
 } from "./OrderLabels";
 
 export type OrderView = Awaited<ReturnType<typeof adminOrderView>>;
 type Quote = Awaited<ReturnType<typeof refundQuote>>;
-type Dlg = null | "pay" | "fulfil" | "close" | "cancel";
+type Dlg = null | "pay" | "fulfil" | "noshow" | "close" | "cancel";
 
 
 /** 주문 상세: 결제 확인 · 이행 완료 · 종료 · 취소/환불(규정 계산 → 운영자 예외) · 배분(ORIGINAL/ADJUSTMENT) · 환불 이력. */
@@ -63,6 +63,9 @@ export function OrderDetail({ id }: { id: string }) {
   const shop = o.kind === "SHOP";
   const policy = o.refundPolicy as unknown as (RefundPolicyView & { effectiveFrom?: string; settingId?: string }) | null;
   const cancellableState = ["PENDING_PAYMENT", "PAID", "FULFILLED", "CLOSED"].includes(o.status);
+  // server re-checks: PAID travel order whose service date (KST) has passed
+  const noShowEligible = o.kind === "TRAVEL" && o.status === "PAID" && !!o.serviceDate && o.serviceDate < kstToday();
+  const noShow = o.fulfilmentType === "NO_SHOW";
 
   return (
     <>
@@ -71,6 +74,7 @@ export function OrderDetail({ id }: { id: string }) {
         <div>
           <h1 style={{ fontSize: 20, margin: "0 0 4px" }}>
             {o.orderNo} <span className={`bd ${ORDER_STATUS_BD[o.status] ?? ""}`}>{ORDER_STATUS_KO[o.status] ?? o.status}</span>
+            {noShow && <> <span className="bd">노쇼</span></>}
           </h1>
           <div><b>{o.itemTitle || "(제목 없음)"}</b> <span className="fine">· {ORDER_KIND_KO[o.kind]} · {CATEGORY_KO[o.category] ?? o.category}</span></div>
           <div className="fine">
@@ -81,6 +85,7 @@ export function OrderDetail({ id }: { id: string }) {
         <div className="acts-row">
           {o.status === "PENDING_PAYMENT" && <button className="mini pri" onClick={() => setDlg("pay")}>결제 확인</button>}
           {o.status === "PAID" && <button className="mini pri" onClick={() => setDlg("fulfil")}>{shop ? "고객 수령 처리" : "이용 완료 처리"}</button>}
+          {noShowEligible && <button className="mini" onClick={() => setDlg("noshow")}>노쇼 처리</button>}
           {o.status === "FULFILLED" && <button className="mini" onClick={() => setDlg("close")}>주문 종료</button>}
           {cancellableState && (
             <button className="mini acc" onClick={() => setDlg("cancel")}>{o.status === "PENDING_PAYMENT" ? "주문 취소" : "취소 · 환불"}</button>
@@ -109,7 +114,11 @@ export function OrderDetail({ id }: { id: string }) {
                 </>
               ) : <span className="fine">결제 확인 전</span>}
             </dd>
-            <dt>{shop ? "고객 수령" : "이용 완료"}</dt><dd>{o.fulfilledAt ? fmtDateTime(o.fulfilledAt) : <span className="fine">아직</span>}</dd>
+            <dt>{shop ? "고객 수령" : "이용 완료"}</dt>
+            <dd>
+              {o.fulfilledAt ? (noShow ? <>노쇼 (환불 없음) · 처리 {fmtDateTime(o.fulfilledAt)}</> : fmtDateTime(o.fulfilledAt)) : <span className="fine">아직</span>}
+              {o.fulfilmentNote ? <div className="fine">{o.fulfilmentNote}</div> : null}
+            </dd>
             {o.closedAt && (<><dt>종료</dt><dd>{fmtDateTime(o.closedAt)}</dd></>)}
             {o.cancelledAt && (<><dt>취소</dt><dd>{fmtDateTime(o.cancelledAt)}{o.cancelReason ? ` · ${o.cancelReason}` : ""}</dd></>)}
             <dt>환불 합계</dt><dd className="money">{won(o.refundAmount)}</dd>
@@ -206,6 +215,9 @@ export function OrderDetail({ id }: { id: string }) {
       <OrderDialog open={dlg === "fulfil"} title={shop ? "고객 수령 처리" : "이용 완료 처리"} onClose={closeDlg}>
         <FulfilForm o={o} onDone={(n) => done(`${shop ? "수령" : "이용 완료"}로 처리했습니다. 정산 월 ${n.settleMonth ?? ""}`, n)} />
       </OrderDialog>
+      <OrderDialog open={dlg === "noshow"} title="노쇼 처리" onClose={closeDlg}>
+        <NoShowForm o={o} onDone={(n) => done(`노쇼로 처리했습니다 (환불 없음). 정산 월 ${n.settleMonth ?? ""}`, n)} />
+      </OrderDialog>
       <OrderDialog open={dlg === "close"} title="주문 종료" onClose={closeDlg}>
         <CloseForm o={o} onDone={(n) => done("주문을 종료했습니다.", n)} />
       </OrderDialog>
@@ -292,6 +304,39 @@ function FulfilForm({ o, onDone }: { o: OrderView; onDone: (o: OrderView) => voi
       </label>
       <ErrorBox error={err} />
       <button className="mini pri" type="submit" disabled={busy}>{busy ? "처리 중…" : shop ? "수령 처리" : "이용 완료 처리"}</button>
+    </form>
+  );
+}
+
+function NoShowForm({ o, onDone }: { o: OrderView; onDone: (o: OrderView) => void }) {
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setErr(null);
+    try {
+      onDone(await api<OrderView>(`/api/admin/orders/${o.id}/no-show`, { method: "POST", json: note.trim() ? { note: note.trim() } : {} }));
+    } catch (e2) {
+      setErr(e2);
+      setBusy(false);
+    }
+  }
+  return (
+    <form className="f" onSubmit={submit}>
+      <p style={{ margin: 0 }}><b>환불 없음 · 이용일이 속한 달 정산</b></p>
+      <p className="fine" style={{ margin: 0 }}>
+        고객이 이용일({o.serviceDate})에 나타나지 않은 주문입니다. 규정상 환불하지 않으며 결제 금액 {won(o.amount)}은 여행사 매출로 정산합니다.
+        정산 월은 처리한 달이 아니라 이용일이 속한 달({o.serviceDate?.slice(0, 7)})이며, 그 달을 이미 결산했으면 다음 달로 넘어갑니다.
+        이후 예외 환불은 「취소 · 환불」의 운영자 예외로만 할 수 있습니다.
+      </p>
+      <label>
+        메모 (선택)
+        <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />
+      </label>
+      <ErrorBox error={err} />
+      <button className="mini pri" type="submit" disabled={busy}>{busy ? "처리 중…" : "노쇼 처리 확인"}</button>
     </form>
   );
 }

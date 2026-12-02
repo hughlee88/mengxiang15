@@ -350,6 +350,13 @@ enum SellerType {
 /// PENDING_PAYMENT → PAID (결제 확인) → FULFILLED (shop: received / travel: service done) → CLOSED.
 /// Cancellation: CANCELLED (nothing refunded: unpaid, or 100% forfeited), REFUNDED (all paid money returned),
 /// PARTIALLY_REFUNDED (part retained). Terminal: CLOSED, CANCELLED, REFUNDED, PARTIALLY_REFUNDED.
+/// How an order was fulfilled: NORMAL (received / service done) or NO_SHOW (travel: the customer did not appear —
+/// no refund per the rules, the payment becomes the agency's sale; settles in the KST month of the service date).
+enum FulfilmentType {
+  NORMAL
+  NO_SHOW
+}
+
 enum OrderStatus {
   PENDING_PAYMENT
   PAID
@@ -1390,6 +1397,10 @@ model Order {
   /// shop: received by the customer (KST day = refund rule "day of receipt"); travel: service done
   fulfilledAt          DateTime?      @map("fulfilled_at")
   fulfilledBy          String?        @map("fulfilled_by")
+  /// null until fulfilled (DB check: set iff fulfilled_at is set); NO_SHOW = travel no-show (POST …/no-show)
+  fulfilmentType       FulfilmentType? @map("fulfilment_type")
+  /// operator note given with the fulfilment (no-show)
+  fulfilmentNote       String?        @map("fulfilment_note")
   closedAt             DateTime?      @map("closed_at")
   closedBy             String?        @map("closed_by")
   /// Σ order_refunds.amount

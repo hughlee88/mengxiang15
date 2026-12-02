@@ -87,6 +87,8 @@ export async function myOrders(db: Db, actor: Actor, q: unknown) {
         serviceDate: day(o.serviceDate),
         paidAt: iso(o.paidAt),
         fulfilledAt: iso(o.fulfilledAt),
+        /** travel: the customer did not appear (status stays FULFILLED = completed; nothing refunded) */
+        noShow: o.fulfilmentType === "NO_SHOW",
         cancelledAt: iso(o.cancelledAt),
         refundAmount: moneyToApi(o.refundAmount),
         createdAt: iso(o.createdAt),
