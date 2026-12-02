@@ -11,10 +11,10 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { hash } from "@node-rs/argon2";
 import { PrismaClient, type Prisma } from "../src/server/db/generated/client";
 import { probeFile } from "../src/server/media/probe";
-import { initProductFeeSplitFromTemplate } from "../src/server/settlement/product-fee-splits";
 import { nextListingNo } from "../src/server/listings/number";
 import { nextStoreCode } from "../src/server/stores/code";
 import { makePhotoThumb } from "../src/server/media/thumb";
+import { seedContent } from "./seed-content";
 
 if (process.env.NODE_ENV === "production") {
   console.error("Refusing to seed: NODE_ENV=production. The seed is for local development only.");
@@ -35,16 +35,19 @@ const STORE2_ID = "seed_store_2";
 const STORE3_ID = "seed_store_3";
 /** demo customer's browser (m15_vid cookie format v + 32 hex) */
 const DEMO_VISITOR = "v00000000000000000000000000000d01";
-const SHOP_ITEM_ID = "seed_shop_1";
 const INQUIRY_ID = "seed_inq_1";
 
-type Cat = "main" | "room" | "living" | "view" | "items" | "defects" | "exterior" | "mapWide";
+type Cat = "main" | "room" | "living" | "view" | "items" | "defects" | "exterior" | "mapWide" | "mapDetail";
 type SeedMedia = { cat: Cat; file: string; lv?: "severe" | "moderate" | "minor"; note?: string };
 
 interface SeedListing {
   id: string;
+  /** default rent */
+  sec?: "rent" | "estate";
+  ptype?: "apt" | "house" | "officetel" | "shop" | "land";
+  est?: Record<string, string | number>;
   status: "approved" | "pending";
-  area: "nohyeong" | "yeon" | "other";
+  area: "nohyeong" | "yeon" | "other" | null;
   /** broker's Korean original (listing_i18n ko row, source=original — stays draft; public ko uses it directly) */
   ko: { title: string; desc: string; tags: string[] };
   zh: { title: string; desc: string; tags: string[] };
@@ -101,9 +104,28 @@ const LISTINGS: SeedListing[] = [
     legal: { addr: "제주시 연동 (예시)", areaM2: "25.5", objType: "MULTI_HOUSEHOLD", dealType: "MONTHLY", deposit: BigInt(1000000), rent: BigInt(750000), mgmtFee: BigInt(50000), mgmtItems: "수도", floorsTotal: 4, floor: "2층", approvalDate: null, direction: null, rooms: 1, baths: 1, moveIn: "즉시 입주", parking: "없음", minMonths: 1, maxPeople: 1, extraOk: false, penalty: BigInt(200000) },
     media: [{ cat: "room", file: "r2-1.jpg" }],
   },
+  // 房产 (매매) — demo e1 (apt) / e4 (land). est.* free text is Korean; zh-CN translations in zhFields "est.<key>".
+  {
+    id: "seed_e1", sec: "estate", ptype: "apt", status: "approved", area: "nohyeong",
+    ko: { title: "노형동 방 3개 아파트 매매", desc: "제주에서 장기 거주하거나 투자하기 좋은 방 3개 아파트입니다. 외국인 매입 절차와 조건은 공인중개사가 자세히 설명합니다.", tags: ["매매", "남향", "주차"] },
+    zh: { title: "老衡洞 三居室公寓 出售", desc: "适合长期在济州生活或投资的三居室。外国人购买韩国房产的手续和条件由持证中介详细说明。", tags: ["出售", "南向", "停车位"] },
+    zhFields: { addr: "济州市 老衡洞（示例）", mgmtItems: "公共电费、清洁、保安", floor: "12楼", moveIn: "协商", parking: "每户1辆", "est.nearby": "约5亿~6亿韩元（示例）" },
+    est: { km: 1.2, min: 5, nearby: "5억~6억 원 (예시)" },
+    legal: { addr: "제주시 노형동 (예시)", areaM2: "84", objType: "APT", dealType: "SALE", sale: BigInt(550_000_000), mgmtFee: BigInt(180_000), mgmtItems: "공용 전기, 청소, 경비", floorsTotal: 15, floor: "12층", approvalDate: new Date("2010-06-30"), direction: "S", rooms: 3, baths: 2, moveIn: "협의", parking: "세대당 1대" },
+    media: [{ cat: "main", file: "p1.mp4" }, { cat: "room", file: "p1-1.jpg" }, { cat: "living", file: "p1-2.jpg" }, { cat: "mapWide", file: "map-wide.jpg" }],
+  },
+  {
+    id: "seed_e2", sec: "estate", ptype: "land", status: "approved", area: "other",
+    ko: { title: "제주시 외곽 농지 매매", desc: "전망이 트인 농지로 시내에서 차로 약 20분 거리입니다 (예시).", tags: ["토지", "전망"] },
+    zh: { title: "济州市郊 农地 出售", desc: "视野开阔的农地，离市区车程约 20 分钟（示例）。", tags: ["土地", "视野开阔"] },
+    zhFields: { addr: "济州市（示例地番）", "est.lot": "示例 123-4（1笔）", "est.zoning": "自然绿地地域（示例）" },
+    est: { lot: "예시 123-4 (1필지)", zoning: "자연녹지지역 (예시)", km: 12, min: 20 },
+    legal: { addr: "제주시 (예시 지번)", areaM2: "1650", objType: "LAND", dealType: "SALE", sale: BigInt(800_000_000) },
+    media: [{ cat: "main", file: "l1.mp4" }, { cat: "exterior", file: "l1-1.jpg" }, { cat: "mapWide", file: "map-wide.jpg" }, { cat: "mapDetail", file: "map-detail.jpg" }],
+  },
 ];
 
-async function upsertStaff(email: string, role: "ADMIN" | "BROKER" | "INTERPRETER" | "STORE" | "SELLER", name: string, links: { officeId?: string; storeId?: string } = {}, passwordHash: string, phone: string | null = null) {
+async function upsertStaff(email: string, role: "ADMIN" | "BROKER" | "INTERPRETER" | "STORE" | "SELLER" | "AGENCY" | "ADVERTISER", name: string, links: { officeId?: string; storeId?: string; agencyId?: string; partnerId?: string } = {}, passwordHash: string, phone: string | null = null) {
   return db.user.upsert({
     where: { email },
     create: { email, role, name, passwordHash, phone, ...links },
@@ -124,9 +146,9 @@ async function main() {
   await db.brokerOffice.upsert({ where: { id: OFFICE_ID }, create: { id: OFFICE_ID, ...office }, update: office });
   // QR stores: code (S0001…) comes from store_code_seq on first creation and is kept on re-seed (immutable).
   const STORES = [
-    { id: STORE_ID, name: "示例 便利店 (개발용)", addr: "제주시 노형동 (예시)", ownerName: "홍길동", phone: "010-0000-0000", bankName: "예시은행", bankAccount: "000-0000-0000", accountHolder: "홍길동", bizRegNo: "000-00-00000", industry: "편의점", memo: "seed", status: "ACTIVE" as const, photo: "a1-1.jpg" },
-    { id: STORE2_ID, name: "노형 카페 (예시)", addr: "제주시 노형동 (예시)", ownerName: "김카페", phone: "010-0000-0002", bankName: "예시은행", bankAccount: "000-0000-0002", accountHolder: "김카페", bizRegNo: "000-00-00002", industry: "카페", memo: "seed", status: "ACTIVE" as const, photo: "a2-1.jpg" },
-    { id: STORE3_ID, name: "연동 마트 (예시·휴업)", addr: "제주시 연동 (예시)", ownerName: "박마트", phone: "010-0000-0003", bankName: "예시은행", bankAccount: "000-0000-0003", accountHolder: "박마트", bizRegNo: "000-00-00003", industry: "마트", memo: "seed: SUSPENDED → 스캔 기록·매장 선택에서 제외", status: "SUSPENDED" as const, photo: "p1-1.jpg" },
+    { id: STORE_ID, nameZh: "示例便利店", nameEn: "Sample Mart", name: "示例 便利店 (개발용)", addr: "제주시 노형동 (예시)", ownerName: "홍길동", phone: "010-0000-0000", bankName: "예시은행", bankAccount: "000-0000-0000", accountHolder: "홍길동", bizRegNo: "000-00-00000", industry: "편의점", memo: "seed", status: "ACTIVE" as const, photo: "a1-1.jpg" },
+    { id: STORE2_ID, nameZh: "老衡咖啡（示例）", nameEn: "", name: "노형 카페 (예시)", addr: "제주시 노형동 (예시)", ownerName: "김카페", phone: "010-0000-0002", bankName: "예시은행", bankAccount: "000-0000-0002", accountHolder: "김카페", bizRegNo: "000-00-00002", industry: "카페", memo: "seed", status: "ACTIVE" as const, photo: "a2-1.jpg" },
+    { id: STORE3_ID, nameZh: "", nameEn: "", name: "연동 마트 (예시·휴업)", addr: "제주시 연동 (예시)", ownerName: "박마트", phone: "010-0000-0003", bankName: "예시은행", bankAccount: "000-0000-0003", accountHolder: "박마트", bizRegNo: "000-00-00003", industry: "마트", memo: "seed: SUSPENDED → 스캔 기록·매장 선택에서 제외", status: "SUSPENDED" as const, photo: "p1-1.jpg" },
   ];
   for (const st of STORES) {
     const { photo, ...data } = st;
@@ -162,11 +184,9 @@ async function main() {
   // Revenue-split rules (party types, fee rule v1 incl. the EXAMPLE Jeju bracket row, commerce templates) are DATA
   // inserted by the `revenue_split_flexible` migration — not by this seed.
 
-  // Example shop item (draft) owned by seller1 → its fee split v1 is copied from the SHOP template.
-  const seller1 = await upsertStaff("seller1@m15.local", "SELLER", "중고 판매자(개발)", {}, pwHash);
-  const shopItem = { cat: "living" as const, cond: "USED" as const, price: BigInt(120_000), defect: "모서리 긁힘 (예시)", sellerType: "SELLER" as const, sellerId: seller1.id, status: "draft" as const, createdBy: admin.id };
-  await db.shopItem.upsert({ where: { id: SHOP_ITEM_ID }, create: { id: SHOP_ITEM_ID, ...shopItem }, update: shopItem });
-  await db.$transaction((tx) => initProductFeeSplitFromTemplate(tx, "SHOP_ITEM", SHOP_ITEM_ID, { id: admin.id, role: "ADMIN" }));
+  // W3 content (shop items incl. seller1's, agency tours / travel products, partner pages) — prisma/seed-content.ts
+  const seller1 = await upsertStaff("seller1@m15.local", "SELLER", "중고 판매자(개발)", {}, pwHash, "010-0000-4001");
+  await seedContent(db, { adminId: admin.id, seller1Id: seller1.id, pwHash, upsertStaff, storage: STORAGE, demoMedia: DEMO_MEDIA });
 
   // Listings (replace seed rows). 물건 번호 of an existing seed listing is kept; new ones take the next sequence value.
   const seedIds = LISTINGS.map((l) => l.id);
@@ -179,7 +199,8 @@ async function main() {
     const approved = s.status === "approved";
     await db.listing.create({
       data: {
-        ...s.legal, id: s.id, listingNo: prevNo.get(s.id) ?? (await nextListingNo(db, "rent")), sec: "rent", area: s.area, officeId: OFFICE_ID, status: s.status, createdBy: broker1.id, updatedBy: broker1.id,
+        ...s.legal, id: s.id, listingNo: prevNo.get(s.id) ?? (await nextListingNo(db, s.sec ?? "rent")), sec: s.sec ?? "rent", ptype: s.ptype ?? null, est: s.est ?? undefined,
+        area: s.area, officeId: OFFICE_ID, status: s.status, createdBy: broker1.id, updatedBy: broker1.id,
         submittedAt: new Date(now - 86_400_000), approvedAt: approved ? new Date(now - i * 60_000) : null, approvedBy: approved ? admin.id : null,
       },
     });
@@ -293,7 +314,7 @@ async function main() {
   if (await db.contract.findUnique({ where: { currentForInquiryId: INQUIRY_ID } }))
     console.warn(`note: ${INQUIRY_ID} already has a contract (snapshot is immutable) — confirming a new submission supersedes it with a new contract row`);
 
-  console.log(`Seeded: 9 staff users + 1 customer, office ${OFFICE_ID}, stores ${STORES.map((x) => x.id).join("/")}, shop item ${SHOP_ITEM_ID}, ${LISTINGS.length} listings, inquiries seed_inq_1..5, media → ${STORAGE}`);
+  console.log(`Seeded: staff users + 1 customer, office ${OFFICE_ID}, stores ${STORES.map((x) => x.id).join("/")}, W3 content (shop / tours / travel / partners), ${LISTINGS.length} listings, inquiries seed_inq_1..5, media → ${STORAGE}`);
 }
 
 main()

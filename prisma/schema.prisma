@@ -175,6 +175,8 @@ enum RawAssetPurpose {
 enum TranslationTargetType {
   listing
   office
+  /// shop items / tours / travel products / partners (content_i18n). targetId = "<MediaOwnerType>:<id>"
+  content
 }
 
 enum TranslationJobStatus {
@@ -210,7 +212,10 @@ enum InquiryKind {
   TRAVEL
   AD
   ASK
-  REPORT
+  /// 토지 개발가능성 법규 검토서·투자가치 의견서 유료 요청 (HANDOFF 3.4; target = land listing)
+  LAND_REPORT
+  /// 고객 "我要卖" 중고 판매 요청 → 운영자에게만 (자동 등록 없음; details = 상품 정보)
+  SELL_REQUEST
 }
 
 enum InquiryStatus {
@@ -607,11 +612,18 @@ model ContentI18n {
   title        String            @default("")
   desc         String            @default("")
   tags         String[]          @default([])
+  /// free-text values per content type (src/lib/content-fields.ts CONTENT_EXTRA_KEYS), e.g. {"defect": "…"}.
+  /// ko = Korean original; zh-CN / en = translations, all non-empty ko keys must be translated before publishing.
   extra        Json?
   source       TranslationSource @default(original)
   reviewStatus ReviewStatus      @default(draft) @map("review_status")
   reviewedBy   String?           @map("reviewed_by")
   reviewedAt   DateTime?         @map("reviewed_at")
+  /// Korean original changed after this row was reviewed/published (row stays published; staff UI shows "stale")
+  sourceChangedAt   DateTime?    @map("source_changed_at")
+  /// machine translation kept aside because the row is human-edited / reviewed / published. Never public.
+  machineSuggestion Json?        @map("machine_suggestion")
+  updatedBy         String?      @map("updated_by")
   createdAt    DateTime          @default(now()) @map("created_at")
   updatedAt    DateTime          @updatedAt @map("updated_at")
 
@@ -659,7 +671,12 @@ model Media {
 model Store {
   id            String      @id @default(cuid())
   code          String      @unique
+  /// 한국어 매장명 (staff / ko customers)
   name          String
+  /// 중국어 매장명 (zh-CN customers, QR card). "" → `name`
+  nameZh        String      @default("") @map("name_zh")
+  /// 영어 매장명 (en customers). "" → nameZh → name
+  nameEn        String      @default("") @map("name_en")
   addr          String      @default("")
   ownerName     String      @default("") @map("owner_name")
   phone         String      @default("")
@@ -742,6 +759,8 @@ model Inquiry {
   overPeople Boolean       @default(false) @map("over_people")
   /// customer's message
   note       String        @default("")
+  /// kind-specific structured input: SELL_REQUEST {cat, cond, title, price, defect, desc}; TOUR {date}. Never PII.
+  details    Json?
   /// staff-only memo (ADMIN / BROKER own / INTERPRETER assigned)
   staffMemo  String        @default("") @map("staff_memo")
   flag       String?
@@ -1373,79 +1392,138 @@ model Agency {
   @@map("agencies")
 }
 
+/// Shared lifecycle (src/server/content/status.ts): draft → pending → approved (= published) → hidden.
+/// Owner edits of approved/hidden content send it back to pending. ADMIN may approve straight from draft.
+/// Customer-visible text lives in content_i18n (ko original + reviewed zh-CN / en), media in `media` (owner_type).
 model ShopItem {
   id            String        @id @default(cuid())
   cat           ShopCategory
   cond          ItemCondition
   price         BigInt
-  /// defect description (required for USED)
-  defect        String        @default("")
   sellerType    SellerType    @map("seller_type")
+  /// SELLER → users.id of the 중고 판매자; PLATFORM → null
   sellerId      String?       @map("seller_id")
+  /// 플랫폼 직접 판매 상품 (set by ADMIN)
   official      Boolean       @default(false)
-  /// 명품 정품 감정서 확인
+  /// 명품 정품 감정서 확인 (ADMIN only). Luxury items cannot be approved without it.
   authCertified Boolean       @default(false) @map("auth_certified")
+  /// remaining quantity; 0 = sold out (still listed, badge). Used items default to 1.
+  stock         Int           @default(1)
   status        ContentStatus @default(draft)
   sort          Int           @default(0)
   createdBy     String        @map("created_by")
+  updatedBy     String?       @map("updated_by")
+  submittedAt   DateTime?     @map("submitted_at")
+  approvedBy    String?       @map("approved_by")
+  approvedAt    DateTime?     @map("approved_at")
+  rejectReason  String?       @map("reject_reason")
+  hiddenAt      DateTime?     @map("hidden_at")
   createdAt     DateTime      @default(now()) @map("created_at")
   updatedAt     DateTime      @updatedAt @map("updated_at")
 
   @@index([cat, status])
+  @@index([sellerType, sellerId])
+  @@index([status, submittedAt])
   @@map("shop_items")
 }
 
-/// 관광지 (text in content_i18n, photos in media)
+/// 관광지 (spot). ADMIN or AGENCY (own). No price → no fee split.
 model Tour {
-  id        String        @id @default(cuid())
-  agencyId  String?       @map("agency_id")
-  staffName String        @default("") @map("staff_name")
-  wechatId  String        @default("") @map("wechat_id")
-  status    ContentStatus @default(draft)
-  sort      Int           @default(0)
-  createdBy String        @map("created_by")
-  createdAt DateTime      @default(now()) @map("created_at")
-  updatedAt DateTime      @updatedAt @map("updated_at")
+  id           String        @id @default(cuid())
+  agencyId     String?       @map("agency_id")
+  /// region code (src/lib/content-fields.ts TOUR_AREAS)
+  area         String        @default("")
+  /// optional map link (e.g. Naver / Amap web URL, https only; never Google)
+  mapUrl       String        @default("") @map("map_url")
+  /// agency staff shown to customers (demo openTour: 中文顾问 + 微信号) — business contact, not customer PII
+  staffName    String        @default("") @map("staff_name")
+  wechatId     String        @default("") @map("wechat_id")
+  status       ContentStatus @default(draft)
+  sort         Int           @default(0)
+  createdBy    String        @map("created_by")
+  updatedBy    String?       @map("updated_by")
+  submittedAt  DateTime?     @map("submitted_at")
+  approvedBy   String?       @map("approved_by")
+  approvedAt   DateTime?     @map("approved_at")
+  rejectReason String?       @map("reject_reason")
+  hiddenAt     DateTime?     @map("hidden_at")
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
 
   agency   Agency?         @relation(fields: [agencyId], references: [id])
   products TravelProduct[]
 
+  @@index([status, submittedAt])
+  @@index([agencyId])
   @@map("tours")
 }
 
+/// 여행 상품 (agency product, optionally linked to a tour spot). AGENCY (own) or ADMIN.
 model TravelProduct {
-  id        String        @id @default(cuid())
-  agencyId  String?       @map("agency_id")
-  tourId    String?       @map("tour_id")
-  price     BigInt
-  /// e.g. "per person", "per group"
-  unit      String        @default("per_person")
-  capacity  Int?
-  status    ContentStatus @default(draft)
-  sort      Int           @default(0)
-  createdBy String        @map("created_by")
-  createdAt DateTime      @default(now()) @map("created_at")
-  updatedAt DateTime      @updatedAt @map("updated_at")
+  id           String        @id @default(cuid())
+  agencyId     String?       @map("agency_id")
+  tourId       String?       @map("tour_id")
+  price        BigInt
+  /// price unit code: per_person | per_group | per_vehicle (src/lib/content-fields.ts)
+  unit         String        @default("per_person")
+  /// max people per booking (null = no limit)
+  capacity     Int?
+  /// min people per booking (null = 1)
+  minPeople    Int?          @map("min_people")
+  /// length in days (1 = day trip)
+  days         Int?
+  status       ContentStatus @default(draft)
+  sort         Int           @default(0)
+  createdBy    String        @map("created_by")
+  updatedBy    String?       @map("updated_by")
+  submittedAt  DateTime?     @map("submitted_at")
+  approvedBy   String?       @map("approved_by")
+  approvedAt   DateTime?     @map("approved_at")
+  rejectReason String?       @map("reject_reason")
+  hiddenAt     DateTime?     @map("hidden_at")
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
 
   agency Agency? @relation(fields: [agencyId], references: [id])
   tour   Tour?   @relation(fields: [tourId], references: [id])
 
+  @@index([status, submittedAt])
+  @@index([agencyId])
+  @@index([tourId])
   @@map("travel_products")
 }
 
-/// 제휴 상점(광고주)
+/// 제휴 상점 (광고). ADMIN creates; the linked ADVERTISER account (users.partner_id) edits its own page (re-approval).
 model Partner {
-  id        String        @id @default(cuid())
-  name      String
-  area      String        @default("")
-  phone     String        @default("")
-  status    ContentStatus @default(draft)
-  sort      Int           @default(0)
-  createdAt DateTime      @default(now()) @map("created_at")
-  updatedAt DateTime      @updatedAt @map("updated_at")
+  id           String        @id @default(cuid())
+  /// 상호 (official Korean business name, staff only; customers see the content_i18n title)
+  name         String
+  /// region code (src/lib/content-fields.ts PARTNER_AREAS)
+  area         String        @default("")
+  /// category code (src/lib/content-fields.ts PARTNER_CATEGORIES)
+  category     String        @default("other")
+  /// shop phone shown to customers (business contact)
+  phone        String        @default("")
+  /// shop WeChat ID shown to customers (optional, business contact)
+  wechatId     String        @default("") @map("wechat_id")
+  /// optional coupon code shown with the benefit
+  couponCode   String        @default("") @map("coupon_code")
+  mapUrl       String        @default("") @map("map_url")
+  status       ContentStatus @default(draft)
+  sort         Int           @default(0)
+  createdBy    String?       @map("created_by")
+  updatedBy    String?       @map("updated_by")
+  submittedAt  DateTime?     @map("submitted_at")
+  approvedBy   String?       @map("approved_by")
+  approvedAt   DateTime?     @map("approved_at")
+  rejectReason String?       @map("reject_reason")
+  hiddenAt     DateTime?     @map("hidden_at")
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
 
   users User[]
 
+  @@index([status, submittedAt])
   @@map("partners")
 }
 

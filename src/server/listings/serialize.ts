@@ -7,6 +7,7 @@ import {
   SHOW_ORIGINAL_KEYS, translatableFields, type MissingTranslation, type OfficeText,
 } from "@/lib/translatable";
 import type { BrokerOffice, Listing, ListingI18n, Media, OfficeI18n } from "../db";
+import { isPublicMedia } from "../media/rules";
 import { editableGroups } from "../rbac/fields";
 import type { Role } from "../rbac/permissions";
 
@@ -275,6 +276,11 @@ export function localizePublic(l: ListingFull, requested: ApiLang, textLang: Api
 
   const legal = legalOf(l);
   const building = l.ptype !== "land";
+  // demo legalRows: a sale shows 매매가 only; other deals show 보증금 / 월세 only
+  if (legal.dealType === "SALE") Object.assign(legal, { deposit: null, rent: null });
+  else legal.sale = null;
+  // ★ building-only numbers are never shown for land
+  if (!building) Object.assign(legal, { mgmtFee: null, floorsTotal: null, approvalDate: null, direction: null, rooms: null, baths: null });
   for (const f of LEGAL_FIELDS) {
     if (f.type !== "t") continue;
     const k = f.key as "addr" | "mgmtItems" | "floor" | "moveIn" | "parking";
@@ -310,7 +316,7 @@ export function localizePublic(l: ListingFull, requested: ApiLang, textLang: Api
 export function toPublicListing(l: ListingFull, requested: ApiLang) {
   const text = pickPublicText(l.i18n, requested);
   if (!text) return null;
-  const media = l.media.filter((m) => !m.flag && m.processStatus !== "failed").map((m) => publicMediaOf(m, requested));
+  const media = l.media.filter(isPublicMedia).map((m) => publicMediaOf(m, requested));
   const loc = localizePublic(l, requested, text.lang);
   return {
     id: l.id,

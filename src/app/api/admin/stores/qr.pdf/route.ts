@@ -16,7 +16,7 @@ export const GET = authed({ action: "store:manage" }, async ({ req }) => {
   if (ids.length > QR.BULK_MAX) throw new ApiError(400, "TOO_MANY", `한 번에 최대 ${QR.BULK_MAX}곳까지 출력합니다.`);
   const stores = await getDb().store.findMany({
     where: ids.length ? { id: { in: ids } } : { status: "ACTIVE" },
-    select: { id: true, code: true, name: true },
+    select: { id: true, code: true, name: true, nameZh: true },
     orderBy: { code: "asc" },
     take: QR.BULK_MAX + 1,
   });

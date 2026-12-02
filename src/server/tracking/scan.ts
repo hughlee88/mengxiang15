@@ -112,10 +112,22 @@ export async function linkVisitorToUserSafe(visitorId: string | null | undefined
 export interface StoreCandidate {
   id: string;
   code: string;
+  /** display name in the customer language (storeDisplayName) */
   name: string;
   /** public thumbnail (null when the store has no photo) */
   photoUrl: string | null;
   lastScannedAt: string;
+}
+
+/**
+ * Customer-facing store name: zh-CN → nameZh (fallback Korean name); en → nameEn → nameZh → name; ko → name.
+ */
+export function storeDisplayName(s: { name: string; nameZh?: string | null; nameEn?: string | null }, lang: string = "zh-CN"): string {
+  const zh = s.nameZh?.trim();
+  const en = s.nameEn?.trim();
+  if (lang === "ko") return s.name;
+  if (lang === "en") return en || zh || s.name;
+  return zh || s.name;
 }
 
 export function publicStorePhotoUrl(s: { id: string; photoKey: string | null; updatedAt: Date }): string | null {
@@ -126,20 +138,20 @@ export function publicStorePhotoUrl(s: { id: string; photoKey: string | null; up
  * Attribution candidates: distinct ACTIVE stores scanned by this browser (visitor) or this customer (any device),
  * most recently scanned first.
  */
-export async function storeCandidates(db: DbLike, who: { visitorId?: string | null; userId?: string | null }): Promise<StoreCandidate[]> {
+export async function storeCandidates(db: DbLike, who: { visitorId?: string | null; userId?: string | null }, lang: string = "zh-CN"): Promise<StoreCandidate[]> {
   const or: { visitorId?: string; userId?: string }[] = [];
   if (isVisitorId(who.visitorId)) or.push({ visitorId: who.visitorId });
   if (who.userId) or.push({ userId: who.userId });
   if (!or.length) return [];
   const groups = await db.scan.groupBy({ by: ["storeId"], where: { OR: or, store: { status: "ACTIVE" } }, _max: { scannedAt: true } });
   if (!groups.length) return [];
-  const stores = await db.store.findMany({ where: { id: { in: groups.map((g) => g.storeId) }, status: "ACTIVE" }, select: { id: true, code: true, name: true, photoKey: true, updatedAt: true } });
+  const stores = await db.store.findMany({ where: { id: { in: groups.map((g) => g.storeId) }, status: "ACTIVE" }, select: { id: true, code: true, name: true, nameZh: true, nameEn: true, photoKey: true, updatedAt: true } });
   const byId = new Map(stores.map((s) => [s.id, s]));
   return groups
     .filter((g) => byId.has(g.storeId))
     .sort((a, b) => (b._max.scannedAt?.getTime() ?? 0) - (a._max.scannedAt?.getTime() ?? 0) || a.storeId.localeCompare(b.storeId))
     .map((g) => {
       const s = byId.get(g.storeId)!;
-      return { id: s.id, code: s.code, name: s.name, photoUrl: publicStorePhotoUrl(s), lastScannedAt: g._max.scannedAt!.toISOString() };
+      return { id: s.id, code: s.code, name: storeDisplayName(s, lang), photoUrl: publicStorePhotoUrl(s), lastScannedAt: g._max.scannedAt!.toISOString() };
     });
 }

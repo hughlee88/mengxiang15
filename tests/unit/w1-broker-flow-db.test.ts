@@ -174,7 +174,7 @@ d("broker workflow — DB", () => {
     expect(await code(svc.raw.getRawUploadUrl(otherBroker, draftId, { name: "x", size: 1 }))).toBe("NOT_FOUND");
   });
 
-  it("C: download (documents PII-logged), delete rules, promote (photo ok, video 409, ADMIN only)", async () => {
+  it("C: download (documents PII-logged), delete rules, promote (photo ok, video kind checked, ADMIN only)", async () => {
     const items = (await svc.raw.listRawAssets(admin, draftId)).items;
     const doc = items.find((i) => i.originalName === "등기부.pdf")!;
     const photo = items.find((i) => i.kind === "photo")!;
@@ -187,9 +187,11 @@ d("broker workflow — DB", () => {
     expect(await code(svc.raw.authorizeRawDownload(otherBroker, doc.id, "ip"))).toBe("NOT_FOUND");
     expect(await code(svc.raw.authorizeRawDownload(interp, doc.id, "ip"))).toBe("FORBIDDEN");
 
-    // promote: broker cannot; video needs W3; photo → media (category limits), raw in_use
+    // promote: broker cannot; video into a photo category → WRONG_MEDIA_KIND (video promotion + transcoding:
+    // media-pipeline-db.test.ts); photo → media (category limits), raw in_use
     expect(await code(svc.raw.promoteRawAsset(broker1, photo.id, { category: "room" }, "ip"))).toBe("FORBIDDEN");
-    expect(await code(svc.raw.promoteRawAsset(admin, video.id, { category: "main" }, "ip"))).toBe("VIDEO_NEEDS_PROCESSING");
+    expect(await code(svc.raw.promoteRawAsset(admin, video.id, { category: "room" }, "ip"))).toBe("WRONG_MEDIA_KIND");
+    expect(await code(svc.raw.promoteRawAsset(admin, photo.id, { category: "room", trimStart: 3 }, "ip"))).toBe("VALIDATION");
     expect(await code(svc.raw.promoteRawAsset(admin, doc.id, { category: "room" }, "ip"))).toBe("NOT_PROMOTABLE");
     expect(await code(svc.raw.promoteRawAsset(admin, photo.id, { category: "main" }, "ip"))).toBe("WRONG_MEDIA_KIND");
     const p = await svc.raw.promoteRawAsset(admin, photo.id, { category: "defects", defectLevel: "moderate", noteZh: "墙面划痕" }, "ip");

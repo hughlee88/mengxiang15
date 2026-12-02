@@ -29,7 +29,10 @@ const A6 = { w: 297.64, h: 419.53 };
 
 export interface QrCardStore {
   code: string;
+  /** Korean name */
   name: string;
+  /** Chinese name — printed as the store name when set (customers read Chinese); the Korean name goes below, small */
+  nameZh?: string | null;
 }
 
 /** Draws the QR as vector squares (sharp at any print size), horizontal runs merged. */
@@ -100,9 +103,11 @@ export async function qrCardsPdf(stores: QrCardStore[]): Promise<QrPdfResult> {
     }
     const qrSize = 196;
     drawQr(page, url, (A6.w - qrSize) / 2, A6.h - 100 - qrSize, qrSize);
-    const name = t(s.name);
-    centered(page, font, cjk ? `${QR_CARD_COPY.storeLabelZh} · ${name}` : name, 96, 13, maxW);
+    const zh = s.nameZh?.trim() ?? "";
+    const name = t(zh || s.name);
+    centered(page, font, cjk ? `${QR_CARD_COPY.storeLabelZh} · ${name}` : name || t(s.name), 96, 13, maxW);
     centered(page, font, s.code, 76, 12, maxW, grey);
+    if (cjk && zh && zh !== s.name.trim()) centered(page, font, s.name, 61, 8, maxW, grey);
     if (cjk) centered(page, font, QR_CARD_COPY.noteKo, 42, 7, maxW, grey);
     centered(page, font, url, 28, 7, maxW, grey);
   }

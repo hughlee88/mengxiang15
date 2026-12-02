@@ -9,8 +9,11 @@ import { isVisitorId } from "@/server/tracking/scan";
 /**
  * POST /api/public/inquiries — 의향서 제출 (members and non-members). See submitSchema in server/inquiries/service.ts.
  * 201 {duplicate:false, inquiry} | 200 {duplicate:true, inquiry} (same submission within 2 minutes)
- * 422 STAY_TOO_SHORT | PEOPLE_OVER_LIMIT | STORE_CHOICE_REQUIRED | STORE_CHOICE_INVALID | MOVE_IN_INVALID; 409 CONSENT_VERSION_CHANGED;
- * 404 LISTING_NOT_FOUND; 429 RATE_LIMITED.
+ * kinds: RENT / ESTATE / LAND_REPORT (listingId), SHOP / TOUR / AD (targetId = shop item / travel product / partner;
+ * TOUR also date + people), ASK (message), SELL_REQUEST (sell {cat, cond, title, price, defect, desc}).
+ * 422 STAY_TOO_SHORT | PEOPLE_OVER_LIMIT | PEOPLE_OVER_CAPACITY | PEOPLE_UNDER_MIN | STORE_CHOICE_REQUIRED | STORE_CHOICE_INVALID |
+ * MOVE_IN_INVALID | DATE_INVALID; 409 CONSENT_VERSION_CHANGED | SOLD_OUT; 404 LISTING_NOT_FOUND | TARGET_NOT_FOUND;
+ * 400 LAND_ONLY | DEFECT_REQUIRED | DATE_REQUIRED | TARGET_REQUIRED | …; 429 RATE_LIMITED.
  */
 export const POST = open(async ({ req, ip, user }) => {
   const vid = req.cookies.get(COOKIES.visitor)?.value;

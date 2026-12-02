@@ -5,9 +5,16 @@
  *  - upload streams request body → storage (no buffering), sha256 + size computed on the fly, magic bytes checked
  *    on the first bytes, size limits from settings raw.maxBytes.{video,photo,document}
  *  - purpose "contract" = 계약서 사본 (document only); every document download is written to pii_access_logs
- *  - ADMIN promotes a raw photo into listing media (category limits apply); videos need W3 transcoding first
+ *  - ADMIN promotes a raw photo / video into listing media (category limits apply); photos are converted/downscaled
+ *    on promotion, videos are transcoded by the worker (src/server/media/pipeline.ts)
  */
 import { createHash, randomBytes } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
+import { rm } from "node:fs/promises";
+import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream as NodeWebReadableStream } from "node:stream/web";
 import { writeAudit, logPiiAccess } from "../audit";
 import { ApiError, badRequest, forbidden, notFound } from "../errors";
 import { getDb, Prisma, type RawAsset } from "../db";
@@ -19,6 +26,7 @@ import { getStorage } from "../storage";
 import { checkMediaSlot, cleanNote, DEFECT_NOTE_KEYS, isMediaCategory, type DefectNotes } from "../media/rules";
 import { DEFECT_LEVELS, type DefectLevel } from "@/lib/listing-fields";
 import { getListing } from "../listings/service";
+import { mediaWorkDir, requestMediaProcessing, storeProcessedPhoto } from "../media/pipeline";
 import { cleanOriginalName, RAW_ALLOWED, RAW_SNIFF_BYTES, resolveRawKind, sniffRaw, type RawKind } from "./sniff";
 
 export type RawPurpose = "listing" | "contract";
@@ -342,25 +350,50 @@ export async function deleteRawAsset(actor: Actor, assetId: string, ip: string) 
 
 const isDefectLevel = (v: unknown): v is DefectLevel => typeof v === "string" && v in DEFECT_LEVELS;
 
-/** Formats browsers can display — HEIC/HEIF must be converted first (W3). */
+/** Formats browsers can display — HEIC/HEIF are converted to JPEG on promotion. */
 const WEB_PHOTO_MIME: readonly string[] = UPLOAD.PHOTO_MIME;
+/** media.size_bytes is a 32-bit int; a raw video (≤ 2 GiB) waiting for transcoding is recorded clamped */
+const INT_MAX = 2_147_483_647;
+/** trimStart bound (seconds) — sanity only; the pipeline clamps it to the clip */
+const TRIM_START_MAX_SEC = 6 * 3600;
+
+export interface PromoteBody {
+  category?: unknown;
+  defectLevel?: unknown;
+  noteZh?: unknown;
+  noteKo?: unknown;
+  noteEn?: unknown;
+  /** videos: start (seconds) of the kept window when the clip is longer than media.video.maxSeconds (default 0) */
+  trimStart?: unknown;
+}
 
 /**
- * POST /api/raw/:assetId/promote {category, defectLevel?, noteZh?} — ADMIN copies a raw photo into the listing's
- * media (category limits apply) and marks the raw asset in_use. Videos → 409 VIDEO_NEEDS_PROCESSING (W3 transcoding);
- * documents are never promoted (private).
+ * POST /api/raw/:assetId/promote {category, defectLevel?, noteZh?, trimStart?} — ADMIN turns a raw original into
+ * listing media (category limits apply) and marks the raw asset in_use. The raw original is never modified.
+ *  - photo (JPG/PNG/WebP within the photo limit): processed now (≤ 2048 px, 480 px thumb); if processing fails the
+ *    copy is kept `uploaded` and the worker retries
+ *  - photo HEIC/HEIF or over the photo byte limit: converted now to JPEG ≤ 2048 px (EXIF orientation applied);
+ *    422 PHOTO_CONVERT_FAILED when it cannot be decoded
+ *  - video: media row `uploaded` pointing at the raw file; the worker transcodes it (720p H.264 + poster). Longer
+ *    than media.video.maxSeconds → trimmed to that length starting at `trimStart` (default 0, clamped to the clip)
+ *  - documents are never promoted (private)
  */
-export async function promoteRawAsset(actor: Actor, assetId: string, body: { category?: unknown; defectLevel?: unknown; noteZh?: unknown; noteKo?: unknown; noteEn?: unknown }, ip: string) {
+export async function promoteRawAsset(actor: Actor, assetId: string, body: PromoteBody, ip: string) {
   if (!can(actor.role, "listing:raw:promote")) throw forbidden();
   const a = await loadAsset(actor, assetId, "write");
   if (a.status === "discarded") throw new ApiError(410, "RAW_DISCARDED", "삭제된 자료입니다.");
-  if (a.status === "in_use") throw new ApiError(409, "RAW_ALREADY_IN_USE", "이미 매물 사진으로 사용 중입니다.", { promotedMediaId: a.promotedMediaId });
-  if (a.kind === "video") throw new ApiError(409, "VIDEO_NEEDS_PROCESSING", "동영상은 압축·자르기(W3 처리) 후에 매물 영상으로 쓸 수 있습니다.");
-  if (a.kind !== "photo" || a.purpose !== "listing") throw new ApiError(409, "NOT_PROMOTABLE", "서류는 매물 사진으로 쓸 수 없습니다(비공개).");
-  if (!WEB_PHOTO_MIME.includes(a.mime) || Number(a.sizeBytes) > UPLOAD.PHOTO_MAX_BYTES)
-    throw new ApiError(409, "PHOTO_NEEDS_PROCESSING", "이 사진은 변환·축소(HEIC 또는 대용량) 후에 쓸 수 있습니다.", { mime: a.mime, sizeBytes: Number(a.sizeBytes), maxBytes: UPLOAD.PHOTO_MAX_BYTES });
+  if (a.status === "in_use") throw new ApiError(409, "RAW_ALREADY_IN_USE", "이미 매물 사진·영상으로 사용 중입니다.", { promotedMediaId: a.promotedMediaId });
+  if ((a.kind !== "photo" && a.kind !== "video") || a.purpose !== "listing") throw new ApiError(409, "NOT_PROMOTABLE", "서류는 매물 사진으로 쓸 수 없습니다(비공개).");
+  const kind = a.kind;
   const category = body.category;
-  if (!isMediaCategory(category)) throw badRequest("CATEGORY_REQUIRED", "사진 분류가 올바르지 않습니다.");
+  if (!isMediaCategory(category)) throw badRequest("CATEGORY_REQUIRED", kind === "video" ? "영상 분류가 올바르지 않습니다." : "사진 분류가 올바르지 않습니다.");
+  let trimStartSec = 0;
+  if (body.trimStart !== undefined && body.trimStart !== null) {
+    if (kind !== "video") throw badRequest("VALIDATION", "trimStart는 동영상에만 쓸 수 있습니다.");
+    if (typeof body.trimStart !== "number" || !Number.isFinite(body.trimStart) || body.trimStart < 0 || body.trimStart > TRIM_START_MAX_SEC)
+      throw badRequest("VALIDATION", "자르기 시작 위치(trimStart, 초)가 올바르지 않습니다.");
+    trimStartSec = Math.round(body.trimStart * 1000) / 1000;
+  }
   let defectLevel: DefectLevel | null = null;
   const notes: DefectNotes = { noteZh: null, noteKo: null, noteEn: null };
   if (category === "defects") {
@@ -373,37 +406,85 @@ export async function promoteRawAsset(actor: Actor, assetId: string, body: { cat
     }
   }
   const db = getDb();
-  checkMediaSlot(a.listing, category, "photo", await db.media.count({ where: { listingId: a.listingId, category } }));
+  checkMediaSlot(a.listing, category, kind, await db.media.count({ where: { listingId: a.listingId, category } }));
 
   const storage = getStorage();
-  const src = await storage.get(a.storageKey);
-  if (!src) throw new ApiError(410, "RAW_FILE_MISSING", "원본 파일을 찾을 수 없습니다.");
+  if (!(await storage.stat(a.storageKey))) throw new ApiError(410, "RAW_FILE_MISSING", "원본 파일을 찾을 수 없습니다.");
   const mediaId = "m" + randomBytes(10).toString("hex");
-  const ext = a.storageKey.slice(a.storageKey.lastIndexOf(".") + 1);
-  const mediaKey = `listings/${a.listingId}/${mediaId}.${ext}`;
-  await storage.putStream(mediaKey, src.stream, a.mime);
+  const prefix = `listings/${a.listingId}`;
+  const newKeys: string[] = [];
+  let fields: { storageKey: string; mime: string; sizeBytes: number; processStatus: "uploaded" | "ready"; thumbKey?: string; width?: number; height?: number };
+  if (kind === "video") {
+    // no copy of a (≤ 2 GiB) original: the row points at the raw file until the worker stores the transcoded clip.
+    // Media deletion never removes raw/… keys (mediaFileKeys).
+    fields = { storageKey: a.storageKey, mime: a.mime, sizeBytes: Math.min(Number(a.sizeBytes), INT_MAX), processStatus: "uploaded" };
+  } else {
+    const mustConvert = !WEB_PHOTO_MIME.includes(a.mime) || Number(a.sizeBytes) > UPLOAD.PHOTO_MAX_BYTES;
+    const dir = await mediaWorkDir();
+    try {
+      const ext = a.storageKey.slice(a.storageKey.lastIndexOf(".") + 1);
+      const file = path.join(dir, `in.${ext}`);
+      const src = await storage.get(a.storageKey);
+      if (!src) throw new ApiError(410, "RAW_FILE_MISSING", "원본 파일을 찾을 수 없습니다.");
+      await pipeline(Readable.fromWeb(src.stream as unknown as NodeWebReadableStream<Uint8Array>), createWriteStream(file));
+      let processed: Awaited<ReturnType<typeof storeProcessedPhoto>> | null = null;
+      try {
+        processed = await storeProcessedPhoto(storage, { file, mime: a.mime, prefix, mediaId, forceReencode: mustConvert }, dir);
+      } catch (e) {
+        if (mustConvert)
+          throw new ApiError(422, "PHOTO_CONVERT_FAILED", a.mime.startsWith("image/hei") ? "HEIC 사진을 변환하지 못했습니다. JPG로 바꿔 다시 올려 주세요." : "사진을 변환·축소하지 못했습니다.", {
+            mime: a.mime, sizeBytes: Number(a.sizeBytes), reason: e instanceof Error ? e.message.slice(0, 300) : String(e),
+          });
+        console.warn(`[raw] photo processing deferred to worker (${mediaId}):`, e instanceof Error ? e.message.slice(0, 300) : e);
+      }
+      if (processed) newKeys.push(...processed.keys);
+      if (processed?.fields.storageKey) {
+        // converted / downscaled copy is served; raw original untouched
+        fields = { ...processed.fields, storageKey: processed.fields.storageKey, mime: processed.fields.mime!, sizeBytes: processed.fields.sizeBytes! };
+      } else {
+        // web photo served as-is → copy of the original (the raw file stays a separate, private object)
+        const copyKey = `${prefix}/${mediaId}.${ext}`;
+        await storage.putStream(copyKey, Readable.toWeb(createReadStream(file)) as unknown as ReadableStream<Uint8Array>, a.mime);
+        newKeys.push(copyKey);
+        fields = { storageKey: copyKey, mime: a.mime, sizeBytes: Number(a.sizeBytes), processStatus: "uploaded", ...(processed?.fields ?? {}) };
+      }
+    } catch (e) {
+      for (const k of newKeys) await storage.delete(k).catch(() => {});
+      throw e;
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
   try {
     await db.$transaction(
       async (tx) => {
         // re-check the slot inside the transaction (parallel promotes into the same category)
-        checkMediaSlot(a.listing, category, "photo", await tx.media.count({ where: { listingId: a.listingId, category } }));
+        checkMediaSlot(a.listing, category, kind, await tx.media.count({ where: { listingId: a.listingId, category } }));
         const r = await tx.rawAsset.updateMany({ where: { id: a.id, status: "uploaded" }, data: { status: "in_use", promotedMediaId: mediaId } });
         if (r.count !== 1) throw new ApiError(409, "RAW_ALREADY_IN_USE", "다른 요청이 먼저 처리했습니다.");
         const last = await tx.media.findFirst({ where: { listingId: a.listingId, category }, orderBy: { sort: "desc" }, select: { sort: true } });
         const m = await tx.media.create({
           data: {
-            id: mediaId, listingId: a.listingId, ownerType: "LISTING", ownerId: a.listingId, category, kind: "photo", storageKey: mediaKey, mime: a.mime,
-            sizeBytes: Number(a.sizeBytes), processStatus: "uploaded", defectLevel, ...notes, sort: (last?.sort ?? -1) + 1, uploadedBy: actor.id,
+            id: mediaId, listingId: a.listingId, ownerType: "LISTING", ownerId: a.listingId, category, kind, ...fields,
+            defectLevel, ...notes, sort: (last?.sort ?? -1) + 1, uploadedBy: actor.id,
           },
         });
-        await writeAudit(tx, { actor, action: "listing.raw.promote", targetType: "listing", targetId: a.listingId, before: { rawAssetId: a.id, status: a.status }, after: { rawAssetId: a.id, status: "in_use", media: m }, ip });
+        // video: trimming an over-long clip is accepted by promoting it; the window start is read by the worker
+        if (kind === "video") await requestMediaProcessing(tx, actor, mediaId, { trimStartSec, source: `raw:${a.id}` }, ip);
+        await writeAudit(tx, { actor, action: "listing.raw.promote", targetType: "listing", targetId: a.listingId, before: { rawAssetId: a.id, status: a.status }, after: { rawAssetId: a.id, status: "in_use", media: m, ...(kind === "video" ? { trimStartSec } : {}) }, ip });
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
   } catch (e) {
-    await storage.delete(mediaKey).catch(() => {});
+    for (const k of newKeys) await storage.delete(k).catch(() => {});
     throw e;
   }
   const updated = await db.rawAsset.findUniqueOrThrow({ where: { id: a.id } });
-  return { asset: serializeRawAsset(updated, await uploaderNames([updated.uploadedBy])), mediaId, listing: await getListing(actor, a.listingId) };
+  return {
+    asset: serializeRawAsset(updated, await uploaderNames([updated.uploadedBy])),
+    mediaId,
+    /** "uploaded" = queued for the worker (videos; photos whose processing failed), "ready" = served now */
+    processStatus: fields.processStatus,
+    listing: await getListing(actor, a.listingId),
+  };
 }

@@ -1,0 +1,149 @@
+/**
+ * Request bodies for content create / patch. Field-level permissions: keys in ADMIN_ONLY_FIELDS may only be sent by
+ * ADMIN (content:manage); a supplier sending one gets 403 FORBIDDEN {fields}. Unknown keys → 400 (strict).
+ */
+import { z } from "zod";
+import {
+  PARTNER_AREAS, PARTNER_CATEGORIES, TOUR_AREAS, TRAVEL_UNITS, extraKeysOf, type ContentType,
+} from "@/lib/content-fields";
+import { zMoney } from "../listings/validate";
+
+const keys = (o: Record<string, unknown>) => Object.keys(o) as [string, ...string[]];
+
+/** https URL (map links). Google hosts are refused (China access rule). */
+export const zMapUrl = z
+  .string()
+  .trim()
+  .max(500)
+  .refine((v) => {
+    if (!v) return true;
+    try {
+      const u = new URL(v);
+      return u.protocol === "https:" && !/(^|\.)google\.|goo\.gl$/i.test(u.hostname);
+    } catch {
+      return false;
+    }
+  }, "https 지도 링크만 입력합니다 (Google 지도 제외).");
+
+const wechat = z.string().trim().max(40).regex(/^[A-Za-z0-9_\-.+@]*$/, "위챗 ID 형식");
+const phone = z.string().trim().max(30).regex(/^[0-9+\-\s()]*$/, "전화번호 형식");
+
+/** Korean original text (content_i18n ko row) */
+export function koTextSchema(type: ContentType) {
+  const extraShape = Object.fromEntries(extraKeysOf(type).map((k) => [k, z.string().max(2000).nullable().optional()]));
+  return z
+    .object({
+      title: z.string().trim().max(100).optional(),
+      desc: z.string().trim().max(3000).optional(),
+      tags: z.array(z.string().trim().min(1).max(30)).max(8).optional(),
+      /** merged onto the stored extra; null / "" removes a key */
+      extra: z.object(extraShape).strict().optional(),
+    })
+    .strict();
+}
+
+const common = { sort: z.number().int().min(-10000).max(10000) };
+
+const shopFields = (type: ContentType = "SHOP_ITEM") => ({
+  cat: z.enum(["luxury", "living", "special"]),
+  cond: z.enum(["NEW", "USED"]),
+  price: zMoney,
+  stock: z.number().int().min(0).max(100000),
+  official: z.boolean(),
+  authCertified: z.boolean(),
+  sellerType: z.enum(["PLATFORM", "SELLER"]),
+  sellerId: z.string().max(40).nullable(),
+  ko: koTextSchema(type),
+  ...common,
+});
+
+const tourFields = () => ({
+  area: z.enum(keys(TOUR_AREAS)).or(z.literal("")),
+  mapUrl: zMapUrl,
+  staffName: z.string().trim().max(40),
+  wechatId: wechat,
+  agencyId: z.string().max(40).nullable(),
+  ko: koTextSchema("TOUR"),
+  ...common,
+});
+
+const travelFields = () => ({
+  tourId: z.string().max(40).nullable(),
+  price: zMoney,
+  unit: z.enum(keys(TRAVEL_UNITS)),
+  capacity: z.number().int().min(1).max(1000).nullable(),
+  minPeople: z.number().int().min(1).max(1000).nullable(),
+  days: z.number().int().min(1).max(60).nullable(),
+  agencyId: z.string().max(40).nullable(),
+  ko: koTextSchema("TRAVEL_PRODUCT"),
+  ...common,
+});
+
+const partnerFields = () => ({
+  name: z.string().trim().min(1).max(80),
+  area: z.enum(keys(PARTNER_AREAS)).or(z.literal("")),
+  category: z.enum(keys(PARTNER_CATEGORIES)),
+  phone,
+  wechatId: wechat,
+  couponCode: z.string().trim().max(40),
+  mapUrl: zMapUrl,
+  ko: koTextSchema("PARTNER"),
+  ...common,
+});
+
+export const FIELDS = {
+  SHOP_ITEM: shopFields,
+  TOUR: tourFields,
+  TRAVEL_PRODUCT: travelFields,
+  PARTNER: partnerFields,
+} as const;
+
+/** ADMIN-only body keys per type (suppliers: 403 with the list) */
+export const ADMIN_ONLY_FIELDS: Record<ContentType, readonly string[]> = {
+  SHOP_ITEM: ["official", "authCertified", "sellerType", "sellerId", "sort"],
+  TOUR: ["agencyId", "sort"],
+  TRAVEL_PRODUCT: ["agencyId", "sort"],
+  PARTNER: ["name", "sort"],
+};
+
+/** keys that must be present on create */
+const REQUIRED_ON_CREATE: Record<ContentType, readonly string[]> = {
+  SHOP_ITEM: ["cat", "cond", "price"],
+  TOUR: [],
+  TRAVEL_PRODUCT: ["price"],
+  PARTNER: ["name"],
+};
+
+export function createSchema(type: ContentType) {
+  const shape = FIELDS[type]() as Record<string, z.ZodType>;
+  const req = new Set(REQUIRED_ON_CREATE[type]);
+  return z.object(Object.fromEntries(Object.entries(shape).map(([k, v]) => [k, req.has(k) ? v : v.optional()]))).strict();
+}
+
+export function patchSchema(type: ContentType) {
+  const shape = FIELDS[type]() as Record<string, z.ZodType>;
+  return z.object(Object.fromEntries(Object.entries(shape).map(([k, v]) => [k, v.optional()]))).strict();
+}
+
+export const contentTransitionSchema = z
+  .object({
+    action: z.enum(["submit", "withdraw", "approve", "reject", "hide", "unhide"]),
+    reason: z.string().trim().max(500).optional(),
+  })
+  .strict();
+
+export function i18nPutSchema(type: ContentType) {
+  const extraShape = Object.fromEntries(extraKeysOf(type).map((k) => [k, z.string().max(2000).nullable().optional()]));
+  return z
+    .object({
+      title: z.string().trim().max(100),
+      desc: z.string().trim().max(3000).default(""),
+      tags: z.array(z.string().trim().min(1).max(30)).max(8).default([]),
+      /** REPLACES the stored extra map (omit to keep) */
+      extra: z.object(extraShape).strict().optional(),
+      /** zh-CN / en only; ADMIN / INTERPRETER */
+      reviewStatus: z.enum(["draft", "reviewed", "published"]).optional(),
+      source: z.enum(["machine", "human"]).optional(),
+    })
+    .strict();
+}

@@ -12,7 +12,10 @@ databases. Never create them on the production server.
 | INTERPRETER | interp2@m15.local | `m15-dev-2026!` | — |
 | STORE (QR 매장 사장님) | store1@m15.local | `m15-dev-2026!` | store `seed_store_1` (code `S0001`) |
 | STORE (QR 매장 사장님) | store2@m15.local | `m15-dev-2026!` | store `seed_store_2` (code `S0002`) |
-| SELLER (중고 판매자) | seller1@m15.local | `m15-dev-2026!` | owns shop item `seed_shop_1` |
+| SELLER (중고 판매자) | seller1@m15.local | `m15-dev-2026!` | owns shop items `seed_shop_1` (draft), `seed_shop_s2` (pending) |
+| AGENCY (여행사) | agency1@m15.local | `m15-dev-2026!` | agency `seed_agency_1` (tours `seed_tour_1/2`, travel products `seed_travel_1/2`) |
+| ADVERTISER (광고주) | advertiser1@m15.local | `m15-dev-2026!` | partner page `seed_partner_1` (흑돼지 식당) |
+| ADVERTISER (광고주) | advertiser2@m15.local | `m15-dev-2026!` | partner page `seed_partner_2` (환전소) |
 | CUSTOMER | wechatId `demo_wechat_01` | PIN `2580` | browser visitor id `v00000000000000000000000000000d01` |
 
 Staff log in at `POST /api/auth/login` (email + password); customers at `POST /api/auth/customer/login`
@@ -66,3 +69,17 @@ W2 (QR stores / inquiries / notifications)
   - `seed_inq_4` ASK (자문), CLOSED, no store (NONE)
   - `seed_inq_5` RENT R-00001 by the member `demo_wechat_01`, 3 people (over the recommended 2 → `overPeople`), CONTACTED, S0002, interp1
 - Run background work once: `npm run worker -- --once` (dev senders) or `POST /api/admin/jobs/run` as admin.
+
+W3 (content: 购物 / 景点 / 商家 / 房产 매매) — `prisma/seed-content.ts`
+- Shop items (demo x1–x7, platform, approved, ko original + published zh-CN): `seed_shop_x1` 명품 새 상품 (photo + video,
+  정품 감정 확인), `seed_shop_x2` 명품 중고, `seed_shop_x3`/`x4` 생활용품 중고 (하자 설명), `seed_shop_x5` 생활용품 새 상품,
+  `seed_shop_x6`/`x7` SPECIAL OFFER. seller1: `seed_shop_1` draft (its zh-CN row is an unpublished machine-style draft),
+  `seed_shop_s2` pending (approval queue `GET /api/admin/content/pending`).
+- Agency `seed_agency_1` 드림 여행사 (agency1): tours `seed_tour_1` 성산일출봉, `seed_tour_2` 우도; travel products
+  `seed_travel_1` (per person, 2–10명, linked to seed_tour_1), `seed_travel_2` (per vehicle, ≤4명, linked to seed_tour_2).
+- Partners `seed_partner_1` (advertiser1) / `seed_partner_2` (advertiser2): intro video + 2 photos, benefit text, AD fee split (empty).
+- Fee splits v1 for every shop item / travel product / partner are copied from the templates once.
+- Estate listings `seed_e1` E-… 노형동 아파트 매매 (5.5억, area nohyeong) and `seed_e2` E-… 토지 매매 (land: lot / zoning, no ★
+  items) — try `POST /api/public/inquiries {kind:"LAND_REPORT", listingId:"seed_e2", …}`.
+- Store names: S0001 nameZh 示例便利店 / nameEn Sample Mart, S0002 nameZh 老衡咖啡（示例）.
+- Content media live under `storage/media/<owner type>/<id>/…` (processStatus ready; the media worker backfills video posters).

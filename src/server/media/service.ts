@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto";
+import { rm, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { writeAudit } from "../audit";
 import { ApiError, badRequest, notFound } from "../errors";
 import { getDb, type Media } from "../db";
@@ -8,8 +10,10 @@ import { assertListingAccess, canAccessListing, type Actor } from "../rbac/owner
 import { forbidden } from "../errors";
 import { getSetting } from "../settings";
 import { getStorage } from "../storage";
+import { mediaFileKeys } from "./keys";
+import { mediaWorkDir, storeProcessedPhoto } from "./pipeline";
 import { probeBuffer } from "./probe";
-import { checkMediaSlot, checkSize, checkVideoDuration, cleanNote, DEFECT_NOTE_KEYS, isMediaCategory, type DefectNotes } from "./rules";
+import { checkMediaSlot, checkSize, checkVideoDuration, cleanNote, DEFECT_NOTE_KEYS, isMediaCategory, isPublicMedia, type DefectNotes } from "./rules";
 import { sniff } from "./sniff";
 import { DEFECT_LEVELS, type DefectLevel } from "@/lib/listing-fields";
 import { getListing } from "../listings/service";
@@ -65,8 +69,13 @@ export async function uploadListingMedia(actor: Actor, listingId: string, form: 
   }
 
   const id = "m" + randomBytes(10).toString("hex");
+  // the original upload keeps this key (kept after processing — see mediaFileKeys)
   const key = `listings/${listingId}/${id}.${s.ext}`;
-  await getStorage().put(key, buf, s.mime);
+  const storage = getStorage();
+  await storage.put(key, buf, s.mime);
+  // photos: downscale (> 2048 px) + 480 px thumb right away; on failure the original stays `uploaded` and the worker
+  // retries. Videos: always `uploaded` → worker transcodes (src/server/media/pipeline.ts).
+  const processed = s.kind === "photo" ? await processUploadedPhoto(storage, buf, s.ext, s.mime, listingId, id) : null;
   const last = await db.media.findFirst({ where: { listingId, category }, orderBy: { sort: "desc" }, select: { sort: true } });
   try {
     const m = await db.$transaction(async (tx) => {
@@ -76,15 +85,30 @@ export async function uploadListingMedia(actor: Actor, listingId: string, form: 
           sizeBytes: buf.byteLength, durationSec: duration === null ? null : Math.ceil(duration),
           width: probe?.width ?? null, height: probe?.height ?? null, processStatus: "uploaded", flag, defectLevel, ...notes,
           sort: (last?.sort ?? -1) + 1, uploadedBy: actor.id,
+          ...(processed?.fields ?? {}),
         },
       });
-      await writeAudit(tx, { actor, action: "listing.media.add", targetType: "listing", targetId: listingId, after: m, ip });
+      await writeAudit(tx, { actor, action: "listing.media.add", targetType: "listing", targetId: listingId, after: { ...m, originalKey: key }, ip });
       return m;
     });
     return { media: m, listing: await getListing(actor, listingId) };
   } catch (e) {
-    await getStorage().delete(key).catch(() => {});
+    for (const k of [key, ...(processed?.keys ?? [])]) await storage.delete(k).catch(() => {});
     throw e;
+  }
+}
+
+async function processUploadedPhoto(storage: ReturnType<typeof getStorage>, buf: Uint8Array, ext: string, mime: string, listingId: string, mediaId: string) {
+  const dir = await mediaWorkDir();
+  try {
+    const file = path.join(dir, `in.${ext}`);
+    await writeFile(file, buf);
+    return await storeProcessedPhoto(storage, { file, mime, prefix: `listings/${listingId}`, mediaId }, dir);
+  } catch (e) {
+    console.warn(`[media] photo processing deferred to worker (${mediaId}):`, e instanceof Error ? e.message.slice(0, 300) : e);
+    return null;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 }
 
@@ -123,8 +147,7 @@ export async function deleteListingMedia(actor: Actor, listingId: string, mediaI
     await tx.media.delete({ where: { id: mediaId } });
     await writeAudit(tx, { actor, action: "listing.media.delete", targetType: "listing", targetId: listingId, before: m, ip });
   });
-  await getStorage().delete(m.storageKey).catch(() => {});
-  if (m.thumbKey) await getStorage().delete(m.thumbKey).catch(() => {});
+  for (const k of mediaFileKeys(m)) await getStorage().delete(k).catch(() => {});
   return getListing(actor, listingId);
 }
 
@@ -150,7 +173,7 @@ export async function reorderListingMedia(actor: Actor, listingId: string, categ
 export async function authorizeMediaRead(actor: Actor | null, mediaId: string) {
   const m = await getDb().media.findUnique({ where: { id: mediaId }, include: { listing: { select: { id: true, status: true, officeId: true } } } });
   if (!m) throw notFound();
-  const isPublic = m.ownerType === "LISTING" && m.listing?.status === "approved" && !m.flag && m.processStatus !== "failed";
+  const isPublic = m.ownerType === "LISTING" && m.listing?.status === "approved" && isPublicMedia(m);
   if (isPublic) return { media: m, isPublic: true };
   if (actor && m.listing && canAccessListing(actor, m.listing, "read")) return { media: m, isPublic: false };
   if (actor && actor.role === "ADMIN") return { media: m, isPublic: false };

@@ -52,7 +52,18 @@ export const ACTIONS = [
   /** shop/travel sales aggregated per QR store — ADMIN only, never STORE */
   "stats:commerce",
   "stats:read",
-  // commerce (W3/W4)
+  // commerce content (W3): shop items, tours, travel products, partner pages
+  /** staff list / detail of content — scoped by ownership (src/server/content/access.ts) */
+  "content:read",
+  /** create / edit / delete ANY content incl. ADMIN-only fields (official, authCertified, seller, sort) — ADMIN */
+  "content:manage",
+  /** approve / reject / hide / unhide; approval queue — ADMIN */
+  "content:approve",
+  /** zh-CN / en content translations + review status (ADMIN + INTERPRETER) */
+  "content:i18n:translate",
+  /** travel agencies (여행사) master data — ADMIN */
+  "agency:manage",
+  /** suppliers: create / edit / submit their OWN content (never approve) */
   "shop:manage_own",
   "tour:manage_own",
   "partner:manage_own",
@@ -87,11 +98,11 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Action[]> = {
     "listing:media", "listing:i18n:original", "listing:raw", "office:read", "office:update_own", "inquiry:read", "inquiry:update",
     "contract:read", "contract:submit",
   ],
-  INTERPRETER: ["listing:read", "listing:i18n:translate", "office:i18n:translate", "inquiry:read", "inquiry:update"],
+  INTERPRETER: ["listing:read", "listing:i18n:translate", "office:i18n:translate", "inquiry:read", "inquiry:update", "content:read", "content:i18n:translate"],
   STORE: ["store:read_own"],
-  AGENCY: ["tour:manage_own", "feesplit:read_own"],
-  ADVERTISER: ["partner:manage_own", "feesplit:read_own"],
-  SELLER: ["shop:manage_own", "feesplit:read_own"],
+  AGENCY: ["content:read", "tour:manage_own", "feesplit:read_own"],
+  ADVERTISER: ["content:read", "partner:manage_own", "feesplit:read_own"],
+  SELLER: ["content:read", "shop:manage_own", "feesplit:read_own"],
   CUSTOMER: ["me:favorites", "me:history"],
 };
 

@@ -5,7 +5,9 @@
  */
 import { after } from "next/server";
 import { fromDbLang, toDbLang } from "@/lib/lang";
-import { cleanFields, type OfficeText } from "@/lib/translatable";
+import { cleanFields, hasHangul, type OfficeText } from "@/lib/translatable";
+import { CONTENT_TYPES, type ContentType } from "@/lib/content-fields";
+import { cleanExtra } from "../content/i18n";
 import { getDb, Prisma, type Db, type Tx } from "../db";
 import type { Lang } from "../db/generated/enums";
 import { legalOf } from "../listings/serialize";
@@ -19,7 +21,19 @@ export const MT_MAX_ATTEMPTS = 3;
 /** a claimed job whose runner died is retried after this long */
 export const MT_CLAIM_STALE_MS = 10 * 60 * 1000;
 
-export type TranslationTarget = "listing" | "office";
+/** content targets use targetId "<SHOP_ITEM|TOUR|TRAVEL_PRODUCT|PARTNER>:<id>" (contentTargetId) */
+export type TranslationTarget = "listing" | "office" | "content";
+
+export function contentTargetId(type: ContentType, id: string): string {
+  return `${type}:${id}`;
+}
+
+export function parseContentTargetId(targetId: string): { type: ContentType; id: string } | null {
+  const i = targetId.indexOf(":");
+  if (i < 0) return null;
+  const type = targetId.slice(0, i) as ContentType;
+  return CONTENT_TYPES.includes(type) ? { type, id: targetId.slice(i + 1) } : null;
+}
 type DbLike = Db | Tx;
 
 export async function isAutoTranslateEnabled(db: DbLike): Promise<boolean> {
@@ -108,6 +122,7 @@ export async function runTranslationJobs(
     const lang = fromDbLang(job.lang) as MtTargetLang;
     try {
       if (job.targetType === "listing") await translateListing(db, job.targetId, lang, job.lang, translator);
+      else if (job.targetType === "content") await translateContent(db, job.targetId, lang, job.lang, translator);
       else await translateOffice(db, job.targetId, lang, job.lang, translator);
       await db.translationJob.update({ where: { id: job.id }, data: { status: "done", lockedAt: null, error: null, provider: translator.name, doneAt: new Date() } });
       res.done++;
@@ -162,6 +177,40 @@ async function translateListing(db: Db, listingId: string, lang: MtTargetLang, d
     };
     if (decision === "create") await tx.listingI18n.create({ data: { listingId, lang: dbLang, ...data } });
     else await tx.listingI18n.update({ where: { id: existing!.id }, data });
+  });
+}
+
+/** content_i18n: ko original (title, desc, tags, extra) → zh-CN / en draft (or machineSuggestion). Hangul-free extra values are copied. */
+async function translateContent(db: Db, targetId: string, lang: MtTargetLang, dbLang: Lang, translator: Translator) {
+  const t = parseContentTargetId(targetId);
+  if (!t) throw new TargetMissing(`content ${targetId}`);
+  const ko = await db.contentI18n.findUnique({ where: { ownerType_ownerId_lang: { ownerType: t.type, ownerId: t.id, lang: "ko" } } });
+  if (!ko) throw new TargetMissing(`content ${targetId} (no Korean original)`);
+  const koExtra = cleanExtra(t.type, ko.extra);
+  const hangul = Object.fromEntries(Object.entries(koExtra).filter(([, v]) => hasHangul(v)));
+  const src = { title: ko.title, desc: ko.desc, tags: ko.tags.filter((x) => x.trim()), fields: hangul };
+  if (isEmptyListingSource(src) && !Object.keys(koExtra).length) return;
+  const flat = flattenListingSource(src);
+  const out = flat.rebuild(flat.texts.length ? await translator.translate({ texts: flat.texts, from: "ko", to: lang }) : []);
+  const extra = { ...koExtra, ...out.fields };
+  const now = new Date();
+  await db.$transaction(async (tx) => {
+    const existing = await tx.contentI18n.findUnique({ where: { ownerType_ownerId_lang: { ownerType: t.type, ownerId: t.id, lang: dbLang } } });
+    const decision = decideMachineWrite(existing);
+    if (decision === "suggest") {
+      const stale = (existing!.reviewStatus === "reviewed" || existing!.reviewStatus === "published") && existing!.sourceChangedAt === null;
+      await tx.contentI18n.update({
+        where: { id: existing!.id },
+        data: { machineSuggestion: { title: out.title, desc: out.desc, tags: out.tags, extra, provider: translator.name, createdAt: now.toISOString() }, ...(stale ? { sourceChangedAt: now } : {}) },
+      });
+      return;
+    }
+    const data = {
+      title: out.title, desc: out.desc, tags: out.tags, extra, source: "machine" as const, reviewStatus: "draft" as const,
+      reviewedBy: null, reviewedAt: null, sourceChangedAt: null, machineSuggestion: Prisma.DbNull, updatedBy: null,
+    };
+    if (decision === "create") await tx.contentI18n.create({ data: { ownerType: t.type, ownerId: t.id, lang: dbLang, ...data } });
+    else await tx.contentI18n.update({ where: { id: existing!.id }, data });
   });
 }
 

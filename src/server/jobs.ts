@@ -1,15 +1,19 @@
 /**
  * One tick of the background work. Called by the worker loop (worker/index.ts) every WORKER_INTERVAL_MS and by
  * POST /api/admin/jobs/run (ADMIN, dev/tests). Each job is independent: a failure is reported, the others still run.
+ * Media processing runs last (CPU heavy, one video per tick) so notifications are never delayed by a transcode.
  */
 import { getDb, type Db } from "./db";
 import { runInquiryReminders, sendPendingNotifications } from "./notify/service";
 import { runTranslationJobs } from "./translate/jobs";
+import { runMediaJobs } from "./media/pipeline";
 
 export interface JobsTick {
   translations: unknown;
   reminders: unknown;
   notifications: unknown;
+  /** video transcoding / photo downscale + thumbnails (src/server/media/pipeline.ts) */
+  media: unknown;
   errors: string[];
   ms: number;
 }
@@ -30,5 +34,11 @@ export async function runJobsOnce(db: Db = getDb()): Promise<JobsTick> {
   // reminders before delivery, so a reminder created in this tick is sent in the same tick
   const reminders = await safe("reminders", () => runInquiryReminders({ db }));
   const notifications = await safe("notifications", () => sendPendingNotifications({ db }));
-  return { translations, reminders, notifications, errors, ms: Date.now() - t0 };
+  const media = await safe("media", async () => {
+    const r = await runMediaJobs({ db });
+    // per-item failures are recorded on the row / audit log; surface them in the tick report too
+    for (const e of r.errors) errors.push(`media ${e}`);
+    return { videos: r.videos, photos: r.photos };
+  });
+  return { translations, reminders, notifications, media, errors, ms: Date.now() - t0 };
 }

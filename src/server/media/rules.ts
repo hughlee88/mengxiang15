@@ -47,3 +47,15 @@ export function cleanNote(v: unknown): string | null {
   if (v === null || v === undefined) return null;
   return String(v).trim().slice(0, DEFECT_NOTE_MAX) || null;
 }
+
+/**
+ * Customer visibility of one media row (listing must be approved — checked by the caller):
+ *  - flagged rows are hidden (needs_trim, failed:<CODE>, …)
+ *  - failed rows are hidden
+ *  - videos only once processed (`ready` — the transcoded 720p H.264 file, never the raw upload)
+ *  - photos also while `uploaded` (the original is a size-checked JPG/PNG/WebP; the worker adds the thumb/downscale)
+ */
+export function isPublicMedia(m: { kind: string; processStatus: string; flag: string | null }): boolean {
+  if (m.flag || m.processStatus === "failed") return false;
+  return m.kind !== "video" || m.processStatus === "ready";
+}

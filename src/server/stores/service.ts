@@ -23,6 +23,10 @@ export const STORE_STATUSES = ["ACTIVE", "SUSPENDED", "CLOSED"] as const;
 const phone = z.string().trim().max(30).regex(/^[0-9+\-\s()]*$/, "전화번호 형식");
 const fields = {
   name: z.string().trim().min(1).max(80),
+  /** 중국어 매장명 (customers zh-CN, QR card) — "" = use the Korean name */
+  nameZh: z.string().trim().max(80),
+  /** 영어 매장명 (customers en) — "" = nameZh → name */
+  nameEn: z.string().trim().max(80),
   addr: z.string().trim().max(200),
   ownerName: z.string().trim().max(60),
   phone,
@@ -38,6 +42,8 @@ const fields = {
 export const storeCreateSchema = z
   .object({
     name: fields.name,
+    nameZh: fields.nameZh.optional(),
+    nameEn: fields.nameEn.optional(),
     addr: fields.addr.optional(),
     ownerName: fields.ownerName.optional(),
     phone: fields.phone.optional(),
@@ -55,6 +61,8 @@ export const storeCreateSchema = z
 export const storePatchSchema = z
   .object({
     name: fields.name.optional(),
+    nameZh: fields.nameZh.optional(),
+    nameEn: fields.nameEn.optional(),
     addr: fields.addr.optional(),
     ownerName: fields.ownerName.optional(),
     phone: fields.phone.optional(),
@@ -91,6 +99,8 @@ function common(s: Store) {
     id: s.id,
     code: s.code,
     name: s.name,
+    nameZh: s.nameZh,
+    nameEn: s.nameEn,
     addr: s.addr,
     industry: s.industry,
     status: s.status,
@@ -146,7 +156,7 @@ export async function listStores(actor: Actor, q: { q?: string; status?: (typeof
   const term = q.q?.trim();
   const where: Prisma.StoreWhereInput = {
     ...(q.status ? { status: q.status } : {}),
-    ...(term ? { OR: [{ code: { contains: term, mode: "insensitive" } }, { name: { contains: term, mode: "insensitive" } }, { addr: { contains: term, mode: "insensitive" } }] } : {}),
+    ...(term ? { OR: [{ code: { contains: term, mode: "insensitive" } }, { name: { contains: term, mode: "insensitive" } }, { nameZh: { contains: term, mode: "insensitive" } }, { addr: { contains: term, mode: "insensitive" } }] } : {}),
   };
   const rows = await getDb().store.findMany({ where, orderBy: [{ code: "asc" }, { id: "asc" }], take: take + 1, ...(q.cursor ? { cursor: { id: q.cursor }, skip: 1 } : {}) });
   const page = rows.slice(0, take);

@@ -1,0 +1,87 @@
+/**
+ * Customer (public) content APIs: approved content only, with customer text in the requested language chain
+ * (requested → zh-CN; ko original for ko). Never returns unreviewed machine text or seller / staff fields.
+ */
+import { z } from "zod";
+import type { ContentType } from "@/lib/content-fields";
+import { DEFAULT_LANG, LANGS, fallbackOrder, toDbLang, type ApiLang } from "@/lib/lang";
+import { notFound } from "../errors";
+import { getDb, type Db, type Prisma } from "../db";
+import { delegate, loadContent, loadMany, type ContentFull } from "./repo";
+import { toPublicContent, toPublicContentCard, type PublicCtx } from "./serialize";
+
+const base = {
+  lang: z.enum(LANGS).catch(DEFAULT_LANG).default(DEFAULT_LANG),
+  take: z.coerce.number().int().min(1).max(50).optional(),
+  cursor: z.string().max(40).optional(),
+};
+export const PUBLIC_QUERIES = {
+  SHOP_ITEM: z.object({ ...base, cat: z.enum(["luxury", "living", "special"]).optional(), cond: z.enum(["NEW", "USED"]).optional() }),
+  TOUR: z.object({ ...base, area: z.string().max(20).optional() }),
+  TRAVEL_PRODUCT: z.object({ ...base, tourId: z.string().max(40).optional() }),
+  PARTNER: z.object({ ...base, area: z.string().max(20).optional(), category: z.string().max(20).optional() }),
+} as const;
+
+/** ids of content of a type that has customer text for the language chain (mirrors pickPublicContentText) */
+async function idsWithText(db: Db, type: ContentType, lang: ApiLang): Promise<string[]> {
+  const ok: Prisma.ContentI18nWhereInput[] = [{ reviewStatus: "published", lang: { in: fallbackOrder(lang).map(toDbLang) }, title: { not: "" } }];
+  if (lang === "ko") ok.push({ lang: "ko", title: { not: "" } });
+  const rows = await db.contentI18n.findMany({ where: { ownerType: type, OR: ok }, select: { ownerId: true } });
+  return [...new Set(rows.map((r) => r.ownerId))];
+}
+
+async function ctxFor(db: Db, items: ContentFull[]): Promise<PublicCtx> {
+  const ids = [...new Set(items.map((c) => c.row.agencyId).filter((x): x is string => !!x))];
+  if (!ids.length) return {};
+  const agencies = await db.agency.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } });
+  return { agencies: new Map(agencies.map((a) => [a.id, { name: a.name }])) };
+}
+
+/** GET /api/public/{shop|tours|travel-products|partners} */
+export async function listPublicContent(type: ContentType, sp: URLSearchParams, db: Db = getDb()) {
+  const q = PUBLIC_QUERIES[type].parse(Object.fromEntries(sp)) as { lang: ApiLang; take?: number; cursor?: string } & Record<string, string | undefined>;
+  const take = q.take ?? 20;
+  const where: Record<string, unknown> = { status: "approved", id: { in: await idsWithText(db, type, q.lang) } };
+  if (type === "SHOP_ITEM") {
+    if (q.cat) where.cat = q.cat;
+    // demo renderShop: SPECIAL OFFER has no new/used filter
+    if (q.cond && q.cat !== "special") where.cond = q.cond;
+  }
+  if ((type === "TOUR" || type === "PARTNER") && q.area) where.area = q.area;
+  if (type === "PARTNER" && q.category) where.category = q.category;
+  if (type === "TRAVEL_PRODUCT" && q.tourId) where.tourId = q.tourId;
+  const rows = await delegate(db, type).findMany({
+    where,
+    orderBy: [{ sort: "asc" }, { approvedAt: "desc" }, { id: "desc" }],
+    take: take + 1,
+    ...(q.cursor ? { cursor: { id: q.cursor }, skip: 1 } : {}),
+  });
+  const page = rows.slice(0, take);
+  const full = await loadMany(db, type, page);
+  const ctx = await ctxFor(db, full);
+  return { items: full.map((c) => toPublicContentCard(c, q.lang, ctx)).filter(Boolean), nextCursor: rows.length > take ? page[page.length - 1]!.id : null };
+}
+
+/** GET /api/public/{…}/:id — 404 unless approved and text exists. Tours include their published travel products. */
+export async function getPublicContent(type: ContentType, id: string, langRaw: string | null, db: Db = getDb()) {
+  const lang = z.enum(LANGS).catch(DEFAULT_LANG).parse(langRaw ?? DEFAULT_LANG);
+  const c = await loadContent(db, type, id);
+  if (!c || c.row.status !== "approved") throw notFound();
+  const extraRows: ContentFull[] = [];
+  let products: ContentFull[] = [];
+  if (type === "TOUR") {
+    const rows = await db.travelProduct.findMany({ where: { tourId: id, status: "approved" }, orderBy: [{ sort: "asc" }, { approvedAt: "desc" }] });
+    products = await loadMany(db, "TRAVEL_PRODUCT", rows as never);
+    extraRows.push(...products);
+  }
+  const ctx = await ctxFor(db, [c, ...extraRows]);
+  const out = toPublicContent(c, lang, ctx);
+  if (!out) throw notFound();
+  if (type === "TRAVEL_PRODUCT" && c.row.tourId) {
+    // only expose the link when the tour itself is public
+    const t = await db.tour.findUnique({ where: { id: c.row.tourId }, select: { status: true } });
+    if (t?.status !== "approved") Object.assign(out, { tourId: null });
+  }
+  if (type === "TOUR") return { ...out, products: products.map((p) => toPublicContentCard(p, lang, ctx)).filter(Boolean) };
+  return out;
+}

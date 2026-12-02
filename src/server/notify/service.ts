@@ -107,7 +107,8 @@ export const INQUIRY_KIND_KO: Record<string, string> = {
   TRAVEL: "여행 상품 문의",
   AD: "제휴 상점 문의",
   ASK: "자문 문의",
-  REPORT: "신고",
+  LAND_REPORT: "토지 보고서 요청",
+  SELL_REQUEST: "중고 판매 요청",
 };
 
 export interface InquiryNotifyInfo {
@@ -133,6 +134,33 @@ async function inquiryPayload(db: DbLike, inq: InquiryNotifyInfo, now: Date) {
 export async function notifyInquiryCreated(db: DbLike, inq: InquiryNotifyInfo, now = new Date()) {
   const recipients = [...(await adminRecipients(db)), ...(await officeBrokerRecipients(db, inq.officeId)), ...(await userRecipient(db, inq.interpreterId))];
   return enqueue(db, { template: "INQ_NEW_V1", recipients, payload: await inquiryPayload(db, inq, now), related: { type: "inquiry", id: inq.id } });
+}
+
+/** staff page of a commerce item (admin UI routes; suppliers open their own item, never the inquiry) */
+const SUPPLIER_LINK: Record<string, string> = { SHOP: "/admin/content/shop-items/", TOUR: "/admin/content/travel-products/", AD: "/admin/content/partners/" };
+
+/**
+ * New SHOP / TOUR / AD inquiry → ADMIN users (link: the inquiry) + the supplier's accounts (seller / agency /
+ * advertiser — link: their own item page; they cannot open the inquiry, the customer's data stays with the platform).
+ */
+export async function notifyCommerceInquiryCreated(
+  db: DbLike,
+  inq: { id: string; kind: string; createdAt: Date; title: string; supplierUserIds: string[]; targetId?: string | null },
+  now = new Date(),
+) {
+  const base = { 문의종류: INQUIRY_KIND_KO[inq.kind] ?? inq.kind, 상품명: inq.title || "-", 접수시각: formatKst(inq.createdAt), 응답기한분: await getSetting(db, "inquiry.reminder.minutes", now) };
+  let n = await enqueue(db, { template: "INQ_COMMERCE_V1", recipients: await adminRecipients(db), payload: { ...base, 링크: staffLink(`/admin/inquiries/${inq.id}`) }, related: { type: "inquiry", id: inq.id } });
+  const suppliers: Recipient[] = [];
+  for (const uid of inq.supplierUserIds) suppliers.push(...(await userRecipient(db, uid)));
+  if (suppliers.length)
+    n += await enqueue(db, {
+      template: "INQ_COMMERCE_V1",
+      recipients: suppliers,
+      payload: { ...base, 링크: staffLink(`${SUPPLIER_LINK[inq.kind] ?? "/admin/content/"}${inq.targetId ?? ""}`) },
+      related: { type: "inquiry", id: inq.id },
+      eventKey: "supplier",
+    });
+  return n;
 }
 
 /** Interpreter assignment → that interpreter (one notification per assignment). */

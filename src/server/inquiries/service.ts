@@ -7,7 +7,8 @@
  * Personal data (wechatId, name, phone) is only in the detail view; every detail read is written to pii_access_logs.
  */
 import { z } from "zod";
-import { fromDbLang, isApiLang, toDbLang } from "@/lib/lang";
+import { SELL_REQUEST_CATEGORIES } from "@/lib/content-fields";
+import { fromDbLang, isApiLang, toDbLang, type ApiLang } from "@/lib/lang";
 import { logPiiAccess, writeAudit } from "../audit";
 import { ApiError, forbidden, notFound } from "../errors";
 import { getDb, Prisma, type Db, type Inquiry, type Tx } from "../db";
@@ -16,7 +17,8 @@ import { can } from "../rbac/permissions";
 import { inquiryScope, type Actor } from "../rbac/ownership";
 import { getSetting } from "../settings";
 import { parseListingNo } from "../listings/number";
-import { notifyInquiryAssigned, notifyInquiryCreated, overdueWhere, reminderCutoff } from "../notify/service";
+import { notifyCommerceInquiryCreated, notifyInquiryAssigned, notifyInquiryCreated, overdueWhere, reminderCutoff } from "../notify/service";
+import { CONTENT_TARGET_TYPE, TARGET_CONTENT_TYPE, loadCommerceTarget, supplierUserIds, type CommerceTarget } from "./targets";
 import { hashIp } from "../tracking/ip";
 import { isVisitorId, storeCandidates, type StoreCandidate } from "../tracking/scan";
 import {
@@ -29,8 +31,8 @@ type DbLike = Db | Tx;
 // ───────────────────────────── public: form config ─────────────────────────────
 
 /** GET /api/public/inquiries/store-candidates — what the form needs before submit. */
-export async function getStoreCandidates(who: { visitorId: string | null; userId: string | null }, db: Db = getDb()) {
-  const candidates = await storeCandidates(db, who);
+export async function getStoreCandidates(who: { visitorId: string | null; userId: string | null }, db: Db = getDb(), lang: ApiLang = "zh-CN") {
+  const candidates = await storeCandidates(db, who, lang);
   return {
     candidates,
     /** NONE: no store; AUTO: the single candidate is used; CHOICE: the customer must pick one (no default) */
@@ -45,10 +47,31 @@ export async function getStoreCandidates(who: { visitorId: string | null; userId
 
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "YYYY-MM-DD");
 
+/** 我要卖 (SELL_REQUEST) item description — demo openSell form; no photos (the consultant asks for them on WeChat) */
+const sellSchema = z
+  .object({
+    cat: z.enum(SELL_REQUEST_CATEGORIES as unknown as ["living", "luxury"]),
+    cond: z.enum(["NEW", "USED"]),
+    title: z.string().trim().min(1).max(40),
+    price: z.number().int().min(1).max(1_000_000_000),
+    defect: z.string().trim().max(200).optional().nullable(),
+    desc: z.string().trim().max(300).optional().nullable(),
+  })
+  .strict();
+
+export const PUBLIC_INQUIRY_KINDS = ["RENT", "ESTATE", "ASK", "SHOP", "TOUR", "AD", "LAND_REPORT", "SELL_REQUEST"] as const;
+
 export const submitSchema = z
   .object({
-    kind: z.enum(["RENT", "ESTATE", "ASK"]),
+    kind: z.enum(PUBLIC_INQUIRY_KINDS),
+    /** RENT / ESTATE / LAND_REPORT */
     listingId: z.string().min(1).max(40).optional().nullable(),
+    /** SHOP → shop item id; TOUR → travel product id; AD → partner id */
+    targetId: z.string().min(1).max(40).optional().nullable(),
+    /** TOUR: travel date (YYYY-MM-DD, today or later) */
+    date: ymd.optional().nullable(),
+    /** SELL_REQUEST */
+    sell: sellSchema.optional().nullable(),
     wechatId: z.string().trim().min(1).max(60),
     name: z.string().trim().max(40).optional().nullable(),
     phone: z.string().trim().max(30).regex(/^[0-9+\-\s()]*$/).optional().nullable(),
@@ -100,18 +123,52 @@ export async function submitInquiry(body: unknown, ctx: SubmitCtx, db: Db = getD
   if (b.consentVersion && b.consentVersion !== currentConsent)
     throw new ApiError(409, "CONSENT_VERSION_CHANGED", "개인정보 동의 문구가 바뀌었습니다. 다시 확인해 주세요.", { consentVersion: currentConsent });
 
-  // ── target listing
+  // ── target (listing for RENT / ESTATE / LAND_REPORT; content for SHOP / TOUR / AD; none for ASK / SELL_REQUEST)
   let listing: { id: string; listingNo: string; officeId: string; minMonths: number | null; maxPeople: number | null; extraOk: boolean | null } | null = null;
-  if (b.kind === "RENT" || b.kind === "ESTATE") {
+  let content: CommerceTarget | null = null;
+  const listingKind = b.kind === "RENT" || b.kind === "ESTATE" || b.kind === "LAND_REPORT";
+  if (listingKind) {
     if (!b.listingId) throw new ApiError(400, "LISTING_REQUIRED", "매물을 지정해야 합니다.");
     const l = await db.listing.findUnique({
       where: { id: b.listingId },
-      select: { id: true, listingNo: true, officeId: true, sec: true, status: true, minMonths: true, maxPeople: true, extraOk: true },
+      select: { id: true, listingNo: true, officeId: true, sec: true, ptype: true, status: true, minMonths: true, maxPeople: true, extraOk: true },
     });
-    if (!l || l.status !== "approved" || l.sec !== (b.kind === "RENT" ? "rent" : "estate")) throw new ApiError(404, "LISTING_NOT_FOUND", "공개 중인 매물이 아닙니다.");
+    const sec = b.kind === "RENT" ? "rent" : "estate";
+    if (!l || l.status !== "approved" || l.sec !== sec) throw new ApiError(404, "LISTING_NOT_FOUND", "공개 중인 매물이 아닙니다.");
+    // HANDOFF 3.4: the paid 개발가능성 법규 검토서·투자가치 의견서 request exists for land only
+    if (b.kind === "LAND_REPORT" && l.ptype !== "land") throw new ApiError(400, "LAND_ONLY", "토지 매물에만 보고서를 요청할 수 있습니다.");
     listing = l;
-  } else if (b.listingId) throw new ApiError(400, "LISTING_NOT_ALLOWED", "자문 문의에는 매물을 지정하지 않습니다.");
+  } else if (b.listingId) throw new ApiError(400, "LISTING_NOT_ALLOWED", "이 문의에는 매물을 지정하지 않습니다.");
+  if (b.kind === "SHOP" || b.kind === "TOUR" || b.kind === "AD") {
+    if (!b.targetId) throw new ApiError(400, "TARGET_REQUIRED", "상품을 지정해야 합니다.");
+    content = await loadCommerceTarget(db, b.kind, b.targetId);
+    if (!content) throw new ApiError(404, "TARGET_NOT_FOUND", "공개 중인 상품이 아닙니다.");
+    if (content.soldOut) throw new ApiError(409, "SOLD_OUT", "품절된 상품입니다.");
+  } else if (b.targetId) throw new ApiError(400, "TARGET_NOT_ALLOWED", "이 문의에는 상품을 지정하지 않습니다.");
+  if (b.kind !== "SELL_REQUEST" && b.sell) throw new ApiError(400, "SELL_NOT_ALLOWED", "판매 요청에만 상품 정보를 보냅니다.");
+  if (b.kind !== "TOUR" && b.date) throw new ApiError(400, "DATE_NOT_ALLOWED", "여행 상품 문의에만 날짜를 보냅니다.");
   if (b.kind === "ASK" && !b.message?.trim()) throw new ApiError(400, "MESSAGE_REQUIRED", "문의 내용을 입력하세요.");
+  let details: Record<string, string | number | null> | null = null;
+  if (b.kind === "SELL_REQUEST") {
+    if (!b.sell) throw new ApiError(400, "SELL_REQUIRED", "판매할 상품 정보를 입력하세요.");
+    // demo openSell: 二手商品请填写瑕疵说明（没有瑕疵请写"无"）
+    if (b.sell.cond === "USED" && !b.sell.defect?.trim()) throw new ApiError(400, "DEFECT_REQUIRED", "중고 상품은 하자 설명을 입력해야 합니다.");
+    details = { cat: b.sell.cat, cond: b.sell.cond, title: b.sell.title, price: b.sell.price, defect: b.sell.defect?.trim() || null, desc: b.sell.desc?.trim() || null };
+  }
+  if (b.kind === "TOUR") {
+    if (!b.date) throw new ApiError(400, "DATE_REQUIRED", "여행 날짜를 입력하세요.");
+    if (b.people == null) throw new ApiError(400, "PEOPLE_REQUIRED", "인원을 입력하세요.");
+    const t = todayKst(now);
+    if (Number.isNaN(Date.parse(b.date + "T00:00:00Z")) || b.date < t || addDays(t, MOVE_IN_MAX_DAYS_AHEAD).toISOString().slice(0, 10) < b.date)
+      throw unprocessable("DATE_INVALID", "여행 날짜가 올바르지 않습니다.", { today: t });
+    if (content?.capacity != null && b.people > content.capacity)
+      throw unprocessable("PEOPLE_OVER_CAPACITY", "이 상품의 최대 인원을 넘었습니다.", { capacity: content.capacity, people: b.people });
+    if (content?.minPeople != null && b.people < content.minPeople)
+      throw unprocessable("PEOPLE_UNDER_MIN", "이 상품의 최소 인원보다 적습니다.", { minPeople: content.minPeople, people: b.people });
+    details = { date: b.date };
+  }
+  if (b.kind !== "RENT" && b.kind !== "ESTATE" && (b.moveIn || b.stayDays != null || b.stayMonths != null))
+    throw new ApiError(400, "STAY_NOT_ALLOWED", "이 문의에는 입주일·체류 기간을 보내지 않습니다.");
 
   // ── rental conditions (HANDOFF 3.3)
   if (b.kind === "RENT") {
@@ -139,7 +196,7 @@ export async function submitInquiry(body: unknown, ctx: SubmitCtx, db: Db = getD
 
   // ── QR store attribution
   const visitorId = isVisitorId(ctx.visitorId) ? ctx.visitorId : null;
-  const candidates = await storeCandidates(db, { visitorId, userId: ctx.userId });
+  const candidates = await storeCandidates(db, { visitorId, userId: ctx.userId }, isApiLang(b.lang) ? b.lang : "zh-CN");
   const decision = decideAttribution(candidates.map((c) => c.id), b.chosenStoreId);
   if (!decision.ok) {
     // same candidate shape as GET /api/public/inquiries/store-candidates
@@ -149,20 +206,22 @@ export async function submitInquiry(body: unknown, ctx: SubmitCtx, db: Db = getD
   // ── double-tap idempotency
   const dupe = await db.inquiry.findFirst({
     where: {
-      kind: b.kind, targetId: listing?.id ?? null, wechatId, createdAt: { gte: new Date(now.getTime() - DUPLICATE_WINDOW_MS) },
+      kind: b.kind, targetId: listing?.id ?? content?.id ?? null, wechatId, createdAt: { gte: new Date(now.getTime() - DUPLICATE_WINDOW_MS) },
       OR: [...(visitorId ? [{ visitorId }] : []), ...(ctx.userId ? [{ userId: ctx.userId }] : []), ...(!visitorId && !ctx.userId ? [{ ipHash: hashIp(ctx.ip) ?? "__none__" }] : [])],
     },
     orderBy: { createdAt: "desc" },
   });
   if (dupe) return { duplicate: true, inquiry: publicInquiryView(dupe, listing?.listingNo ?? null) };
+  const targetType = listing ? "listing" : content ? CONTENT_TARGET_TYPE[content.type] : null;
 
   const lang = isApiLang(b.lang) ? toDbLang(b.lang) : "zh_CN";
   const created = await db.$transaction(async (tx) => {
     const inq = await tx.inquiry.create({
       data: {
-        kind: b.kind, targetType: listing ? "listing" : null, targetId: listing?.id ?? null, visitorId, userId: ctx.userId,
+        kind: b.kind, targetType, targetId: listing?.id ?? content?.id ?? null, visitorId, userId: ctx.userId,
         wechatId, name: b.name?.trim() ?? "", phone: b.phone?.trim() || null,
-        checkIn: b.moveIn ? new Date(b.moveIn + "T00:00:00Z") : null,
+        checkIn: b.moveIn ? new Date(b.moveIn + "T00:00:00Z") : b.date ? new Date(b.date + "T00:00:00Z") : null,
+        details: details ?? undefined,
         checkOut: b.moveIn && stayDays ? addDays(b.moveIn, stayDays) : null,
         stayDays, stayMonths: b.stayMonths ?? null, people: b.people ?? null, overPeople,
         note: b.message?.trim() ?? "", lang, status: "NEW", officeId: listing?.officeId ?? null,
@@ -174,7 +233,8 @@ export async function submitInquiry(body: unknown, ctx: SubmitCtx, db: Db = getD
     await tx.inquiryAttributionChange.create({
       data: { inquiryId: inq.id, fromStoreId: null, toStoreId: decision.storeId, method: decision.method, changedBy: null, reason: `제출 시 귀속 (후보 ${candidates.length}곳)`, at: now },
     });
-    await notifyInquiryCreated(tx, { id: inq.id, kind: inq.kind, createdAt: inq.createdAt, listingNo: listing?.listingNo ?? null, officeId: inq.officeId, interpreterId: null }, now);
+    if (content) await notifyCommerceInquiryCreated(tx, { id: inq.id, kind: inq.kind, createdAt: inq.createdAt, title: content.titleKo, supplierUserIds: await supplierUserIds(tx, content), targetId: content.id }, now);
+    else await notifyInquiryCreated(tx, { id: inq.id, kind: inq.kind, createdAt: inq.createdAt, listingNo: listing?.listingNo ?? null, officeId: inq.officeId, interpreterId: null }, now);
     return inq;
   });
   return { duplicate: false, inquiry: publicInquiryView(created, listing?.listingNo ?? null) };
@@ -188,6 +248,8 @@ export function publicInquiryView(i: Inquiry, listingNo: string | null) {
     status: i.status,
     listingId: i.targetType === "listing" ? i.targetId : null,
     listingNo,
+    /** SHOP / TOUR / AD: {type: "shop_item"|"travel_product"|"partner", id} */
+    target: i.targetType && i.targetType !== "listing" ? { type: i.targetType, id: i.targetId } : null,
     overPeople: i.overPeople,
     attribution: { method: i.attributionMethod, storeId: i.storeId },
     createdAt: i.createdAt.toISOString(),
@@ -205,6 +267,8 @@ type Related = {
   stores: Map<string, { id: string; code: string; name: string; status: string }>;
   users: Map<string, { id: string; name: string | null }>;
   submissions: Map<string, { id: string; status: string; payable: boolean; updatedAt: Date }>;
+  /** "<targetType>:<id>" → Korean title of the shop item / travel product / partner */
+  contentTitles: Map<string, string>;
 };
 
 async function loadRelated(db: DbLike, rows: Inquiry[], extraStoreIds: string[] = [], extraUserIds: string[] = []): Promise<Related> {
@@ -212,6 +276,8 @@ async function loadRelated(db: DbLike, rows: Inquiry[], extraStoreIds: string[] 
   const officeIds = [...new Set(rows.map((r) => r.officeId).filter((x): x is string => !!x))];
   const storeIds = [...new Set([...rows.map((r) => r.storeId).filter((x): x is string => !!x), ...extraStoreIds])];
   const userIds = [...new Set([...rows.map((r) => r.interpreterId).filter((x): x is string => !!x), ...extraUserIds])];
+  const contentRefs = rows.filter((r) => r.targetType && r.targetId && TARGET_CONTENT_TYPE[r.targetType]).map((r) => ({ ownerType: TARGET_CONTENT_TYPE[r.targetType!]!, ownerId: r.targetId! }));
+  const contentRows = contentRefs.length ? await db.contentI18n.findMany({ where: { lang: "ko", OR: contentRefs }, select: { ownerType: true, ownerId: true, title: true } }) : [];
   const [listings, offices, stores, users, subs] = await Promise.all([
     listingIds.length ? db.listing.findMany({ where: { id: { in: listingIds } }, select: { id: true, listingNo: true, sec: true, officeId: true, i18n: { where: { lang: "ko" }, select: { title: true } } } }) : [],
     officeIds.length ? db.brokerOffice.findMany({ where: { id: { in: officeIds } }, select: { id: true, name: true } }) : [],
@@ -225,6 +291,7 @@ async function loadRelated(db: DbLike, rows: Inquiry[], extraStoreIds: string[] 
     stores: new Map(stores.map((s) => [s.id, s])),
     users: new Map(users.map((u) => [u.id, u])),
     submissions: new Map(subs.map((s) => [s.inquiryId, { id: s.id, status: s.status, payable: s.status === "CONFIRMED" && s.paymentCompletedAt !== null, updatedAt: s.updatedAt }])),
+    contentTitles: new Map(contentRows.map((c) => [`${CONTENT_TARGET_TYPE[c.ownerType as keyof typeof CONTENT_TARGET_TYPE]}:${c.ownerId}`, c.title])),
   };
 }
 
@@ -239,6 +306,8 @@ function itemView(actor: Actor, i: Inquiry, rel: Related, cutoff: Date) {
     kind: i.kind,
     status: i.status,
     listing: l ? { id: l.id, listingNo: l.listingNo, sec: l.sec, title: l.title } : null,
+    /** SHOP / TOUR / AD target: {type: shop_item | travel_product | partner, id, title (Korean)} */
+    target: i.targetType && i.targetType !== "listing" && i.targetId ? { type: i.targetType, id: i.targetId, title: rel.contentTitles.get(`${i.targetType}:${i.targetId}`) ?? "" } : null,
     office: i.officeId ? { id: i.officeId, name: rel.offices.get(i.officeId)?.name ?? "" } : null,
     /** 귀속 매장 — ADMIN only (null for BROKER / INTERPRETER) */
     store: isAdmin && store ? { id: store.id, code: store.code, name: store.name, status: store.status } : null,
@@ -269,7 +338,7 @@ function itemView(actor: Actor, i: Inquiry, rel: Related, cutoff: Date) {
 
 const listQuery = z.object({
   status: z.string().max(60).optional(),
-  kind: z.enum(["RENT", "ESTATE", "ASK", "SHOP", "TOUR", "TRAVEL", "AD", "REPORT"]).optional(),
+  kind: z.enum(["RENT", "ESTATE", "ASK", "SHOP", "TOUR", "TRAVEL", "AD", "LAND_REPORT", "SELL_REQUEST"]).optional(),
   overdue: z.enum(["1", "true", "0", "false"]).optional(),
   listingNo: z.string().max(20).optional(),
   storeId: z.string().max(40).optional(),
@@ -366,6 +435,8 @@ async function detailView(db: DbLike, actor: Actor, i: Inquiry, now: Date) {
     name: i.name,
     phone: i.phone,
     message: i.note,
+    /** SELL_REQUEST {cat, cond, title, price, defect, desc}; TOUR {date} */
+    details: (i.details as Record<string, unknown> | null) ?? null,
     staffMemo: i.staffMemo,
     consentAt: i.consentAt.toISOString(),
     consentVersion: i.consentVersion,

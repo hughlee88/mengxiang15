@@ -5,7 +5,7 @@
  * Variables are written `#{name}` (Kakao syntax) and the payload keys are the same Korean names.
  * Payloads never contain customer personal data (WeChat ID, name, phone) — staff open the link (logged) to see it.
  */
-export const TEMPLATE_CODES = ["INQ_NEW_V1", "INQ_ASSIGNED_V1", "INQ_REMIND_V1", "CONTRACT_SUBMITTED_V1", "CONTRACT_REJECTED_V1"] as const;
+export const TEMPLATE_CODES = ["INQ_NEW_V1", "INQ_ASSIGNED_V1", "INQ_REMIND_V1", "CONTRACT_SUBMITTED_V1", "CONTRACT_REJECTED_V1", "INQ_COMMERCE_V1"] as const;
 export type TemplateCode = (typeof TEMPLATE_CODES)[number];
 
 export interface TemplateDef {
@@ -109,6 +109,30 @@ export const TEMPLATES: Record<TemplateCode, TemplateDef> = {
 
 내용을 확인한 뒤 확인 또는 반려 처리해 주세요.
 계약 내용 확인: #{링크}
+
+이 메일은 발신 전용입니다.`,
+  },
+  INQ_COMMERCE_V1: {
+    vars: ["문의종류", "상품명", "접수시각", "응답기한분", "링크"],
+    kakao: `[梦想15分钟] 상품 문의 접수 안내
+
+상품·서비스에 새 문의가 접수되었습니다.
+
+- 문의 종류: #{문의종류}
+- 상품명: #{상품명}
+- 접수 시각: #{접수시각}
+
+고객 연락은 플랫폼 상담원이 접수 후 #{응답기한분}분 안에 위챗으로 진행합니다.
+자세히 보기: #{링크}`,
+    emailSubject: "[梦想15分钟] 상품 문의 접수 (#{상품명})",
+    emailText: `상품·서비스에 새 문의가 접수되었습니다.
+
+문의 종류: #{문의종류}
+상품명: #{상품명}
+접수 시각: #{접수시각}
+
+고객 연락은 플랫폼 상담원이 접수 후 #{응답기한분}분 안에 위챗으로 진행합니다.
+자세히 보기: #{링크}
 
 이 메일은 발신 전용입니다.`,
   },

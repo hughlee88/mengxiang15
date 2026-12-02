@@ -68,3 +68,51 @@ export const QR = {
   /** max stores in one bulk PDF */
   BULK_MAX: 200,
 } as const;
+
+/**
+ * Media processing (HANDOFF 2.9 / 5장 동영상) — technical encoder settings, not business values. The video length
+ * limit is the business setting `media.video.maxSeconds` (settings table).
+ * ffmpeg JPEG quality is a qscale (2 = best … 31): 4 ≈ IJG quality 85, 5 ≈ 80.
+ */
+export const MEDIA_PROCESS = {
+  VIDEO: {
+    /** output bounds: long side ≤ 1280, short side ≤ 720 (aspect kept, even dimensions) */
+    MAX_LONG: 1280,
+    MAX_SHORT: 720,
+    CODEC: "libx264",
+    PRESET: "veryfast",
+    /** H.264 constant rate factor (lower = better/larger) */
+    CRF: 26,
+    PROFILE: "high",
+    /** frame rate cap (phones record 60 fps) */
+    MAX_FPS: 30,
+    AUDIO_BITRATE: "96k",
+    AUDIO_CHANNELS: 2,
+    /** poster frame: at this second (first frame when the clip is shorter than 2× this) */
+    POSTER_AT_SEC: 1,
+    POSTER_MAX_WIDTH: 720,
+    POSTER_QSCALE: 5,
+    /** kill ffmpeg after this long (one ≤ 40 s clip takes seconds; a 2 GiB 4K source may take minutes) */
+    TIMEOUT_MS: 15 * 60_000,
+    /** videos per worker tick (CPU heavy — one at a time keeps the web container responsive) */
+    BATCH: 1,
+  },
+  PHOTO: {
+    /** photos whose long side is larger are downscaled (JPEG/WebP re-encoded, PNG stays PNG) */
+    MAX_LONG: 2048,
+    JPEG_QSCALE: 4,
+    WEBP_QUALITY: 85,
+    /** feed / carousel thumbnail (thumbKey) */
+    THUMB_MAX_WIDTH: 480,
+    THUMB_QSCALE: 5,
+    TIMEOUT_MS: 60_000,
+    /** photos (incl. thumbnail backfill) per worker tick */
+    BATCH: 20,
+  },
+  /** failed attempts before a media row becomes processStatus=failed */
+  MAX_ATTEMPTS: 3,
+  /** nice level for ffmpeg child processes (0 = normal, 19 = lowest) */
+  NICE: 10,
+  /** keep stderr tail of a failing ffmpeg run (audit log) */
+  STDERR_TAIL: 1500,
+} as const;

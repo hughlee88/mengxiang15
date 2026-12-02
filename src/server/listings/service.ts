@@ -1,4 +1,4 @@
-import { defaultLegalFor, type ListingStatus } from "@/lib/listing-fields";
+import { defaultLegalFor, LEGAL_FIELDS, type ListingStatus } from "@/lib/listing-fields";
 import { fallbackOrder, toDbLang, type ApiLang } from "@/lib/lang";
 import { cleanFields, snapshotsDiffer, textSourceSnapshot } from "@/lib/translatable";
 import { writeAudit } from "../audit";
@@ -9,6 +9,7 @@ import { assertListingAccess, listingScope, type Actor } from "../rbac/ownership
 import { can } from "../rbac/permissions";
 import { getSetting } from "../settings";
 import { getStorage } from "../storage";
+import { mediaFileKeys } from "../media/keys";
 import { legalOf, listingInclude, missingFor, toPublicListing, toPublicListingCard, toStaffListing, toStaffListingRow, translationMissingFor, type ListingFull } from "./serialize";
 import { planTransition, statusAfterEdit, type TransitionAction } from "./status";
 import { nextListingNo, parseListingNo } from "./number";
@@ -25,11 +26,16 @@ function patchToData(patch: ListingPatch, current: { ptype: ListingFull["ptype"]
   const data: Prisma.ListingUncheckedUpdateInput = {};
   const groups: ListingFieldGroup[] = [];
   if (patch.area !== undefined) {
-    if (current.sec !== "rent" && patch.area !== null) throw new ApiError(400, "AREA_RENT_ONLY", "지역(동)은 임대 매물에만 있습니다.");
+    // rent: required tab filter (老衡洞 / 莲洞 / 其他); estate: optional filter of the 房产 tab
     data.area = patch.area;
     groups.push("area");
   }
   if (patch.legal && Object.keys(patch.legal).length) {
+    // HANDOFF 3.2: ★ items are for buildings only — a land listing cannot carry them (they would never be shown)
+    if (current.ptype === "land") {
+      const bad = LEGAL_FIELDS.filter((f) => f.buildingOnly && (patch.legal as Record<string, unknown>)[f.key] != null).map((f) => `legal.${f.key}`);
+      if (bad.length) throw new ApiError(400, "FIELD_NOT_FOR_LAND", "토지 매물에는 건축물 항목을 입력하지 않습니다.", { fields: bad });
+    }
     Object.assign(data, patch.legal);
     groups.push("legal");
   }
@@ -260,10 +266,8 @@ export async function deleteListing(actor: Actor, id: string, ip: string) {
     await writeAudit(tx, { actor, action: "listing.delete", targetType: "listing", targetId: id, before: { ...l!, media: l!.media.map((m) => m.storageKey), rawAssets: raw }, ip });
   });
   const storage = getStorage();
-  for (const m of l!.media) {
-    await storage.delete(m.storageKey).catch(() => {});
-    if (m.thumbKey) await storage.delete(m.thumbKey).catch(() => {});
-  }
+  // served file, thumbnail and kept original upload (raw/… originals are removed below with their raw_assets rows)
+  for (const m of l!.media) for (const k of mediaFileKeys(m)) await storage.delete(k).catch(() => {});
   for (const r of raw) await storage.delete(r.storageKey).catch(() => {});
   return { id, deleted: true };
 }
