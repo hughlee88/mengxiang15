@@ -1,6 +1,6 @@
 /**
  * 我要卖 photos (2026-12-02) — pure parts: accepted types by magic bytes, upload length pre-check, metadata stripping,
- * settings, ADMIN-only permission, and (with ffmpeg) the processing recipe: JPEG output ≤ 2048 px with no EXIF/GPS.
+ * settings, ADMIN-only permission, and (with ffmpeg) the processing recipe: JPEG output ≤ 1280 px with no EXIF/GPS.
  */
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -185,14 +185,14 @@ const FF = has("ffmpeg") && has("ffprobe");
     expect(contains(out, "device-serial")).toBe(false);
   });
 
-  it("PNG larger than 2048 px → JPEG ≤ 2048 px", async () => {
+  it("PNG larger than 2048 px → JPEG ≤ 1280 px", async () => {
     const src = path.join(dir, "big.png");
     gen(src, "2600x1300");
     const work = await mkdtemp(path.join(dir, "w-"));
     const r = await processPhotoFile(src, "image/png", work, { forceReencode: true, jpegOnly: true });
     expect(r.display?.mime).toBe("image/jpeg");
-    expect(Math.max(r.width, r.height)).toBeLessThanOrEqual(2048);
+    expect(Math.max(r.width, r.height)).toBeLessThanOrEqual(1280);
     const p = await probeFile(r.display!.file);
-    expect(p?.width).toBe(2048);
+    expect(p?.width).toBe(1280);
   });
 });
