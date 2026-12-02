@@ -6,7 +6,7 @@ import { fieldLabel } from "./labels";
 /**
  * Shows a server error in Korean. Server messages are already Korean; details are expanded:
  *  FORBIDDEN details.fields → field labels · LEGAL_INCOMPLETE / TRANSLATION_INCOMPLETE details.missing → list ·
- *  VALIDATION issues → per field
+ *  VALIDATION issues → per field · LEGAL_NOT_CONFIRMED / IMPORT_REVIEW_REQUIRED / SIBLING_MEDIA_UNCONFIRMED → what to do next
  */
 export function ErrorBox({ error }: { error: unknown }) {
   if (!error) return null;
@@ -34,6 +34,14 @@ export function ErrorBox({ error }: { error: unknown }) {
   } else if (error.code === "TRANSLATION_INCOMPLETE" && d && !Array.isArray(d) && Array.isArray(d.missing)) {
     const items = (d.missing as { key: string; label: string; source?: string }[]).map((m) => ({ key: m.key, label: m.source ? `${m.label} — ${m.source}` : m.label }));
     return <MissingList items={items} title="공개할 수 없습니다 · 번역되지 않은 항목" />;
+  } else if (error.code === "LEGAL_NOT_CONFIRMED") {
+    extra = <div>공인중개사가 매물 화면 위쪽의 &lsquo;법정 항목 확인 완료&rsquo;를 누르거나 법정 표시 항목을 확인해 저장해야 합니다.</div>;
+  } else if (error.code === "IMPORT_REVIEW_REQUIRED") {
+    extra = <div>플랫폼 운영자가 &lsquo;불러온 자료 검토&rsquo;에서 검토 완료를 눌러야 공개할 수 있습니다.</div>;
+  } else if (error.code === "SIBLING_MEDIA_UNCONFIRMED") {
+    extra = <div>사진·영상에서 &lsquo;다른 호실 자료 · 미공개&rsquo; 표시가 있는 항목을 확인(공개 허용)하거나 삭제한 뒤 다시 누르세요.</div>;
+  } else if (error.code === "IMPORT_TARGET_NOT_DRAFT") {
+    extra = <div>공개·승인 대기 중인 매물은 &lsquo;요청 회수&rsquo; 또는 &lsquo;공개 중단&rsquo;으로 작성 중 상태로 돌린 뒤 불러오세요.</div>;
   } else if (error.code === "VALIDATION" && Array.isArray(d)) {
     extra = (
       <ul>

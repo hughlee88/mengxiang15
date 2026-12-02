@@ -9,6 +9,7 @@ import {
 } from "@/lib/listing-fields";
 import { formatWon } from "@/lib/money";
 import type { toStaffListing } from "@/server/listings/serialize";
+import type { propertySuggestions } from "@/server/properties/service";
 import { api, ApiErr } from "./api";
 import { ErrorBox, MissingList } from "./ErrorBox";
 import { SEC_KO, STATUS_KO } from "./labels";
@@ -18,8 +19,12 @@ import { RawSection } from "./RawSection";
 import { StaleBadge, TranslationPanel } from "./TranslationPanel";
 import { FlashProvider, useFlash } from "./flash";
 import { useMe } from "./StaffShell";
+import { PropertyBadge, PropertySection, propertyFormOf, propertyPatch, type PropertyForm } from "./PropertySection";
+import { ImportPanel, ImportReportView, ImportReviewPanel, LegalConfirmBanner, type ImportReport } from "./ImportPanels";
 
-export type StaffListing = ReturnType<typeof toStaffListing>;
+export type PropertySuggestions = NonNullable<Awaited<ReturnType<typeof propertySuggestions>>>;
+/** GET /api/listings/:id (staff) — toStaffListing + propertySuggestions (BROKER / ADMIN) */
+export type StaffListing = ReturnType<typeof toStaffListing> & { propertySuggestions?: PropertySuggestions | null };
 type Vals = Record<string, string>;
 
 const OPTION_LABELS: Record<string, Record<string, { ko: string }>> = { objType: OBJ_TYPES, dealType: DEAL_TYPES, direction: DIRECTIONS };
@@ -64,6 +69,8 @@ function toApi(type: string, label: string, v: string): unknown {
 export function ListingEditor({ id, justCreated = false }: { id: string; justCreated?: boolean }) {
   const [l, setL] = useState<StaffListing | null>(null);
   const [loadErr, setLoadErr] = useState<unknown>(null);
+  // last import report: kept here because EditorBody remounts after every change (key=updatedAt)
+  const [report, setReport] = useState<ImportReport | null>(null);
 
   const reload = useCallback(async () => {
     try {
@@ -90,17 +97,26 @@ export function ListingEditor({ id, justCreated = false }: { id: string; justCre
   return (
     <FlashProvider>
       {justCreated && <NewListingNotice no={l.listingNo} />}
-      <EditorBody key={l.updatedAt} l={l} onChange={setL} />
+      <EditorBody key={l.updatedAt} l={l} onChange={setL} report={report} setReport={setReport} />
     </FlashProvider>
   );
 }
 
-function EditorBody({ l, onChange }: { l: StaffListing; onChange: (l: StaffListing) => void }) {
+function EditorBody({
+  l, onChange, report, setReport,
+}: {
+  l: StaffListing;
+  onChange: (l: StaffListing) => void;
+  report: ImportReport | null;
+  setReport: (r: ImportReport | null) => void;
+}) {
   const me = useMe();
   const groups = new Set(l.editableGroups);
   const can = (g: string) => groups.has(g as never);
   const init = useMemo(() => initVals(l), [l]);
   const [vals, setVals] = useState(init);
+  const propInit = useMemo(() => propertyFormOf(l.property), [l.property]);
+  const [prop, setProp] = useState<PropertyForm>(propInit);
   const [ko, setKo] = useState({ title: l.i18n.ko?.title ?? "", desc: l.i18n.ko?.desc ?? "", tags: (l.i18n.ko?.tags ?? []).join(", ") });
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<unknown>(null);
@@ -111,7 +127,10 @@ function EditorBody({ l, onChange }: { l: StaffListing; onChange: (l: StaffListi
 
   const set = (grp: "legal" | "terms" | "est", k: string, v: string) => setVals((s) => ({ ...s, [grp]: { ...s[grp], [k]: v } }));
 
-  const editableFieldGroups = ["area", "legal", "terms", "est"].filter(can);
+  const editableFieldGroups = ["area", "property", "legal", "terms", "est"].filter(can);
+  const canReadProperty = me.permissions.includes("property:read");
+  /** ADMIN editing legal / terms / est only because imported data awaits the platform review */
+  const adminReviewEdit = me.role === "ADMIN" && l.importReview === "REQUIRED";
   const koEditable = can("i18n:original");
   const anyEditable = editableFieldGroups.length > 0 || koEditable;
 
@@ -121,6 +140,7 @@ function EditorBody({ l, onChange }: { l: StaffListing; onChange: (l: StaffListi
     const patch: Record<string, unknown> = {};
     try {
       if (can("area") && vals.area !== init.area) patch.area = vals.area || null;
+      if (can("property")) Object.assign(patch, propertyPatch(prop, propInit, l.property?.id ?? null) ?? {});
       if (can("legal")) {
         const p: Record<string, unknown> = {};
         // land: ★ building-only items are never sent (server: FIELD_NOT_FOR_LAND)
@@ -159,7 +179,13 @@ function EditorBody({ l, onChange }: { l: StaffListing; onChange: (l: StaffListi
       if (koChanged) next = await api<StaffListing>(`/api/listings/${l.id}/i18n/ko`, { method: "PUT", json: { title: ko.title, desc: ko.desc, tags: koTags } });
       setSaving(false);
       onChange(next);
-      setOk(next.status !== before ? `저장했습니다. 법정 항목·조건이 바뀌어 다시 승인 대기(${STATUS_KO[next.status]})로 바뀌었습니다.` : "저장했습니다.");
+      const msgs = [next.status !== before ? `저장했습니다. 법정 항목·조건이 바뀌어 다시 승인 대기(${STATUS_KO[next.status]})로 바뀌었습니다.` : "저장했습니다."];
+      if ((patch.property || patch.propertyId) && next.property) {
+        const n = (next.propertySuggestions?.sameUnit.length ?? 0) + (next.propertySuggestions?.sameBuilding.length ?? 0);
+        msgs.push(`호실 ${next.property.propertyNo}에 연결했습니다.${n && next.status === "draft" ? ` 불러올 수 있는 이전 매물이 ${n}건 있습니다.` : ""}`);
+      }
+      if (me.role === "ADMIN" && (patch.legal || patch.est) && next.legalConfirmation.required) msgs.push("법정 항목을 고쳐 공인중개사가 다시 확인해야 합니다.");
+      setOk(msgs.join(" "));
     } catch (e) {
       setSaving(false);
       setErr(e);
@@ -220,11 +246,39 @@ function EditorBody({ l, onChange }: { l: StaffListing; onChange: (l: StaffListi
             <span className={`bd ${l.status}`}>{STATUS_KO[l.status]}</span>
             <span className="bd">{l.sec === "rent" ? SEC_KO.rent : `${SEC_KO.estate} · ${kindLabel}`}</span>
             <StaleBadge show={!!(l.i18n["zh-CN"]?.stale || l.i18n.en?.stale || l.officeI18n["zh-CN"]?.stale || l.officeI18n.en?.stale)} />
+            {l.importReview === "REQUIRED" && <span className="bd pending">불러온 자료 · 운영자 검토 필요</span>}
+            {l.legalConfirmation.required && <span className="bd miss">법정 항목 중개사 확인 필요</span>}
           </div>
+          {l.property && (
+            <div className="acts-row" style={{ marginTop: 6 }}>
+              <PropertyBadge p={l.property} canOpen={canReadProperty} />
+              {l.property.isMaster && <span className="bd approved">★ 호실 대표 자료</span>}
+            </div>
+          )}
         </div>
       </div>
 
+      <LegalConfirmBanner l={l} role={me.role} onChange={onChange} />
+      {report && <ImportReportView r={report} onClose={() => setReport(null)} />}
+
       <StatusPanel l={l} role={me.role} onChange={onChange} />
+
+      <ImportReviewPanel l={l} role={me.role} onChange={onChange} />
+
+      {(can("property") || l.property) && (
+        <PropertySection l={l} form={prop} setForm={setProp} editable={can("property")} canOpen={canReadProperty} onSave={save} saving={saving} />
+      )}
+
+      {me.permissions.includes("listing:import") && (
+        <ImportPanel
+          l={l}
+          onChange={onChange}
+          onReport={(r) => {
+            setReport(r);
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }}
+        />
+      )}
 
       <section className="asec" aria-labelledby="s-area">
         <h2 id="s-area">구분 {lock("플랫폼·중개사")}</h2>
@@ -254,7 +308,7 @@ function EditorBody({ l, onChange }: { l: StaffListing; onChange: (l: StaffListi
       {me.permissions.includes("listing:raw") && <RawSection l={l} onChange={onChange} />}
 
       {/* per-category media manager: ADMIN (and read-only for interpreters); brokers upload originals instead (원본 자료) */}
-      {me.role !== "BROKER" && <MediaManager l={l} canEdit={can("media")} onChange={onChange} />}
+      {me.role !== "BROKER" && <MediaManager l={l} canEdit={can("media")} canConfirmSibling={me.role === "ADMIN"} onChange={onChange} />}
 
       <section className="asec" aria-labelledby="s-ko">
         <h2 id="s-ko">한국어 소개 (원문) {lock("플랫폼·중개사")}</h2>
@@ -267,8 +321,13 @@ function EditorBody({ l, onChange }: { l: StaffListing; onChange: (l: StaffListi
       </section>
 
       <section className="asec" aria-labelledby="s-legal">
-        <h2 id="s-legal">법정 표시사항 {lock("공인중개사 전용")}</h2>
+        <h2 id="s-legal">법정 표시사항 {lock(adminReviewEdit ? "공인중개사 · 불러온 자료 검토 중 운영자 수정 가능" : "공인중개사 전용")}</h2>
         {!can("legal") && <p className="fine">법정 표시 항목은 공인중개사만 입력·수정할 수 있습니다.</p>}
+        {adminReviewEdit && can("legal") && (
+          <p className="missing" style={{ background: "var(--warn)", color: "var(--warnInk)" }}>
+            불러온 자료 검토 중이라 운영자도 법정 표시 항목을 고칠 수 있습니다. 고쳐 저장하면 공인중개사의 법정 항목 확인이 취소되어, 공인중개사가 다시 확인해야 승인할 수 있습니다. 변경 내용은 기록에 남습니다.
+          </p>
+        )}
         <div className="grid2">
           {LEGAL_FIELDS.filter((f) => building || !f.buildingOnly).map((f) => input("legal", f.key, f.ko, f.type, can("legal"), f.options))}
         </div>
@@ -289,7 +348,7 @@ function EditorBody({ l, onChange }: { l: StaffListing; onChange: (l: StaffListi
 
       {(l.sec === "rent" || building) && (
         <section className="asec" aria-labelledby="s-terms">
-          <h2 id="s-terms">임대 조건 {lock("공인중개사 전용")}</h2>
+          <h2 id="s-terms">임대 조건 {lock(adminReviewEdit ? "공인중개사 · 검토 중 운영자 수정 가능" : "공인중개사 전용")}</h2>
           <div className="grid2">{TERMS_FIELDS.map((f) => input("terms", f.key, f.ko, f.type, can("terms")))}</div>
           <p className="fine">고객이 의향서에서 권장 인원보다 많은 인원을 고르면 이 내용이 팝업으로 표시됩니다. 체류일수가 최소 기간(개월 × 28일)보다 짧으면 제출할 수 없습니다.</p>
         </section>
@@ -297,7 +356,7 @@ function EditorBody({ l, onChange }: { l: StaffListing; onChange: (l: StaffListi
 
       {l.sec === "estate" && (
         <section className="asec" aria-labelledby="s-est">
-          <h2 id="s-est">부동산 추가 표시 {lock("공인중개사 전용")}</h2>
+          <h2 id="s-est">부동산 추가 표시 {lock(adminReviewEdit ? "공인중개사 · 검토 중 운영자 수정 가능" : "공인중개사 전용")}</h2>
           <div className="grid2">{estFieldsFor(l).map((f) => input("est", f.key, f.ko, f.type === "n" ? "n" : "t", can("est")))}</div>
           <p className="fine">시세·공시가격·평가가격은 자료가 있을 때만 입력합니다.</p>
         </section>
@@ -365,6 +424,12 @@ function StatusPanel({ l, role, onChange }: { l: StaffListing; role: string; onC
 
   const s = l.status;
   const buttons: React.ReactNode[] = [];
+  /** reasons the ADMIN cannot approve now (server: IMPORT_REVIEW_REQUIRED / LEGAL_NOT_CONFIRMED) */
+  const approveBlock: string[] = [];
+  if (l.importReview === "REQUIRED") approveBlock.push("불러온 자료 검토가 끝나지 않았습니다. 아래 '불러온 자료 검토'에서 검토 완료를 누르세요.");
+  if (l.legalConfirmation.required) approveBlock.push("공인중개사가 불러온(또는 운영자가 고친) 법정 표시 항목을 아직 확인하지 않았습니다.");
+  // unhide only needs the import review (legal confirmation is checked on submit / approve)
+  const blockList = s === "pending" ? approveBlock : s === "hidden" && l.importReview === "REQUIRED" ? approveBlock.slice(0, 1) : [];
   if (role === "BROKER") {
     if (s === "draft") buttons.push(<button key="submit" className="mini acc" disabled={busy} onClick={() => act("submit", "승인 요청")}>승인 요청(제출)</button>);
     if (s === "pending") buttons.push(<button key="wd" className="mini" disabled={busy} onClick={() => act("withdraw", "회수")}>요청 회수</button>);
@@ -373,7 +438,11 @@ function StatusPanel({ l, role, onChange }: { l: StaffListing; role: string; onC
   }
   if (role === "ADMIN") {
     if (s === "pending") {
-      buttons.push(<button key="ap" className="mini pri" disabled={busy} onClick={() => act("approve", "승인")}>승인(공개)</button>);
+      buttons.push(
+        <button key="ap" className="mini pri" disabled={busy || approveBlock.length > 0} aria-describedby={approveBlock.length ? "ap-block" : undefined} onClick={() => act("approve", "승인")}>
+          승인(공개)
+        </button>,
+      );
       buttons.push(
         <span key="rj" className="acts-row">
           <input aria-label="반려 사유" placeholder="반려 사유" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} style={{ width: 240 }} />
@@ -382,7 +451,12 @@ function StatusPanel({ l, role, onChange }: { l: StaffListing; role: string; onC
       );
     }
     if (s === "approved") buttons.push(<button key="hide" className="mini" disabled={busy} onClick={() => act("hide", "숨김")}>숨기기</button>);
-    if (s === "hidden") buttons.push(<button key="unhide" className="mini pri" disabled={busy} onClick={() => act("unhide", "다시 공개")}>다시 공개</button>);
+    if (s === "hidden")
+      buttons.push(
+        <button key="unhide" className="mini pri" disabled={busy || l.importReview === "REQUIRED"} aria-describedby={l.importReview === "REQUIRED" ? "ap-block" : undefined} onClick={() => act("unhide", "다시 공개")}>
+          다시 공개
+        </button>,
+      );
   }
   const blocked = l.missingLegal.length > 0;
   const showMissing = blocked && !(err instanceof ApiErr && err.code === "LEGAL_INCOMPLETE");
@@ -397,6 +471,13 @@ function StatusPanel({ l, role, onChange }: { l: StaffListing; role: string; onC
       </p>
       {l.rejectReason && <div className="missing">반려 사유: {l.rejectReason}</div>}
       {buttons.length > 0 ? <div className="acts-row">{buttons}</div> : <p className="fine">이 계정에서 할 수 있는 상태 변경이 없습니다.</p>}
+      {role === "ADMIN" && blockList.length > 0 && (
+        <div id="ap-block" className="missing" style={{ background: "var(--warn)", color: "var(--warnInk)" }}>
+          <b>지금은 {s === "pending" ? "승인" : "다시 공개"}할 수 없습니다</b>
+          <ul>{blockList.map((m) => <li key={m}>{m}</li>)}</ul>
+        </div>
+      )}
+      {role === "BROKER" && s === "draft" && l.legalConfirmation.required && <p className="fine">승인 요청 전에 위의 &lsquo;법정 항목 확인 완료&rsquo;를 눌러 주세요.</p>}
       {showMissing && <MissingList items={l.missingLegal} title={role === "ADMIN" ? "승인 불가 · 미입력 법정 표시 항목" : "공개(승인) 전에 채워야 할 법정 표시 항목"} />}
       {!blocked && <p className="fine">법정 표시 항목이 모두 입력되어 있습니다.</p>}
       {msg && <p className="msg-ok" role="status">{msg}</p>}

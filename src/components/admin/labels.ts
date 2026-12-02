@@ -52,6 +52,7 @@ export const PROCESS_BD: Record<string, string> = { uploaded: "pending", process
 export function mediaFlagKo(flag: string | null, durationSec?: number | null): string | null {
   if (!flag) return null;
   if (flag === "needs_trim") return `자르기 대기${durationSec ? ` (${durationSec}초)` : ""}`;
+  if (flag === "sibling_unit") return "다른 호실 자료 · 미공개";
   if (flag.startsWith("failed:")) return `처리 실패: ${flag.slice(7)}`;
   return flag;
 }

@@ -48,7 +48,7 @@ export function TranslationPanel({
         {(["zh-CN", "en"] as Lang[]).map((x) => (
           <button key={x} className={`mini ${lang === x ? "pri" : ""}`} aria-pressed={lang === x} onClick={() => { setLang(x); setOk(null); }}>
             {LANG_KO[x]} · {l.i18n[x] ? REVIEW_KO[l.i18n[x]!.reviewStatus] : "없음"}
-            {l.i18n[x]?.stale ? " · 재검수 필요" : ""}
+            {l.i18n[x]?.stale ? " · 재검수 필요" : l.translationMissing[x].some((m) => m.reason === "stale") ? " · 원문 변경 항목 있음" : ""}
             {l.i18n[x]?.source === "machine" && l.i18n[x]?.reviewStatus === "draft" ? " · 자동 번역 초안" : ""}
             {l.i18n[x]?.machineSuggestion ? " · 새 자동 번역" : ""}
           </button>
@@ -77,6 +77,8 @@ function TranslationForm({
   const [tags, setTags] = useState((cur?.tags ?? []).join(lang === "zh-CN" ? "，" : ", "));
   const [fields, setFields] = useState<Record<string, string>>(() => ({ ...(cur?.fields ?? {}) }));
   const [review, setReview] = useState<string>(cur?.reviewStatus ?? "draft");
+  /** fields whose unchanged translation the translator keeps for the new Korean value (sent as confirmFields) */
+  const [confirmed, setConfirmed] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
   const htmlLang = lang === "zh-CN" ? "zh-CN" : "en";
@@ -84,8 +86,12 @@ function TranslationForm({
   const asIs = l.translatableFields.filter((f) => !f.needsTranslation);
 
   // live: listing fields still empty in this form + office fields the server reports (office translation is edited below)
+  // per-field staleness (server): translation made from an older Korean value. Editing the translation or confirming it resolves it.
+  const staleOf = (key: string) => l.translationMissing[lang].find((m) => m.key === key && m.reason === "stale") ?? null;
+  const stillStale = (key: string) => !!staleOf(key) && (fields[key] ?? "") === (cur?.fields[key] ?? "") && !confirmed.includes(key);
   const missingNow = [
     ...need.filter((f) => !fields[f.key]?.trim()).map((f) => ({ key: f.key, label: `${f.label} — ${f.source}` })),
+    ...need.filter((f) => fields[f.key]?.trim() && stillStale(f.key)).map((f) => ({ key: `${f.key}:stale`, label: `${f.label} — 원문이 바뀜 (다시 번역하거나 '번역 그대로 유지')` })),
     ...l.translationMissing[lang].filter((m) => m.key.startsWith("office.")).map((m) => ({ key: m.key, label: `${m.label} — ${m.source} (아래 중개사무소 번역)` })),
   ];
 
@@ -107,7 +113,11 @@ function TranslationForm({
     try {
       const next = await api<StaffListing>(`/api/listings/${l.id}/i18n/${lang}`, {
         method: "PUT",
-        json: { title, desc, tags: tagList, fields: sendFields, ...(canReview ? { reviewStatus: review } : {}) },
+        json: {
+          title, desc, tags: tagList, fields: sendFields,
+          ...(confirmed.length ? { confirmFields: confirmed.filter((k) => sendFields[k] !== undefined) } : {}),
+          ...(canReview ? { reviewStatus: review } : {}),
+        },
       });
       setOk(`${LANG_KO[lang]} 저장했습니다 · ${REVIEW_KO[next.i18n[lang]?.reviewStatus ?? "draft"]}`);
       onChange(next);
@@ -186,21 +196,43 @@ function TranslationForm({
           {need.map((f) => {
             const id = `tr-f-${lang}-${f.key.replace(".", "-")}`;
             const empty = !fields[f.key]?.trim();
+            const st = staleOf(f.key);
+            const isStale = !empty && stillStale(f.key);
+            const kept = !!st && confirmed.includes(f.key);
             return (
               <div key={f.key} className="side" style={{ gap: 8 }}>
                 <div>
                   <div className="fine">{f.label} · 한국어 원문</div>
                   <div className="ro" lang="ko">{f.source}</div>
+                  {st && !empty && (
+                    <div className="missing" style={{ background: "var(--warn)", color: "var(--warnInk)", margin: "6px 0 0" }}>
+                      <b>원문 변경: 이전 &lsquo;<span lang="ko">{st.translatedFrom}</span>&rsquo; → 현재 &lsquo;<span lang="ko">{st.source}</span>&rsquo;</b>
+                      <div className="fine" style={{ color: "inherit" }}>
+                        {kept ? "번역을 그대로 유지합니다 · 저장하면 확인으로 기록됩니다." : isStale ? "번역을 고치거나, 지금 번역이 맞으면 '번역 그대로 유지'를 누르세요." : "번역을 고쳤습니다 · 저장하면 현재 원문 기준 번역으로 기록됩니다."}
+                      </div>
+                      {canTranslate && (fields[f.key] ?? "") === (cur?.fields[f.key] ?? "") && (
+                        <div className="acts-row" style={{ marginTop: 6 }}>
+                          <button
+                            className={`mini ${kept ? "pri" : ""}`}
+                            aria-pressed={kept}
+                            onClick={() => setConfirmed((c) => (c.includes(f.key) ? c.filter((x) => x !== f.key) : [...c, f.key]))}
+                          >
+                            {kept ? "유지 선택됨 (취소)" : "번역 그대로 유지(확인)"}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
-                <label htmlFor={id} style={empty ? { color: "var(--errInk)" } : undefined}>
-                  {f.label} · {LANG_KO[lang]}{empty ? " *미번역" : ""}
+                <label htmlFor={id} style={empty || isStale ? { color: "var(--errInk)" } : undefined}>
+                  {f.label} · {LANG_KO[lang]}{empty ? " *미번역" : isStale ? " *원문 변경 · 확인 필요" : ""}
                   <input
                     id={id}
                     lang={htmlLang}
                     maxLength={300}
                     value={fields[f.key] ?? ""}
                     disabled={dis}
-                    aria-invalid={empty || undefined}
+                    aria-invalid={empty || isStale || undefined}
                     onChange={(e) => setFields((s) => ({ ...s, [f.key]: e.target.value }))}
                   />
                 </label>

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { DEFECT_LEVELS, MEDIA_CATEGORIES, mediaCategoriesFor, mediaCategoryLabel, type DefectLevel, type MediaCategory } from "@/lib/listing-fields";
+import { DEFECT_LEVELS, MEDIA_CATEGORIES, mediaCategoriesFor, mediaCategoryLabel, SIBLING_UNIT_FLAG, type DefectLevel, type MediaCategory } from "@/lib/listing-fields";
 import { api, ApiErr } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import { ProcessBadges } from "./ContentMedia";
@@ -39,7 +39,7 @@ interface TrimAsk { file: File; category: MediaCategory; durationSec: number | n
  * 사진·동영상 관리: per category upload (count/limit from MEDIA_CATEGORIES), reorder (← →), delete,
  * defect level + notes (zh / ko / en), VIDEO_TOO_LONG → offer "잘라서 올리기(allowTrim)".
  */
-export function MediaManager({ l, canEdit, onChange }: { l: StaffListing; canEdit: boolean; onChange: (l: StaffListing) => void }) {
+export function MediaManager({ l, canEdit, canConfirmSibling = false, onChange }: { l: StaffListing; canEdit: boolean; canConfirmSibling?: boolean; onChange: (l: StaffListing) => void }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<unknown>(null);
   const [trim, setTrim] = useState<TrimAsk | null>(null);
@@ -115,6 +115,11 @@ export function MediaManager({ l, canEdit, onChange }: { l: StaffListing; canEdi
     if (!window.confirm("이 파일을 삭제할까요?")) return;
     return run("삭제 중…", () => api(`/api/listings/${l.id}/media/${m.id}`, { method: "DELETE" }));
   };
+  const siblingPending = l.media.filter((m) => m.flag === SIBLING_UNIT_FLAG);
+  const confirmSibling = (ids: string[] | "all") =>
+    run("확인 기록 중…", async () => (await api<{ listing: StaffListing }>(`/api/listings/${l.id}/media/confirm-sibling`, { method: "POST", json: ids === "all" ? { all: true } : { ids } })).listing);
+  const recategorize = (m: M, category: MediaCategory) =>
+    run("분류 바꾸는 중…", () => api(`/api/listings/${l.id}/media/${m.id}`, { method: "PATCH", json: { category } }));
   const patchDefect = (m: M, body: { defectLevel?: DefectLevel; noteZh?: string; noteKo?: string; noteEn?: string }) =>
     run("저장 중…", () => api(`/api/listings/${l.id}/media/${m.id}`, { method: "PATCH", json: body }));
 
@@ -124,6 +129,17 @@ export function MediaManager({ l, canEdit, onChange }: { l: StaffListing; canEdi
       {!canEdit && <p className="fine">이 계정은 사진·영상을 바꿀 수 없습니다 (보기 전용).</p>}
       <div aria-live="polite" className="fine" style={{ minHeight: 18 }}>{busy}</div>
       <ErrorBox error={err} />
+      {siblingPending.length > 0 && (
+        <div className="missing" role="region" aria-label="다른 호실 자료 확인" style={{ background: "var(--warn)", color: "var(--warnInk)" }}>
+          <b>다른 호실에서 불러온 실내 사진·영상 {siblingPending.length}개는 고객 화면에 나오지 않습니다.</b>
+          <div>실제 구조가 이 호실과 같을 때만 확인(공개 허용)하고, 다르면 삭제하세요.</div>
+          {canConfirmSibling && (
+            <div className="acts-row" style={{ marginTop: 6 }}>
+              <button className="mini" disabled={!!busy} onClick={() => confirmSibling("all")}>{siblingPending.length}개 모두 확인</button>
+            </div>
+          )}
+        </div>
+      )}
       {trim && (
         <div className="missing" role="alert">
           <b>{trim.message}</b>
@@ -172,6 +188,16 @@ export function MediaManager({ l, canEdit, onChange }: { l: StaffListing; canEdi
                       <img src={m.thumbUrl ?? m.url} alt={`${label} ${i + 1}`} loading="lazy" />
                     )}
                     <ProcessBadges m={m} />
+                    {m.flag === SIBLING_UNIT_FLAG && canConfirmSibling && (
+                      <button className="mini sm" disabled={!!busy} onClick={() => confirmSibling([m.id])} aria-label={`${label} ${i + 1} 다른 호실 자료 확인`}>확인(공개 허용)</button>
+                    )}
+                    {canEdit && (
+                      <select aria-label={`${label} ${i + 1} 분류 바꾸기`} value={k} disabled={!!busy} onChange={(e) => recategorize(m, e.target.value as MediaCategory)}>
+                        {cats
+                          .filter((c) => MEDIA_CATEGORIES[c].kind === m.kind && (c === k || by(c).length < MEDIA_CATEGORIES[c].max))
+                          .map((c) => <option key={c} value={c}>{c === k ? `분류: ${mediaCategoryLabel(l, c, "ko")}` : `→ ${mediaCategoryLabel(l, c, "ko")}`}</option>)}
+                      </select>
+                    )}
                     {canEdit && (
                       <div className="ctl">
                         <button className="mini sm" aria-label={`${label} ${i + 1} 앞으로`} disabled={!!busy || i === 0} onClick={() => move(k, i, -1)}>←</button>

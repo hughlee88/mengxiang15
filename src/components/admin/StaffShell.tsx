@@ -23,7 +23,7 @@ export function contentHome(role: string) {
   return `/admin/content/${contentSlugsFor(role)[0] ?? "shop-items"}`;
 }
 
-export type ShellPage = "listings" | "editor" | "upload" | "contract" | "inquiries" | "stores" | "store" | "content" | "approvals" | "agencies";
+export type ShellPage = "listings" | "properties" | "editor" | "upload" | "contract" | "inquiries" | "stores" | "store" | "content" | "approvals" | "agencies";
 
 /** Staff area chrome: loads /api/auth/me, redirects to /admin/login when signed out, menus by permission. */
 export function StaffShell({ current, need, children }: { current: ShellPage; need?: string; children: ReactNode }) {
@@ -62,7 +62,7 @@ export function StaffShell({ current, need, children }: { current: ShellPage; ne
         <b>梦想15分钟 관리</b>
         <nav className="anav" aria-label="관리 메뉴">
           {p.has("listing:read") && (
-            <Link href="/admin" aria-current={current === "listings" ? "page" : undefined}>매물 관리</Link>
+            <Link href="/admin" aria-current={current === "listings" || current === "properties" ? "page" : undefined}>매물 관리</Link>
           )}
           {p.has("listing:raw") && (
             <Link href="/admin/upload" aria-current={current === "upload" ? "page" : undefined}>자료 올리기</Link>

@@ -29,6 +29,8 @@ interface QueueItem {
   submittedAt: string | null;
   owner: { kind: string; id: string | null; name: string | null };
   missingCount: number;
+  /** LISTING: imported data awaits the ADMIN import review (approve blocked until completed) */
+  needsImportReview?: boolean;
 }
 const OWNER_KO: Record<string, string> = { SELLER: "판매자", PLATFORM: "플랫폼", PARTNER: "제휴 상점", AGENCY: "여행사", OFFICE: "중개사무소" };
 const hrefOf = (i: QueueItem) => (i.type === "LISTING" ? `/admin/listings/${i.id}` : `/admin/content/${SLUG_OF[i.type]}/${i.id}`);
@@ -102,9 +104,15 @@ export function ApprovalQueue() {
                   <td className="nw">{CONTENT_ENUM_KO[i.type] ?? i.type}</td>
                   <td>
                     <Link className="rowlink" href={hrefOf(i)}>{i.ref && <span className="lnocol" translate="no" style={{ marginRight: 6 }}>{i.ref}</span>}{i.titleKo || "(제목 없음)"}</Link>
+                    {i.needsImportReview && (
+                      <div className="badges" style={{ marginTop: 0 }}>
+                        <span className="bd pending">불러온 자료 검토 필요</span>
+                        {i.status !== "pending" && <span className="bd">공개 후 수정됨</span>}
+                      </div>
+                    )}
                   </td>
                   <td>{OWNER_KO[i.owner.kind] ?? i.owner.kind}{i.owner.name ? ` · ${i.owner.name}` : ""}</td>
-                  <td>{i.missingCount > 0 ? <span className="bd miss">미입력 {i.missingCount}</span> : i.missingCount === 0 ? <span className="bd pub">공개 가능</span> : <span className="fine">상세에서 확인</span>}</td>
+                  <td>{i.needsImportReview ? <span className="bd pending">검토 후 승인</span> : i.missingCount > 0 ? <span className="bd miss">미입력 {i.missingCount}</span> : i.missingCount === 0 ? <span className="bd pub">공개 가능</span> : <span className="fine">상세에서 확인</span>}</td>
                   <td className="nw">
                     <span className="acts-row">
                       <Link className="mini" href={hrefOf(i)}>열기</Link>
@@ -119,7 +127,7 @@ export function ApprovalQueue() {
           </table>
         </div>
       )}
-      <p className="fine">반려는 상세 화면에서 사유와 함께 합니다. 매물은 법정 표시 항목을 상세 화면에서 확인한 뒤 승인하세요.</p>
+      <p className="fine">반려는 상세 화면에서 사유와 함께 합니다. 매물은 법정 표시 항목을 상세 화면에서 확인한 뒤 승인하세요. &lsquo;불러온 자료 검토 필요&rsquo; 매물은 상세 화면에서 검토 완료를 먼저 눌러야 승인할 수 있습니다.</p>
     </>
   );
 }
