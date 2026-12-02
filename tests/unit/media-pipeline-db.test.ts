@@ -277,7 +277,10 @@ d("media pipeline — DB", () => {
     await svc.pipe.runMediaJobs({ mediaId: vd });
     const p = await db.media.findUniqueOrThrow({ where: { id: ph } });
     const v = await db.media.findUniqueOrThrow({ where: { id: vd } });
-    expect(p).toMatchObject({ processStatus: "ready", storageKey: pk, width: 1280, height: 720 });
+    // backfilled photos are re-encoded too (no EXIF/GPS in the served copy); the original object stays untouched
+    expect(p).toMatchObject({ processStatus: "ready", width: 1280, height: 720, mime: "image/jpeg" });
+    expect(p.storageKey).not.toBe(pk);
+    expect(p.storageKey.startsWith(`listings/${listingId}/${ph}-`)).toBe(true);
     expect(p.thumbKey).toBeTruthy();
     expect(v).toMatchObject({ processStatus: "ready", storageKey: vk });
     expect(v.thumbKey).toMatch(/\.jpg$/);

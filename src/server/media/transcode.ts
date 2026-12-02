@@ -239,7 +239,10 @@ export async function processPhotoFile(input: string, mime: string, workDir: str
   const orient = orientationFilters(orientation);
 
   const isWeb = WEB_PHOTO_MIMES.includes(mime);
-  const needsDisplay = !isWeb || opts.forceReencode === true || Math.max(w0, h0) > P.MAX_LONG;
+  // Always re-encode: serving the original as-is would publish its EXIF (GPS, device) — QA W3 privacy finding.
+  // (`isWeb` / `forceReencode` kept for the output-format choice below.)
+  void isWeb;
+  const needsDisplay = true;
   let display: PhotoResult["display"] = null;
   let width = w0;
   let height = h0;

@@ -225,7 +225,8 @@ dff("media processing with ffmpeg", () => {
     const w2 = await sub("small");
     const small = gen(path.join(w2, "small.jpg"), ["-f", "lavfi", "-i", "testsrc=size=1200x800", "-frames:v", "1"]);
     const s = await processPhotoFile(small, "image/jpeg", w2);
-    expect(s.display).toBeNull();
+    // small photos are re-encoded too (never served as-is: the original may carry EXIF GPS)
+    expect(s.display).toMatchObject({ mime: "image/jpeg" });
     expect(s).toMatchObject({ width: 1200, height: 800 });
     expect((await probeFile(s.thumb))?.width).toBe(480);
   }, 15_000);
@@ -245,12 +246,14 @@ dff("media processing with ffmpeg", () => {
     expect(r).toMatchObject({ width: 853, height: 1280 });
     const t = await probeFile(r.thumb);
     expect(t!.height!).toBeGreaterThan(t!.width!);
-    // small rotated photo: original kept (browsers apply EXIF), thumb still rotated
+    // small rotated photo: re-encoded upright (EXIF removed), thumb rotated too
     const small = await readFile(gen(path.join(w, "s.jpg"), ["-f", "lavfi", "-i", "testsrc=size=800x600", "-frames:v", "1"]));
     const sf = path.join(w, "srot.jpg");
     await writeFile(sf, Buffer.concat([small.subarray(0, 2), seg, small.subarray(2)]));
     const s = await processPhotoFile(sf, "image/jpeg", await sub("exif2"));
-    expect(s.display).toBeNull();
+    expect(s.display).not.toBeNull();
+    // the served copy carries no EXIF at all (APP1 "Exif" segment absent)
+    expect(Buffer.from(await readFile(s.display!.file)).includes(Buffer.from("Exif\0\0"))).toBe(false);
     expect(s).toMatchObject({ width: 600, height: 800 });
     const st = await probeFile(s.thumb);
     expect(st!.height!).toBeGreaterThan(st!.width!);
