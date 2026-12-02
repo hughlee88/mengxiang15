@@ -172,10 +172,18 @@ d("settlement audit — contract confirm (DB)", () => {
     expect(await code(db.$executeRawUnsafe(`UPDATE contracts SET fee_rule_snapshot = '{}'::jsonb WHERE id = '${c.id}'`))).toBe("IMMUTABLE_SNAPSHOT");
   });
 
-  /** a fee share of `contractId` paid in a payout (W4 linkage), created directly — the W4 engine does not exist yet */
+  /**
+   * a fee share of `contractId` put into a payout (W4 linkage). Confirmed contracts already have engine-made shares
+   * (W4) — one of them is attached; legacy contracts get a hand-made fee + share.
+   */
   async function paidOutShare(contractId: string, tag: string) {
-    const fee = await db.brokerageFee.create({ data: { contractId, side: "TENANT", transactionAmount: B(75_000_000), feeAmount: B(300_000) } });
     const payout = await db.payout.create({ data: { partyTypeId: "pt_store", accountKind: "STORE", accountId: `seed_store_1_${tag}_${Date.now()}`, month: "2026-12", total: B(18_000), dueDate: new Date("2027-01-05") } });
+    const existing = await db.feeSplit.findFirst({ where: { fee: { contractId } } });
+    if (existing) {
+      await db.feeSplit.update({ where: { id: existing.id }, data: { payoutId: payout.id } });
+      return;
+    }
+    const fee = await db.brokerageFee.create({ data: { contractId, side: "TENANT", transactionAmount: B(75_000_000), feeAmount: B(300_000) } });
     await db.feeSplit.create({ data: { feeId: fee.id, partyTypeId: "pt_store", accountKind: "STORE", accountId: "seed_store_1", ratioBp: 600, amount: B(18_000), payoutId: payout.id } });
   }
 

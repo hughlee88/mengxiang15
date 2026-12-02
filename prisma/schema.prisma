@@ -256,6 +256,28 @@ enum FeeSide {
   SELLER
 }
 
+/// Which side(s) of the contract pay the brokerage fee (contract submission). BOTH = both sides of the deal kind.
+enum FeeCollectedFrom {
+  TENANT
+  LANDLORD
+  BUYER
+  SELLER
+  BOTH
+}
+
+/// Brokerage fee computation result of one payer side.
+enum FeeCalcStatus {
+  OK // fee computed and split by the snapshot (or override) rules
+  RULES_MISSING // no split rules for this deal kind / side in the snapshot → not payable until an override is set
+  BRACKET_MISSING // no fee bracket matched the transaction amount → fee 0, admin sets an override fee amount
+}
+
+/// Where a brokerage fee row's amount / split came from.
+enum FeeSource {
+  RULES // contract fee rule snapshot
+  OVERRIDE // contract override (계약 건별 예외, reason recorded)
+}
+
 /// How the payee account of a party type is found at settlement time (functional mechanism, not a party name).
 enum PartyResolver {
   OFFICE // listing's broker office
@@ -976,9 +998,16 @@ model FeeRuleVersion {
   createdAt     DateTime @default(now()) @map("created_at")
 
   /// 임대차 거래금액 = 보증금 + 월세 × rentMonthlyMultiplier; < rentFallbackThreshold 이면 월세 × rentFallbackMultiplier
-  rentMonthlyMultiplier  Int    @map("rent_monthly_multiplier")
-  rentFallbackMultiplier Int    @map("rent_fallback_multiplier")
-  rentFallbackThreshold  BigInt @map("rent_fallback_threshold")
+  rentMonthlyMultiplier  Int     @map("rent_monthly_multiplier")
+  rentFallbackMultiplier Int     @map("rent_fallback_multiplier")
+  rentFallbackThreshold  BigInt  @map("rent_fallback_threshold")
+  /// 연세(annual rent) → 월세 환산 제수: 월세 = floor(연세 / annualRentDivisor)
+  annualRentDivisor      Int     @default(12) @map("annual_rent_divisor")
+  /// 오피스텔 주거용 요율 기준 전용면적(㎡) — only the DEFAULT suggestion of `officetelQualified`; the broker confirms.
+  /// null = no suggestion.
+  officetelMaxAreaM2     Int?    @map("officetel_max_area_m2")
+  /// free note on the version (e.g. data source / 조례 원문 대조 필요)
+  note                   String?
 
   // QR매장 몫 = 배분 규칙표(splitRules)의 해당 당사자 유형 행. 상담 선지급·최소 보장은 2026-12-01 삭제 (HANDOFF 2.3 / 4장 1번).
 
@@ -1011,6 +1040,8 @@ model FeeBracket {
   rateBp        Int              @map("rate_bp")
   /// 한도액 (원); null = no cap
   capAmount     BigInt?          @map("cap_amount")
+  /// 협의(이내): rateBp is a MAXIMUM; the contract must carry an agreed rate ≤ rateBp
+  negotiable    Boolean          @default(false)
   note          String?
 
   version FeeRuleVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
@@ -1071,6 +1102,11 @@ model Contract {
   contractAmount      BigInt?     @map("contract_amount") // 원 (매매가 등)
   deposit             BigInt? // 원
   monthlyRent         BigInt?     @map("monthly_rent") // 원
+  /// 연세 (원/년) — alternative to monthlyRent (converted with the snapshot's annualRentDivisor)
+  annualRent          BigInt?     @map("annual_rent")
+  /// fee calculation inputs frozen at confirm (property class, officetel qualification, agreed rates, paying sides,
+  /// broker VAT flag + rate). NULL for legacy contracts (no settlement). Immutable (DB trigger).
+  feeInputs           Json?       @map("fee_inputs")
   feeRuleVersionId    String      @map("fee_rule_version_id")
   /// full copy of the applied version (brackets, rent formula, splits, rounding, party types)
   feeRuleSnapshot     Json        @map("fee_rule_snapshot")
@@ -1112,18 +1148,39 @@ model ContractOverrideHistory {
   @@map("contract_override_history")
 }
 
+/// Brokerage fee of one payer side of a confirmed contract (settlement engine). Rebuilt only when the contract override
+/// changes and none of its shares is in a payout (DB trigger).
 model BrokerageFee {
-  id                String   @id @default(cuid())
-  contractId        String   @map("contract_id")
+  id                String            @id @default(cuid())
+  contractId        String            @map("contract_id")
   side              FeeSide
-  transactionAmount BigInt   @map("transaction_amount")
-  rateAppliedBp     Int?     @map("rate_applied_bp")
-  capAmount         BigInt?  @map("cap_amount")
-  feeAmount         BigInt   @map("fee_amount")
-  bracketId         String?  @map("bracket_id")
-  createdBy         String?  @map("created_by")
-  createdAt         DateTime @default(now()) @map("created_at")
-  updatedAt         DateTime @updatedAt @map("updated_at")
+  /// 거래금액 (원) after rent conversion
+  transactionAmount BigInt            @map("transaction_amount")
+  /// rate used (agreed rate or bracket maximum); null when no bracket / manual fee
+  rateAppliedBp     Int?              @map("rate_applied_bp")
+  /// 한도액 of the bracket (원); null = no cap
+  capAmount         BigInt?           @map("cap_amount")
+  /// fee EXCLUDING VAT (원) — the amount that is split
+  feeAmount         BigInt            @map("fee_amount")
+  /// fee_brackets.id of the snapshot bracket used
+  bracketId         String?           @map("bracket_id")
+  propertyClass     FeePropertyClass? @map("property_class")
+  /// bracket rate (상한요율)
+  maxRateBp         Int?              @map("max_rate_bp")
+  /// agreed rate given in the contract submission (≤ maxRateBp)
+  agreedRateBp      Int?              @map("agreed_rate_bp")
+  negotiable        Boolean           @default(false)
+  /// true when the cap reduced the fee
+  capApplied        Boolean           @default(false) @map("cap_applied")
+  /// VAT the broker charges ON TOP of the fee (display only — never split); null = broker charges no VAT
+  brokerVatAmount   BigInt?           @map("broker_vat_amount")
+  status            FeeCalcStatus     @default(OK)
+  source            FeeSource         @default(RULES)
+  /// { basis: {...}, lines: string[] } — Korean explanation for the UI
+  explanation       Json              @default("{}")
+  createdBy         String?           @map("created_by")
+  createdAt         DateTime          @default(now()) @map("created_at")
+  updatedAt         DateTime          @updatedAt @map("updated_at")
 
   contract Contract   @relation(fields: [contractId], references: [id])
   splits   FeeSplit[]
@@ -1318,6 +1375,24 @@ model SellerSettlement {
   @@map("seller_settlements")
 }
 
+/// Monthly closing (월 결산) of real-estate fee shares. One row per closed month; reopening deletes the month's PENDING
+/// payouts and recreates them (PAID payouts stay).
+model SettlementClosing {
+  id           String    @id @default(cuid())
+  /// YYYY-MM (KST month of paymentCompletedAt)
+  month        String    @unique
+  closedAt     DateTime  @map("closed_at")
+  closedBy     String    @map("closed_by")
+  reopenCount  Int       @default(0) @map("reopen_count")
+  lastReopenAt DateTime? @map("last_reopen_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  payouts Payout[]
+
+  @@map("settlement_closings")
+}
+
 model Payout {
   id          String       @id @default(cuid())
   partyTypeId String       @map("party_type_id")
@@ -1325,6 +1400,10 @@ model Payout {
   accountId   String       @map("account_id")
   /// YYYY-MM (performance month)
   month       String
+  /// 1 for the first payout of (party, account, month); a reopen after some payouts were PAID adds seq 2, 3 …
+  seq         Int          @default(1)
+  /// real-estate monthly closing that created this payout (null: commerce seller settlements)
+  closingId   String?      @map("closing_id")
   total       BigInt
   dueDate     DateTime     @map("due_date") @db.Date
   status      PayoutStatus @default(PENDING)
@@ -1336,10 +1415,12 @@ model Payout {
   updatedAt   DateTime     @updatedAt @map("updated_at")
 
   partyType   PartyType          @relation(fields: [partyTypeId], references: [id], onDelete: Restrict)
+  closing     SettlementClosing? @relation(fields: [closingId], references: [id], onDelete: Restrict)
   feeSplits   FeeSplit[]
   settlements SellerSettlement[]
 
-  @@unique([partyTypeId, accountKind, accountId, month])
+  @@unique([partyTypeId, accountKind, accountId, month, seq])
+  @@index([month])
   @@map("payouts")
 }
 
@@ -1388,7 +1469,17 @@ model ContractSubmission {
   contractDate       DateTime                 @map("contract_date") @db.Date
   deposit            BigInt? // 원
   monthlyRent        BigInt?                  @map("monthly_rent") // 원
+  /// 연세 (원/년, common in Jeju) — alternative to monthlyRent
+  annualRent         BigInt?                  @map("annual_rent")
   salePrice          BigInt?                  @map("sale_price") // 원
+  /// 오피스텔 주거용 요건(전용 85㎡ 이하 + 입식부엌·화장실·목욕시설) confirmed by the broker; null = not stated
+  officetelQualified Boolean?                 @map("officetel_qualified")
+  /// agreed brokerage rate per payer side {"TENANT": 30, …} (bp). Required for 협의(이내) brackets.
+  agreedRateBp       Json?                    @map("agreed_rate_bp")
+  /// which side(s) pay the brokerage fee
+  feeCollectedFrom   FeeCollectedFrom         @default(BOTH) @map("fee_collected_from")
+  /// the broker charges VAT on top of the fee (display only — splits use the fee excluding VAT)
+  brokerVatIncluded  Boolean                  @default(false) @map("broker_vat_included")
   leaseStart         DateTime?                @map("lease_start") @db.Date
   leaseEnd           DateTime?                @map("lease_end") @db.Date
   /// 대금 집행 완료 시각 (null = not yet)

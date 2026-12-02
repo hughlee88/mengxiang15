@@ -215,7 +215,8 @@ async function main() {
   });
 
   // Revenue-split rules (party types, fee rule v1 incl. the EXAMPLE Jeju bracket row, commerce templates) are DATA
-  // inserted by the `revenue_split_flexible` migration — not by this seed.
+  // inserted by the `revenue_split_flexible` migration; the owner's rate sheet (2026-12-05) is the next version, inserted
+  // by the `w4_settlement_engine` migration — not by this seed.
 
   // W3 content (shop items incl. seller1's, agency tours / travel products, partner pages) — prisma/seed-content.ts
   const seller1 = await upsertStaff("seller1@m15.local", "SELLER", "중고 판매자(개발)", {}, pwHash, "010-0000-4001");

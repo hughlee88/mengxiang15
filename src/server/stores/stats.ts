@@ -10,6 +10,7 @@ import { getDb, type Db } from "../db";
 import { can } from "../rbac/permissions";
 import type { Actor } from "../rbac/ownership";
 import { serializeStoreStats, type StoreStatsFull } from "../rbac/serializers";
+import { ownSettlement } from "../settlement/reports";
 
 /** inquiry kinds shown on the store dashboard (real estate + consult; never commerce) */
 export const STORE_INQUIRY_KINDS = ["RENT", "ESTATE", "ASK", "LAND_REPORT"] as const; // LAND_REPORT: 사업자 결정 2026-12-04 (부동산 관련 문의로 매장 실적에 표시)
@@ -34,6 +35,12 @@ type Period = ReturnType<typeof parsePeriod>;
 
 const COMMERCE_KEYS = { LUXURY: "luxury", LIVING: "living", SPECIAL: "special", TRAVEL: "travel" } as const;
 
+/** The store's fee shares in the period (real estate only — fee_splits never contain commerce). */
+async function storeShares(db: Db, storeId: string, p: Period) {
+  const r = await ownSettlement(db, { id: "", role: "STORE", storeId }, { from: p.from, to: p.to });
+  return { estimated: r.totals.estimated, confirmed: r.totals.payable, paid: r.totals.paid };
+}
+
 export async function computeStoreStats(db: Db, storeId: string, p: Period, opts: { includeCommerce: boolean }): Promise<StoreStatsFull> {
   const store = await db.store.findUnique({ where: { id: storeId }, select: { id: true, code: true, name: true } });
   if (!store) throw notFound();
@@ -50,7 +57,8 @@ export async function computeStoreStats(db: Db, storeId: string, p: Period, opts
     storeId: store.id, storeCode: store.code, storeName: store.name,
     period: { from: p.start.toISOString(), to: p.end.toISOString() },
     scans, visitors: visitorGroups.length, inquiries, consulted, contracts,
-    shares: null, sharesNote: "W4",
+    shares: await storeShares(db, storeId, p),
+    sharesNote: "정산 기준일: 대금 집행 완료일(집행 전 건은 계약일). estimated = 예상, confirmed = 지급 대상(대금 집행 완료), paid = 지급 완료",
   };
   if (opts.includeCommerce) {
     const groups = await db.order.groupBy({

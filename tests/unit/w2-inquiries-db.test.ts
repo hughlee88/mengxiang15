@@ -413,7 +413,7 @@ d("W2 QR / inquiries / notifications — DB", () => {
     expect(Object.keys(dash).sort()).toEqual(["consulted", "contracts", "inquiries", "period", "scans", "shares", "sharesNote", "storeCode", "storeId", "storeName", "visitors"]);
     expect(dash.storeId).toBe("seed_store_1");
     expect(JSON.stringify(dash)).not.toMatch(/commerce|luxury|travel|1800000|amount/i);
-    expect(dash.shares).toBeNull();
+    expect(dash.shares).toEqual({ estimated: 0, confirmed: 0, paid: 0 }); // W4: own store shares (real estate only)
     expect(await code(svc.stats.storeDashboard(admin, {}))).toBe("FORBIDDEN");
     expect(await code(svc.stats.adminStoreStats(store1, "seed_store_1", {}))).toBe("FORBIDDEN");
     const full = (await svc.stats.adminStoreStats(admin, "seed_store_1", {})) as import("@/server/rbac/serializers").StoreStatsFull;

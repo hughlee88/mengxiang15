@@ -12,7 +12,10 @@ import { Prisma, type ContractSubmission, type Db, type RawAsset, type Tx } from
 import { can } from "../rbac/permissions";
 import type { Actor } from "../rbac/ownership";
 import { serializeRawAsset } from "../raw/service";
-import { createContract, type PayeeSnapshot } from "../settlement/contracts";
+import { createContract, resolveContractPayees, type PayeeSnapshot } from "../settlement/contracts";
+import { agreedRatesOf, assertFeeFields, buildFeeInputs, contractSettlement, persistContractSettlement, type ContractFeeInputs } from "../settlement/contract-settlement";
+import { computeBrokerageFee, isOfficetel, resolvePayee, splitFee, suggestOfficetelQualified, type FeeSnapshot } from "../settlement/engine";
+import { buildFeeRuleSnapshot, getFeeRuleVersionAt } from "../settlement/fee-rules";
 import { notifyContractRejected, notifyContractSubmitted } from "../notify/service";
 import {
   confirmSchema, rejectSchema, submissionAdminPatchSchema, submissionCreateSchema, submissionPatchSchema, toDate, validateSubmissionValues,
@@ -35,7 +38,12 @@ export function serializeSubmission(s: SubmissionFull) {
     contractDate: day(s.contractDate),
     deposit: moneyToApi(s.deposit),
     monthlyRent: moneyToApi(s.monthlyRent),
+    annualRent: moneyToApi(s.annualRent),
     salePrice: moneyToApi(s.salePrice),
+    officetelQualified: s.officetelQualified,
+    agreedRateBp: agreedRatesOf(s.agreedRateBp),
+    feeCollectedFrom: s.feeCollectedFrom,
+    brokerVatIncluded: s.brokerVatIncluded,
     leaseStart: day(s.leaseStart),
     leaseEnd: day(s.leaseEnd),
     paymentCompletedAt: s.paymentCompletedAt?.toISOString() ?? null,
@@ -67,7 +75,7 @@ async function loadInquiryScope(db: DbLike, actor: Actor, inquiryId: string) {
   if (!inq) throw notFound();
   const listing =
     inq.targetType === "listing" && inq.targetId
-      ? await db.listing.findUnique({ where: { id: inq.targetId }, select: { id: true, listingNo: true, officeId: true, sec: true } })
+      ? await db.listing.findUnique({ where: { id: inq.targetId }, select: { id: true, listingNo: true, officeId: true, sec: true, objType: true, ptype: true, areaM2: true } })
       : null;
   if (actor.role === "BROKER") {
     if (!listing || !actor.officeId || listing.officeId !== actor.officeId || (inq.officeId && inq.officeId !== actor.officeId)) throw notFound();
@@ -108,7 +116,78 @@ function valuesOf(s: ContractSubmission): SubmissionValues {
   return {
     dealKind: s.dealKind, contractDate: s.contractDate, deposit: s.deposit, monthlyRent: s.monthlyRent, salePrice: s.salePrice,
     leaseStart: s.leaseStart, leaseEnd: s.leaseEnd, paymentCompletedAt: s.paymentCompletedAt, documentRawAssetId: s.documentRawAssetId, note: s.note,
+    annualRent: s.annualRent, officetelQualified: s.officetelQualified, agreedRateBp: agreedRatesOf(s.agreedRateBp), feeCollectedFrom: s.feeCollectedFrom,
+    brokerVatIncluded: s.brokerVatIncluded,
   };
+}
+
+type ListingFacts = { objType: string | null; ptype: string | null; areaM2: Prisma.Decimal | null };
+
+/** DB columns of the fee-related submission values */
+function feeColumns(v: SubmissionValues) {
+  return { agreedRateBp: Object.keys(v.agreedRateBp).length ? (v.agreedRateBp as Prisma.InputJsonValue) : Prisma.DbNull };
+}
+
+/**
+ * 중개보수 미리 계산 with the fee rule version in force NOW (the confirmed contract uses the version in force at
+ * confirmation). ADMIN additionally gets the share preview with the payees resolved now.
+ * Throws the engine / fee-field errors (422 AGREED_RATE_REQUIRED / AGREED_RATE_EXCEEDS_MAX / PROPERTY_CLASS_UNKNOWN, 400 …).
+ */
+export async function computeFeePreview(db: DbLike, v: SubmissionValues, listing: ListingFacts, opts: { inquiryId: string; withShares: boolean }) {
+  const version = await getFeeRuleVersionAt(db);
+  if (!version) throw new ApiError(500, "FEE_RULES_MISSING", "적용할 수수료 규칙 버전이 없습니다.");
+  const snap = (await buildFeeRuleSnapshot(db, version)) as unknown as FeeSnapshot;
+  const inputs = await buildFeeInputs(db, v, listing);
+  const r = computeBrokerageFee(snap, {
+    dealKind: v.dealKind, deposit: v.deposit, monthlyRent: v.monthlyRent, annualRent: v.annualRent, salePrice: v.salePrice,
+    propertyClass: inputs.propertyClass, paySides: inputs.paySides, agreedRateBp: inputs.agreedRateBp, brokerVatBp: inputs.brokerVatBp,
+  });
+  const payees = opts.withShares ? (await resolveContractPayees(db, opts.inquiryId, v.dealKind, snap)).payees : null;
+  return {
+    feeRuleVersion: version.version,
+    propertyClass: inputs.propertyClass,
+    paySides: inputs.paySides,
+    transactionAmount: moneyToApi(r.transaction.amount),
+    basis: Object.fromEntries(Object.entries(r.transaction.basis).map(([k, x]) => [k, typeof x === "bigint" ? moneyToApi(x) : x])),
+    sides: r.sides.map((sf) => {
+      const rows = snap.splits.filter((x) => x.dealKind === v.dealKind && x.payerSide === sf.side);
+      const shares =
+        payees && sf.status === "OK" && rows.length
+          ? splitFee(sf.fee, rows, snap.rounding, snap.remainderPartyTypeId, (id) => {
+              const p = payees.parties.find((x) => x.partyTypeId === id);
+              return p ? { accountKind: p.accountKind, accountId: p.accountId } : resolvePayee(snap.partyTypes[id]?.resolver ?? "MANUAL", payees.sources);
+            }).map((x) => ({ partyTypeId: x.partyTypeId, partyCode: snap.partyTypes[x.partyTypeId]?.code ?? null, partyName: snap.partyTypes[x.partyTypeId]?.nameKo ?? null, ratioBp: x.ratioBp, amount: moneyToApi(x.amount), isRemainder: x.isRemainder, accountKind: x.accountKind, accountId: x.accountId }))
+          : null;
+      return {
+        side: sf.side, status: sf.status === "OK" && rows.length === 0 ? "RULES_MISSING" : sf.status, maxRateBp: sf.maxRateBp, agreedRateBp: sf.agreedRateBp,
+        rateAppliedBp: sf.rateAppliedBp, negotiable: sf.bracket?.negotiable === true, capAmount: moneyToApi(sf.capAmount), capApplied: sf.capApplied,
+        feeAmount: moneyToApi(sf.fee), brokerVatAmount: moneyToApi(sf.vatAmount), lines: [...r.transaction.lines, ...sf.lines], shares,
+      };
+    }),
+  };
+}
+
+/** feePreview for GET: the preview or the error that blocks it (so the form can show it). */
+async function feePreviewOrError(db: DbLike, v: SubmissionValues, listing: ListingFacts, opts: { inquiryId: string; withShares: boolean }) {
+  try {
+    return await computeFeePreview(db, v, listing, opts);
+  } catch (e) {
+    if (e instanceof ApiError) return { error: { code: e.code, message: e.message, details: e.details ?? null } };
+    throw e;
+  }
+}
+
+/** Submit / patch: fee fields must fit the listing and the CURRENT brackets (agreed rate required / ≤ max). */
+async function assertFeeInputsNow(db: DbLike, v: SubmissionValues, listing: ListingFacts, inquiryId: string) {
+  assertFeeFields(v, listing);
+  await computeFeePreview(db, v, listing, { inquiryId, withShares: false });
+}
+
+/** officetel listings: default suggestion of officetelQualified (area ≤ version's officetelMaxAreaM2); broker confirms */
+async function officetelSuggestion(db: DbLike, listing: ListingFacts) {
+  if (!isOfficetel(listing)) return null;
+  const v = await getFeeRuleVersionAt(db);
+  return { suggested: suggestOfficetelQualified(listing.areaM2 ? listing.areaM2.toString() : null, v?.officetelMaxAreaM2), areaM2: listing.areaM2?.toString() ?? null, maxAreaM2: v?.officetelMaxAreaM2 ?? null };
 }
 
 /** GET /api/inquiries/:id/contract-submission — ADMIN, BROKER (own office). `submission` is null when none yet. */
@@ -132,7 +211,42 @@ export async function getContractSubmission(db: Db, actor: Actor, inquiryId: str
       contract = { ...serializeContract(c), confirmNote: after?.note ?? null };
     }
   }
-  return { inquiryId: inq.id, listingId: listing.id, listingNo: listing.listingNo, submission: s ? serializeSubmission(s) : null, contract };
+  let settlement: Awaited<ReturnType<typeof contractSettlement>> | null = null;
+  if (s?.contractId && s.status === "CONFIRMED") {
+    settlement = await contractSettlement(db, s.contractId, s.paymentCompletedAt);
+    // BROKER: fee amounts + only the office's own shares
+    if (actor.role === "BROKER") settlement = settlement.map((f) => ({ ...f, splits: f.splits.filter((x) => x.accountKind === "OFFICE" && x.accountId === actor.officeId) }));
+  }
+  const feePreview = s && s.status !== "CONFIRMED" ? await feePreviewOrError(db, valuesOf(s), listing, { inquiryId: inq.id, withShares: actor.role === "ADMIN" }) : null;
+  return {
+    inquiryId: inq.id, listingId: listing.id, listingNo: listing.listingNo, submission: s ? serializeSubmission(s) : null, contract,
+    /** confirmed: persisted fees + shares (BROKER: own office's shares only) */
+    settlement,
+    /** not yet confirmed: computed with the rules in force now ({ error } when the inputs are incomplete) */
+    feePreview,
+    /** officetel listings: { suggested, areaM2, maxAreaM2 } — default for officetelQualified; null otherwise */
+    officetel: await officetelSuggestion(db, listing),
+  };
+}
+
+/** POST /api/inquiries/:id/contract-submission/preview — same body as the create; nothing is saved. ADMIN, BROKER (own office). */
+export async function previewContractFee(db: Db, actor: Actor, inquiryId: string, body: unknown) {
+  if (!can(actor.role, "contract:submit") && !can(actor.role, "contract:review")) throw forbidden();
+  const b = submissionCreateSchema.parse(body);
+  const { inq, listing } = await loadInquiryScope(db, actor, inquiryId);
+  const v = valuesFromCreate(b);
+  validateSubmissionValues(v);
+  return computeFeePreview(db, v, listing, { inquiryId: inq.id, withShares: actor.role === "ADMIN" });
+}
+
+function valuesFromCreate(b: ReturnType<typeof submissionCreateSchema.parse>): SubmissionValues {
+  return {
+    dealKind: b.dealKind, contractDate: toDate(b.contractDate), deposit: b.deposit ?? null, monthlyRent: b.monthlyRent ?? null, salePrice: b.salePrice ?? null,
+    leaseStart: b.leaseStart ? toDate(b.leaseStart) : null, leaseEnd: b.leaseEnd ? toDate(b.leaseEnd) : null,
+    paymentCompletedAt: b.paymentCompletedAt ? new Date(b.paymentCompletedAt) : null, documentRawAssetId: b.documentRawAssetId ?? null, note: (b.note ?? "").trim(),
+    annualRent: b.annualRent ?? null, officetelQualified: b.officetelQualified ?? null, agreedRateBp: b.agreedRateBp ?? {},
+    feeCollectedFrom: b.feeCollectedFrom ?? "BOTH", brokerVatIncluded: b.brokerVatIncluded ?? false,
+  };
 }
 
 /** POST /api/inquiries/:id/contract-submission — BROKER (own office listing). One per inquiry. */
@@ -140,18 +254,15 @@ export async function submitContract(db: Db, actor: Actor, inquiryId: string, bo
   if (!can(actor.role, "contract:submit")) throw forbidden("계약 내용은 담당 공인중개사가 입력합니다.");
   const b = submissionCreateSchema.parse(body);
   const { listing } = await loadInquiryScope(db, actor, inquiryId);
-  const v: SubmissionValues = {
-    dealKind: b.dealKind, contractDate: toDate(b.contractDate), deposit: b.deposit ?? null, monthlyRent: b.monthlyRent ?? null, salePrice: b.salePrice ?? null,
-    leaseStart: b.leaseStart ? toDate(b.leaseStart) : null, leaseEnd: b.leaseEnd ? toDate(b.leaseEnd) : null,
-    paymentCompletedAt: b.paymentCompletedAt ? new Date(b.paymentCompletedAt) : null, documentRawAssetId: b.documentRawAssetId ?? null, note: (b.note ?? "").trim(),
-  };
+  const v = valuesFromCreate(b);
   validateSubmissionValues(v);
+  await assertFeeInputsNow(db, v, listing, inquiryId);
   const created = await db.$transaction(async (tx) => {
     if (await tx.contractSubmission.findUnique({ where: { inquiryId }, select: { id: true } }))
       throw new ApiError(409, "SUBMISSION_EXISTS", "이미 제출한 계약 내용이 있습니다. 수정(PATCH)하세요.");
     if (v.documentRawAssetId) await assertDocument(tx, v.documentRawAssetId, listing.id, null);
     const s = await tx.contractSubmission.create({
-      data: { inquiryId, listingId: listing.id, officeId: listing.officeId, submittedBy: actor.id, status: "SUBMITTED", ...v },
+      data: { inquiryId, listingId: listing.id, officeId: listing.officeId, submittedBy: actor.id, status: "SUBMITTED", ...v, ...feeColumns(v) },
       include,
     });
     await setDocumentStatus(tx, null, v.documentRawAssetId);
@@ -205,13 +316,19 @@ export async function patchContractSubmission(db: Db, actor: Actor, inquiryId: s
   if (b.paymentCompletedAt !== undefined) next.paymentCompletedAt = b.paymentCompletedAt ? new Date(b.paymentCompletedAt) : null;
   if (b.documentRawAssetId !== undefined) next.documentRawAssetId = b.documentRawAssetId;
   if (b.note !== undefined) next.note = b.note.trim();
+  if (b.annualRent !== undefined) next.annualRent = b.annualRent;
+  if (b.officetelQualified !== undefined) next.officetelQualified = b.officetelQualified;
+  if (b.agreedRateBp !== undefined) next.agreedRateBp = b.agreedRateBp ?? {};
+  if (b.feeCollectedFrom !== undefined) next.feeCollectedFrom = b.feeCollectedFrom;
+  if (b.brokerVatIncluded !== undefined) next.brokerVatIncluded = b.brokerVatIncluded;
   validateSubmissionValues(next);
+  await assertFeeInputsNow(db, next, listing, inquiryId);
   await db.$transaction(async (tx) => {
     if (next.documentRawAssetId && next.documentRawAssetId !== cur.documentRawAssetId) await assertDocument(tx, next.documentRawAssetId, listing.id, cur.id);
     // optimistic concurrency: an ADMIN confirm in between wins
     const r = await tx.contractSubmission.updateMany({
       where: { id: cur.id, status: cur.status, updatedAt: cur.updatedAt },
-      data: { ...next, status: "SUBMITTED", rejectReason: null, reviewedBy: null, reviewedAt: null, submittedBy: actor.id },
+      data: { ...next, ...feeColumns(next), status: "SUBMITTED", rejectReason: null, reviewedBy: null, reviewedAt: null, submittedBy: actor.id },
     });
     if (r.count !== 1) throw new ApiError(409, "STATUS_CHANGED", "다른 사용자가 먼저 처리했습니다. 새로고침 후 다시 시도하세요.");
     await setDocumentStatus(tx, cur.documentRawAssetId, next.documentRawAssetId);
@@ -249,8 +366,10 @@ export async function confirmContractSubmission(db: Db, actor: Actor, inquiryId:
   if (cur.status === "CONFIRMED") throw new ApiError(409, "CONTRACT_ALREADY_CONFIRMED", "이미 확인된 계약입니다.", { status: cur.status, contractId: cur.contractId });
   if (cur.status !== "SUBMITTED") throw new ApiError(409, "SUBMISSION_NOT_PENDING", "반려된 계약은 중개사가 다시 제출해야 합니다.", { status: cur.status });
   if (!cur.documentRawAssetId || cur.document?.status === "discarded") throw new ApiError(409, "DOCUMENT_REQUIRED", "계약서 사본이 없어 확인할 수 없습니다.");
-  validateSubmissionValues(valuesOf(cur));
+  const curValues = valuesOf(cur);
+  validateSubmissionValues(curValues);
   const now = new Date();
+  const feeInputs: ContractFeeInputs = await buildFeeInputs(db, curValues, listing, now);
   const out = await db.$transaction(
     async (tx) => {
       const existing = await tx.contract.findUnique({ where: { currentForInquiryId: inquiryId }, include: { submission: { select: { id: true, status: true } } } });
@@ -263,10 +382,12 @@ export async function confirmContractSubmission(db: Db, actor: Actor, inquiryId:
         await tx.contract.update({ where: { id: existing.id }, data: { currentForInquiryId: null, supersededAt: now } });
         if (existing.override) warnings.push("LEGACY_OVERRIDE_NOT_CARRIED");
       }
-      const amounts = { dealKind: cur.dealKind, contractAmount: cur.salePrice, deposit: cur.deposit, monthlyRent: cur.monthlyRent };
-      const r = await createContract(tx, { inquiryId, ...amounts, at: now, supersedesId: existing?.id }, actor);
+      const amounts = { dealKind: cur.dealKind, contractAmount: cur.salePrice, deposit: cur.deposit, monthlyRent: cur.monthlyRent, annualRent: cur.annualRent };
+      const r = await createContract(tx, { inquiryId, ...amounts, feeInputs, at: now, supersedesId: existing?.id }, actor);
       const contractId = r.contract.id;
       warnings.push(...r.warnings);
+      // settlement engine: fees per paying side + shares (422 AGREED_RATE_* rolls the confirm back)
+      warnings.push(...(await persistContractSettlement(tx, contractId, actor)).warnings);
       if (existing)
         await writeAudit(tx, {
           actor, action: "contract.supersede.fromSubmission", targetType: "contract", targetId: existing.id,
@@ -293,9 +414,11 @@ export async function confirmContractSubmission(db: Db, actor: Actor, inquiryId:
     { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
   );
   const c = await db.contract.findUniqueOrThrow({ where: { id: out.contractId }, include: { feeRuleVersion: { select: { version: true } } } });
+  const sub = (await loadSubmission(db, inquiryId))!;
   return {
-    submission: serializeSubmission((await loadSubmission(db, inquiryId))!),
+    submission: serializeSubmission(sub),
     contract: serializeContract(c),
+    settlement: await contractSettlement(db, out.contractId, sub.paymentCompletedAt),
     warnings: out.warnings,
   };
 }

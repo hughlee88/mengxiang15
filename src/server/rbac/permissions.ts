@@ -78,6 +78,8 @@ export const ACTIONS = [
   "tour:manage_own",
   "partner:manage_own",
   "settlement:manage",
+  /** own fee shares (real estate only): STORE → own store, BROKER → own office, INTERPRETER → own user account */
+  "settlement:read_own",
   /** revenue split rules: party types, fee rule versions, commerce templates (ADMIN '설정') */
   "feerules:read",
   "feerules:write",
@@ -106,10 +108,10 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Action[]> = {
   BROKER: [
     "listing:read", "listing:create", "listing:update", "listing:delete", "listing:submit", "listing:withdraw",
     "listing:media", "listing:i18n:original", "listing:raw", "office:read", "office:update_own", "inquiry:read", "inquiry:update",
-    "contract:read", "contract:submit", "listing:import", "listing:confirm_legal", "property:read",
+    "contract:read", "contract:submit", "listing:import", "listing:confirm_legal", "property:read", "settlement:read_own",
   ],
-  INTERPRETER: ["listing:read", "listing:i18n:translate", "office:i18n:translate", "inquiry:read", "inquiry:update", "content:read", "content:i18n:translate"],
-  STORE: ["store:read_own"],
+  INTERPRETER: ["listing:read", "listing:i18n:translate", "office:i18n:translate", "inquiry:read", "inquiry:update", "content:read", "content:i18n:translate", "settlement:read_own"],
+  STORE: ["store:read_own", "settlement:read_own"],
   AGENCY: ["content:read", "tour:manage_own", "feesplit:read_own"],
   ADVERTISER: ["content:read", "partner:manage_own", "feesplit:read_own"],
   SELLER: ["content:read", "shop:manage_own", "feesplit:read_own"],

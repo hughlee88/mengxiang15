@@ -19,6 +19,18 @@ export interface Actor {
 
 export type AccessMode = "read" | "write";
 
+/**
+ * The caller's own payee account for settlement views (server-side; never taken from the request) and which extra
+ * fields the role may see: STORE → own store (base fields only), BROKER → own office (+ fee detail of its contracts),
+ * INTERPRETER → own user account (+ inquiry id). Other roles → null.
+ */
+export function ownPayeeAccount(actor: Actor): { accountKind: "STORE" | "OFFICE" | "USER"; accountId: string; view: { feeDetail: boolean; inquiryId: boolean } } | null {
+  if (actor.role === "STORE" && actor.storeId) return { accountKind: "STORE", accountId: actor.storeId, view: { feeDetail: false, inquiryId: false } };
+  if (actor.role === "BROKER" && actor.officeId) return { accountKind: "OFFICE", accountId: actor.officeId, view: { feeDetail: true, inquiryId: true } };
+  if (actor.role === "INTERPRETER") return { accountKind: "USER", accountId: actor.id, view: { feeDetail: false, inquiryId: true } };
+  return null;
+}
+
 export function canAccessListing(actor: Actor, listing: { officeId: string; status: string }, mode: AccessMode): boolean {
   switch (actor.role) {
     case "ADMIN":

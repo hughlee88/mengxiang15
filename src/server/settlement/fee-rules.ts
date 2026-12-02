@@ -8,7 +8,7 @@ import { moneyToApi } from "@/lib/money";
 import { writeAudit } from "../audit";
 import { ApiError, notFound } from "../errors";
 import { Prisma, type Db, type Role, type Tx } from "../db";
-import { feeRuleCreateSchema, feeRuleContentSchema } from "./schemas";
+import { feeRuleCreateSchema, feeRuleContentSchema, feeRuleDeriveSchema } from "./schemas";
 import { loadPartyTypes, serializePartyType } from "./party-types";
 import { assertEffectiveFromNotPast, checkSaleRulesConfigured, feeRuleWarnings, validateFeeRuleContent, type FeeRuleContent } from "./validate";
 
@@ -34,11 +34,13 @@ export async function getFeeRuleVersionByNumber(db: DbLike, version: number) {
 /** DB row → content (bigint money), the input shape of createFeeRuleVersion. */
 export function versionToContent(v: FeeRuleVersionFull): FeeRuleContent {
   return {
-    brackets: v.brackets.map((b) => ({ propertyClass: b.propertyClass, dealKind: b.dealKind, minAmount: b.minAmount, maxAmount: b.maxAmount, rateBp: b.rateBp, capAmount: b.capAmount, note: b.note })),
-    rentFormula: { monthlyMultiplier: v.rentMonthlyMultiplier, fallbackMultiplier: v.rentFallbackMultiplier, fallbackThreshold: v.rentFallbackThreshold },
+    brackets: v.brackets.map((b) => ({ propertyClass: b.propertyClass, dealKind: b.dealKind, minAmount: b.minAmount, maxAmount: b.maxAmount, rateBp: b.rateBp, capAmount: b.capAmount, negotiable: b.negotiable, note: b.note })),
+    rentFormula: { monthlyMultiplier: v.rentMonthlyMultiplier, fallbackMultiplier: v.rentFallbackMultiplier, fallbackThreshold: v.rentFallbackThreshold, annualRentDivisor: v.annualRentDivisor },
     splits: v.splitRules.map((s) => ({ dealKind: s.dealKind, payerSide: s.payerSide, partyTypeId: s.partyTypeId, ratioBp: s.ratioBp })),
     rounding: { mode: v.roundingMode, unit: v.roundingUnit },
     remainderPartyTypeId: v.remainderPartyTypeId,
+    officetelMaxAreaM2: v.officetelMaxAreaM2,
+    note: v.note,
   };
 }
 
@@ -53,9 +55,14 @@ export function serializeFeeRuleVersion(v: FeeRuleVersionFull) {
     createdAt: v.createdAt.toISOString(),
     brackets: v.brackets.map((b) => ({
       id: b.id, propertyClass: b.propertyClass, dealKind: b.dealKind, minAmount: moneyToApi(b.minAmount), maxAmount: moneyToApi(b.maxAmount),
-      rateBp: b.rateBp, capAmount: moneyToApi(b.capAmount), note: b.note,
+      rateBp: b.rateBp, capAmount: moneyToApi(b.capAmount), negotiable: b.negotiable, note: b.note,
     })),
-    rentFormula: { monthlyMultiplier: v.rentMonthlyMultiplier, fallbackMultiplier: v.rentFallbackMultiplier, fallbackThreshold: moneyToApi(v.rentFallbackThreshold) },
+    rentFormula: {
+      monthlyMultiplier: v.rentMonthlyMultiplier, fallbackMultiplier: v.rentFallbackMultiplier, fallbackThreshold: moneyToApi(v.rentFallbackThreshold),
+      annualRentDivisor: v.annualRentDivisor,
+    },
+    officetelMaxAreaM2: v.officetelMaxAreaM2,
+    note: v.note,
     splits: v.splitRules.map((s) => ({ dealKind: s.dealKind, payerSide: s.payerSide, partyTypeId: s.partyTypeId, ratioBp: s.ratioBp })),
     rounding: { mode: v.roundingMode, unit: v.roundingUnit },
     remainderPartyTypeId: v.remainderPartyTypeId,
@@ -109,10 +116,13 @@ export async function createFeeRuleVersion(db: Db, content: FeeRuleContent, acto
           rentMonthlyMultiplier: content.rentFormula.monthlyMultiplier,
           rentFallbackMultiplier: content.rentFormula.fallbackMultiplier,
           rentFallbackThreshold: content.rentFormula.fallbackThreshold,
+          ...(content.rentFormula.annualRentDivisor !== undefined ? { annualRentDivisor: content.rentFormula.annualRentDivisor } : {}),
+          officetelMaxAreaM2: content.officetelMaxAreaM2 ?? null,
+          note: content.note ?? null,
           roundingMode: content.rounding.mode,
           roundingUnit: content.rounding.unit,
           remainderPartyTypeId: content.remainderPartyTypeId,
-          brackets: { create: content.brackets.map((b) => ({ propertyClass: b.propertyClass, dealKind: b.dealKind, minAmount: b.minAmount, maxAmount: b.maxAmount, rateBp: b.rateBp, capAmount: b.capAmount, note: b.note })) },
+          brackets: { create: content.brackets.map((b) => ({ propertyClass: b.propertyClass, dealKind: b.dealKind, minAmount: b.minAmount, maxAmount: b.maxAmount, rateBp: b.rateBp, capAmount: b.capAmount, negotiable: b.negotiable ?? false, note: b.note })) },
           splitRules: { create: content.splits.map((s, i) => ({ dealKind: s.dealKind, payerSide: s.payerSide, partyTypeId: s.partyTypeId, ratioBp: s.ratioBp, sort: i })) },
         },
         include,
@@ -142,6 +152,43 @@ export async function deriveFeeRuleVersion(
   // re-validate the shape (types are not enough: modify() may produce floats / negatives)
   feeRuleContentSchema.parse(JSON.parse(JSON.stringify(next, (_k, v) => (typeof v === "bigint" ? v.toString() : v))));
   return createFeeRuleVersion(db, next, actor, opts);
+}
+
+/**
+ * POST /api/admin/fee-rules/derive body → new version = base (default: in force) + changes. Group replacement:
+ * a split group (dealKind, payerSide) or bracket group (propertyClass, dealKind) given in `changes` replaces that group
+ * entirely (rows: [] removes it); everything not mentioned is copied. Full validation as for a new version.
+ */
+export async function deriveFeeRuleVersionFromBody(db: Db, body: unknown, actor: Actor, ip?: string) {
+  const b = feeRuleDeriveSchema.parse(body);
+  const ch = b.changes;
+  return deriveFeeRuleVersion(
+    db,
+    (c) => {
+      let splits = c.splits;
+      for (const g of ch.splitGroups ?? []) {
+        splits = splits.filter((s) => !(s.dealKind === g.dealKind && s.payerSide === g.payerSide));
+        splits.push(...g.rows.map((r) => ({ dealKind: g.dealKind, payerSide: g.payerSide, partyTypeId: r.partyTypeId, ratioBp: r.ratioBp })));
+      }
+      let brackets = c.brackets;
+      for (const g of ch.bracketGroups ?? []) {
+        brackets = brackets.filter((x) => !(x.propertyClass === g.propertyClass && x.dealKind === g.dealKind));
+        brackets.push(...g.rows.map((r) => ({ propertyClass: g.propertyClass, dealKind: g.dealKind, ...r })));
+      }
+      return {
+        ...c,
+        splits,
+        brackets,
+        rentFormula: { ...c.rentFormula, ...(ch.rentFormula ?? {}) },
+        rounding: ch.rounding ?? c.rounding,
+        remainderPartyTypeId: ch.remainderPartyTypeId ?? c.remainderPartyTypeId,
+        officetelMaxAreaM2: ch.officetelMaxAreaM2 !== undefined ? ch.officetelMaxAreaM2 : c.officetelMaxAreaM2,
+        note: ch.note !== undefined ? ch.note : c.note,
+      };
+    },
+    actor,
+    { reason: b.reason, effectiveFrom: b.effectiveFrom ? new Date(b.effectiveFrom) : undefined, ip, from: b.from },
+  );
 }
 
 /** POST /api/admin/fee-rules body → new version. */

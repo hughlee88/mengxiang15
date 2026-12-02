@@ -25,7 +25,7 @@ export interface StoreStatsFull {
   consulted: number;
   /** contracts confirmed by ADMIN in the period */
   contracts: number;
-  /** estimated / confirmed store shares — W4 settlement engine */
+  /** store fee shares in the period (won): estimated (payment not completed) / confirmed (payable) / paid */
   shares: null | { estimated: number; confirmed: number; paid: number };
   sharesNote: string | null;
   /** ADMIN only — shop/travel sales via this store, per category (HANDOFF 4장 5번) */

@@ -61,7 +61,8 @@ d("settlement audit — DB", () => {
     expect(Object.keys(v).filter((k) => k.toLowerCase().includes("incentive"))).toEqual([]);
     expect(c.rounding).toEqual({ mode: "FLOOR", unit: 1 });
     expect(c.remainderPartyTypeId).toBe("pt_platform");
-    expect(c.rentFormula).toEqual({ monthlyMultiplier: 100, fallbackMultiplier: 70, fallbackThreshold: n(50_000_000) });
+    // W4 (2026-12-05 owner data, migration w4_settlement_engine): 연세 divisor 12 + owner rate sheet as the version in force
+    expect(c.rentFormula).toEqual({ monthlyMultiplier: 100, fallbackMultiplier: 70, fallbackThreshold: n(50_000_000), annualRentDivisor: 12 });
   });
 
   it("(4) version rows are immutable (UPDATE / DELETE rejected by trigger)", async () => {

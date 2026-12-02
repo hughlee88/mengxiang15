@@ -15,6 +15,7 @@ const code = (fn: () => unknown) => {
 const LEASE: SubmissionValues = {
   dealKind: "LEASE", contractDate: toDate("2026-12-10"), deposit: n(1_000_000), monthlyRent: n(850_000), salePrice: null,
   leaseStart: toDate("2026-12-15"), leaseEnd: toDate("2027-03-15"), paymentCompletedAt: null, documentRawAssetId: null, note: "",
+  annualRent: null, officetelQualified: null, agreedRateBp: {}, feeCollectedFrom: "BOTH", brokerVatIncluded: false,
 };
 
 describe("contract submission body", () => {

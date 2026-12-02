@@ -85,6 +85,8 @@ export interface BracketInput {
   maxAmount: bigint | null;
   rateBp: number;
   capAmount: bigint | null;
+  /** 협의(이내): rateBp is a maximum; contracts must carry an agreed rate ≤ rateBp */
+  negotiable?: boolean;
   note: string | null;
 }
 
@@ -97,10 +99,14 @@ export interface SplitRuleInput {
 
 export interface FeeRuleContent {
   brackets: BracketInput[];
-  rentFormula: { monthlyMultiplier: number; fallbackMultiplier: number; fallbackThreshold: bigint };
+  /** annualRentDivisor: 연세 → 월세 (omitted → DB default of the column) */
+  rentFormula: { monthlyMultiplier: number; fallbackMultiplier: number; fallbackThreshold: bigint; annualRentDivisor?: number };
   splits: SplitRuleInput[];
   rounding: { mode: RoundingMode; unit: number };
   remainderPartyTypeId: string;
+  /** default suggestion of a contract's officetelQualified (전용면적 ㎡ 이하); null = none */
+  officetelMaxAreaM2?: number | null;
+  note?: string | null;
 }
 
 export interface SplitGroupSum {
@@ -306,8 +312,10 @@ export interface ContractOverrideSplit {
 
 export interface ContractOverride {
   splits: ContractOverrideSplit[];
-  /** optional manual fee amounts per payer side (원) — e.g. 매매 건별 협의 */
+  /** optional manual fee amounts per payer side (원, VAT excluded) — e.g. 매매 건별 협의 */
   feeAmounts: Partial<Record<FeeSide, bigint>>;
+  /** set by "apply current rules": the fee rule version the split rows were copied from */
+  appliedFeeRuleVersion?: number | null;
 }
 
 /** Override rows must use the contract's deal kind sides; each non-empty side sums to 10000bp. */

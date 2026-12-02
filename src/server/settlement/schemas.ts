@@ -49,9 +49,22 @@ const bracketSchema = z
     maxAmount: zWonNullable,
     rateBp: zBp,
     capAmount: zWonNullable,
+    negotiable: z.boolean().optional().default(false),
     note: z.string().trim().max(300).nullish().transform((s) => s || null),
   })
   .strict();
+
+const rentFormulaSchema = z
+  .object({
+    monthlyMultiplier: z.number().int().min(1).max(100000),
+    fallbackMultiplier: z.number().int().min(1).max(100000),
+    fallbackThreshold: zWon,
+    annualRentDivisor: z.number().int().min(1).max(1000).optional(),
+  })
+  .strict();
+const roundingSchema = z.object({ mode: z.enum(values(RoundingMode)), unit: z.number().int().min(1).max(1000000) }).strict();
+const zAreaM2 = z.number().int().min(1).max(100000).nullable();
+const zNote = z.string().trim().max(500).nullable().transform((s) => s || null);
 
 const splitRuleSchema = z
   .object({ dealKind: z.enum(values(FeeDealKind)), payerSide: z.enum(values(FeeSide)), partyTypeId: zId, ratioBp: zBp })
@@ -60,14 +73,58 @@ const splitRuleSchema = z
 export const feeRuleContentSchema = z
   .object({
     brackets: z.array(bracketSchema).max(200),
-    rentFormula: z.object({ monthlyMultiplier: z.number().int().min(1).max(100000), fallbackMultiplier: z.number().int().min(1).max(100000), fallbackThreshold: zWon }).strict(),
+    rentFormula: rentFormulaSchema,
     splits: z.array(splitRuleSchema).max(200),
-    rounding: z.object({ mode: z.enum(values(RoundingMode)), unit: z.number().int().min(1).max(1000000) }).strict(),
+    rounding: roundingSchema,
     remainderPartyTypeId: zId,
+    officetelMaxAreaM2: zAreaM2.optional(),
+    note: zNote.optional(),
   })
   .strict() satisfies z.ZodType<FeeRuleContent, unknown>;
 
 export const feeRuleCreateSchema = feeRuleContentSchema.extend({ reason: zReason, effectiveFrom: zEffectiveFrom }).strict();
+
+/**
+ * POST /api/admin/fee-rules/derive — copy a version (default: the one in force) and change only what is given.
+ * Groups are replaced as a whole: `splitGroups[i].rows = []` removes that (dealKind, payerSide) group;
+ * `bracketGroups[i].rows` replaces all brackets of (propertyClass, dealKind).
+ */
+export const feeRuleDeriveSchema = z
+  .object({
+    from: z.number().int().min(1).optional(),
+    reason: zReason,
+    effectiveFrom: zEffectiveFrom,
+    changes: z
+      .object({
+        splitGroups: z
+          .array(
+            z.object({ dealKind: z.enum(values(FeeDealKind)), payerSide: z.enum(values(FeeSide)), rows: z.array(z.object({ partyTypeId: zId, ratioBp: zBp }).strict()).max(50) }).strict(),
+          )
+          .max(10)
+          .optional(),
+        bracketGroups: z
+          .array(
+            z
+              .object({
+                propertyClass: z.enum(values(FeePropertyClass)),
+                dealKind: z.enum(values(FeeDealKind)),
+                rows: z.array(z.object({ minAmount: zWon, maxAmount: zWonNullable, rateBp: zBp, capAmount: zWonNullable, negotiable: z.boolean().optional().default(false), note: z.string().trim().max(300).nullish().transform((s) => s || null) }).strict()).max(50),
+              })
+              .strict(),
+          )
+          .max(10)
+          .optional(),
+        rentFormula: rentFormulaSchema.partial().optional(),
+        rounding: roundingSchema.optional(),
+        remainderPartyTypeId: zId.optional(),
+        officetelMaxAreaM2: zAreaM2.optional(),
+        note: zNote.optional(),
+      })
+      .strict()
+      .refine((o) => Object.keys(o).length > 0, "변경할 항목이 없습니다"),
+  })
+  .strict();
+export type FeeRuleDeriveBody = z.infer<typeof feeRuleDeriveSchema>;
 
 // ── commerce split rows (products & templates) ──
 const rowBase = { partyTypeId: zId, accountKind: z.enum(values(AccountKind)).nullish(), accountId: zId.nullish() };
@@ -96,11 +153,17 @@ export const contractOverrideSchema = z
       .array(z.object({ payerSide: z.enum(values(FeeSide)), partyTypeId: zId, accountKind: z.enum(values(AccountKind)).nullish(), accountId: zId.nullish(), ratioBp: zBp }).strict())
       .max(50),
     feeAmounts: z.partialRecord(z.enum(values(FeeSide)), zWon).optional(),
+    appliedFeeRuleVersion: z.number().int().min(1).nullish(),
   })
   .strict()
   .transform(
     (o): ContractOverride => ({
       splits: o.splits.map((s) => ({ ...s, accountKind: s.accountKind ?? null, accountId: s.accountId ?? null })),
       feeAmounts: (o.feeAmounts ?? {}) as ContractOverride["feeAmounts"],
+      appliedFeeRuleVersion: o.appliedFeeRuleVersion ?? null,
     }),
   );
+
+/** POST /api/admin/settlement/contracts/:id/override — override null clears it; reason always required */
+export const contractOverrideBodySchema = z.object({ override: z.unknown().nullable(), reason: zReason }).strict();
+export const reasonBodySchema = z.object({ reason: zReason }).strict();

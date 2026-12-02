@@ -2,13 +2,14 @@
  * Contracts (one per inquiry). At creation the fee rule version in force is copied into feeRuleSnapshot; a DB
  * trigger keeps the snapshot frozen. Per-contract exceptions (HANDOFF 3.6 A-5) go into `override` with a
  * mandatory reason; every change is kept in contract_override_history and audit_logs.
- * Fee/split CALCULATION is W4 (not here).
+ * Fee/split calculation: ./contract-settlement.ts (persisted on confirm, rebuilt when the override changes).
  */
 import { writeAudit, toJsonSafe } from "../audit";
 import { ApiError, notFound } from "../errors";
 import { Prisma, type Db, type Role, type Tx } from "../db";
 import { AccountKind, FeeDealKind, PartyResolver } from "../db/generated/enums";
 import { RESOLVER_ACCOUNT_KIND } from "./accounts";
+import { persistContractSettlement, type ContractFeeInputs } from "./contract-settlement";
 import { buildFeeRuleSnapshot, getFeeRuleVersionAt } from "./fee-rules";
 import { loadPartyTypes } from "./party-types";
 import { contractOverrideSchema } from "./schemas";
@@ -22,6 +23,10 @@ export interface CreateContractInput {
   contractAmount?: bigint | null;
   deposit?: bigint | null;
   monthlyRent?: bigint | null;
+  /** 연세 (alternative to monthlyRent) */
+  annualRent?: bigint | null;
+  /** frozen fee calculation inputs (confirmed submissions only) */
+  feeInputs?: ContractFeeInputs | null;
   /** rule version in force at this time (default now) */
   at?: Date;
 }
@@ -86,7 +91,8 @@ export async function createContract(tx: Tx, input: CreateContractInput & { supe
     data: {
       inquiryId: input.inquiryId, currentForInquiryId: input.inquiryId, supersedesId: input.supersedesId ?? null,
       dealKind: input.dealKind, contractAmount: input.contractAmount ?? null, deposit: input.deposit ?? null,
-      monthlyRent: input.monthlyRent ?? null, feeRuleVersionId: version.id, feeRuleSnapshot: snapshot as Prisma.InputJsonValue,
+      monthlyRent: input.monthlyRent ?? null, annualRent: input.annualRent ?? null,
+      feeInputs: input.feeInputs ? (toJsonSafe(input.feeInputs) as Prisma.InputJsonValue) : Prisma.DbNull, feeRuleVersionId: version.id, feeRuleSnapshot: snapshot as Prisma.InputJsonValue,
       payeeSnapshot: payees as unknown as Prisma.InputJsonValue, createdBy: actor.id,
     },
   });
@@ -100,12 +106,15 @@ export async function createContract(tx: Tx, input: CreateContractInput & { supe
 /**
  * Sets (or clears with `override = null`) the per-contract exception. Reason is always required.
  * ADMIN-only: callers must check the "settlement:manage" action.
+ * A confirmed contract's fees / shares are rebuilt in the same transaction (409 PAYOUT_LOCKED once a share is in a
+ * payout). Returns the contract + rebuild warnings.
  */
 export async function setContractOverride(db: Db, contractId: string, overrideBody: unknown | null, reason: string, actor: Actor, ip?: string) {
   const why = (reason ?? "").trim();
   if (!why) throw new ApiError(400, "OVERRIDE_REASON_REQUIRED", "예외 처리 사유를 입력하세요.");
   const contract = await db.contract.findUnique({ where: { id: contractId } });
   if (!contract) throw notFound();
+  if (contract.supersededAt) throw new ApiError(409, "CONTRACT_SUPERSEDED", "대체된 (이력) 계약은 바꿀 수 없습니다.");
   let next: Prisma.InputJsonValue | null = null;
   if (overrideBody !== null) {
     const o = contractOverrideSchema.parse(overrideBody);
@@ -113,6 +122,7 @@ export async function setContractOverride(db: Db, contractId: string, overrideBo
     next = toJsonSafe(o) as Prisma.InputJsonValue;
   }
   const now = new Date();
+  let warnings: string[] = [];
   const updated = await db.$transaction(async (tx) => {
     const u = await tx.contract.update({
       where: { id: contractId },
@@ -124,7 +134,30 @@ export async function setContractOverride(db: Db, contractId: string, overrideBo
       data: { contractId, before: contract.override ?? Prisma.DbNull, after: next ?? Prisma.DbNull, reason: why, changedBy: actor.id, at: now },
     });
     await writeAudit(tx, { actor, action: next === null ? "contract.override.clear" : "contract.override.set", targetType: "contract", targetId: contractId, before: { override: contract.override, reason: contract.overrideReason }, after: { override: next, reason: why }, ip });
+    if (contract.feeInputs) warnings = (await persistContractSettlement(tx, contractId, actor)).warnings;
     return u;
-  });
-  return updated;
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  return Object.assign(updated, { warnings });
+}
+
+/**
+ * "현재 규칙 적용" (ADMIN): the contract keeps its snapshot; the split rows of the version in force NOW for its deal
+ * kind are recorded as the contract override (appliedFeeRuleVersion = that version, reason required) and the shares are
+ * rebuilt. Manual fee amounts of an existing override are kept. 409 RULES_MISSING_IN_CURRENT when the current version
+ * has no rows for the deal kind either.
+ */
+export async function applyCurrentRulesToContract(db: Db, contractId: string, reason: string, actor: Actor, ip?: string) {
+  const contract = await db.contract.findUnique({ where: { id: contractId }, select: { id: true, dealKind: true, override: true } });
+  if (!contract) throw notFound();
+  const v = await getFeeRuleVersionAt(db);
+  if (!v) throw new ApiError(500, "FEE_RULES_MISSING", "적용할 수수료 규칙 버전이 없습니다.");
+  const rows = v.splitRules.filter((s) => s.dealKind === contract.dealKind);
+  if (!rows.length) throw new ApiError(409, "RULES_MISSING_IN_CURRENT", "현재 규칙에도 이 거래 종류의 배분 규칙이 없습니다. 설정에서 먼저 입력하세요.", { dealKind: contract.dealKind, version: v.version });
+  const prev = (contract.override ?? null) as { feeAmounts?: Record<string, string | number> } | null;
+  const body = {
+    splits: rows.map((r) => ({ payerSide: r.payerSide, partyTypeId: r.partyTypeId, ratioBp: r.ratioBp })),
+    feeAmounts: prev?.feeAmounts ?? {},
+    appliedFeeRuleVersion: v.version,
+  };
+  return setContractOverride(db, contractId, body, reason, actor, ip);
 }
