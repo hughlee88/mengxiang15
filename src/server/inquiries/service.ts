@@ -20,6 +20,7 @@ import { parseListingNo } from "../listings/number";
 import { notifyCommerceInquiryCreated, notifyInquiryAssigned, notifyInquiryCreated, overdueWhere, reminderCutoff } from "../notify/service";
 import { CONTENT_TARGET_TYPE, TARGET_CONTENT_TYPE, loadCommerceTarget, supplierUserIds, type CommerceTarget } from "./targets";
 import { hashIp } from "../tracking/ip";
+import { linkSellPhotos, sellPhotoLimits, sellPhotoViews } from "./sell-photos";
 import { isVisitorId, storeCandidates, type StoreCandidate } from "../tracking/scan";
 import {
   allowedTransitions, checkPeople, checkStay, checkTransition, decideAttribution, maskWechat, stayDaysOf, INQUIRY_STATUSES,
@@ -40,6 +41,8 @@ export async function getStoreCandidates(who: { visitorId: string | null; userId
     consentVersion: await getSetting(db, "consent.currentVersion"),
     /** stay rule: stayDays >= listing.terms.minMonths × stayDaysPerMonth */
     stayDaysPerMonth: await getSetting(db, "inquiry.stay.daysPerMonth"),
+    /** 我要卖 photo limits (settings sellRequest.maxPhotos / sellRequest.photoMaxBytes) */
+    sellPhotos: await sellPhotoLimits(db),
   };
 }
 
@@ -47,7 +50,7 @@ export async function getStoreCandidates(who: { visitorId: string | null; userId
 
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "YYYY-MM-DD");
 
-/** 我要卖 (SELL_REQUEST) item description — demo openSell form; no photos (the consultant asks for them on WeChat) */
+/** 我要卖 (SELL_REQUEST) item description — demo openSell form. Photos are uploaded separately (sell-photos.ts → photoTokens). */
 const sellSchema = z
   .object({
     cat: z.enum(SELL_REQUEST_CATEGORIES as unknown as ["living", "luxury"]),
@@ -72,6 +75,8 @@ export const submitSchema = z
     date: ymd.optional().nullable(),
     /** SELL_REQUEST */
     sell: sellSchema.optional().nullable(),
+    /** SELL_REQUEST: tokens from POST /api/public/inquiries/sell-photos (≤ setting sellRequest.maxPhotos, same visitor cookie) */
+    photoTokens: z.array(z.string().max(100)).max(10).optional().nullable(),
     wechatId: z.string().trim().min(1).max(60),
     name: z.string().trim().max(40).optional().nullable(),
     phone: z.string().trim().max(30).regex(/^[0-9+\-\s()]*$/).optional().nullable(),
@@ -146,6 +151,10 @@ export async function submitInquiry(body: unknown, ctx: SubmitCtx, db: Db = getD
     if (content.soldOut) throw new ApiError(409, "SOLD_OUT", "품절된 상품입니다.");
   } else if (b.targetId) throw new ApiError(400, "TARGET_NOT_ALLOWED", "이 문의에는 상품을 지정하지 않습니다.");
   if (b.kind !== "SELL_REQUEST" && b.sell) throw new ApiError(400, "SELL_NOT_ALLOWED", "판매 요청에만 상품 정보를 보냅니다.");
+  const photoTokens = b.photoTokens ?? [];
+  if (b.kind !== "SELL_REQUEST" && photoTokens.length) throw new ApiError(400, "PHOTOS_NOT_ALLOWED", "판매 요청에만 사진을 보냅니다.");
+  const maxPhotos = photoTokens.length ? await getSetting(db, "sellRequest.maxPhotos", now) : 0;
+  if (photoTokens.length > maxPhotos) throw new ApiError(400, "TOO_MANY_PHOTOS", `사진은 최대 ${maxPhotos}장까지 보낼 수 있습니다.`, { maxPhotos });
   if (b.kind !== "TOUR" && b.date) throw new ApiError(400, "DATE_NOT_ALLOWED", "여행 상품 문의에만 날짜를 보냅니다.");
   if (b.kind === "ASK" && !b.message?.trim()) throw new ApiError(400, "MESSAGE_REQUIRED", "문의 내용을 입력하세요.");
   let details: Record<string, string | number | null> | null = null;
@@ -230,6 +239,7 @@ export async function submitInquiry(body: unknown, ctx: SubmitCtx, db: Db = getD
       },
     });
     await tx.inquiryStatusHistory.create({ data: { inquiryId: inq.id, from: null, to: "NEW", changedBy: null, note: "고객 제출", at: now } });
+    if (photoTokens.length) await linkSellPhotos(tx, photoTokens, { visitorId, inquiryId: inq.id, maxPhotos, now });
     await tx.inquiryAttributionChange.create({
       data: { inquiryId: inq.id, fromStoreId: null, toStoreId: decision.storeId, method: decision.method, changedBy: null, reason: `제출 시 귀속 (후보 ${candidates.length}곳)`, at: now },
     });
@@ -437,6 +447,8 @@ async function detailView(db: DbLike, actor: Actor, i: Inquiry, now: Date) {
     message: i.note,
     /** SELL_REQUEST {cat, cond, title, price, defect, desc}; TOUR {date} */
     details: (i.details as Record<string, unknown> | null) ?? null,
+    /** 我要卖 photos — ADMIN only (null for other roles); each image request is PII-logged */
+    sellPhotos: isAdmin && i.kind === "SELL_REQUEST" ? await sellPhotoViews(db, i.id) : null,
     staffMemo: i.staffMemo,
     consentAt: i.consentAt.toISOString(),
     consentVersion: i.consentVersion,

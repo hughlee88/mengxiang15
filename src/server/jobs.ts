@@ -7,6 +7,7 @@ import { getDb, type Db } from "./db";
 import { runInquiryReminders, sendPendingNotifications } from "./notify/service";
 import { runTranslationJobs } from "./translate/jobs";
 import { runMediaJobs } from "./media/pipeline";
+import { cleanupSellPhotos } from "./inquiries/sell-photos";
 
 export interface JobsTick {
   translations: unknown;
@@ -14,6 +15,8 @@ export interface JobsTick {
   notifications: unknown;
   /** video transcoding / photo downscale + thumbnails (src/server/media/pipeline.ts) */
   media: unknown;
+  /** 我要卖 photos never linked to an inquiry, deleted after SELL_PHOTO.UNUSED_RETENTION_MS */
+  sellPhotos: unknown;
   errors: string[];
   ms: number;
 }
@@ -34,11 +37,12 @@ export async function runJobsOnce(db: Db = getDb()): Promise<JobsTick> {
   // reminders before delivery, so a reminder created in this tick is sent in the same tick
   const reminders = await safe("reminders", () => runInquiryReminders({ db }));
   const notifications = await safe("notifications", () => sendPendingNotifications({ db }));
+  const sellPhotos = await safe("sellPhotos", () => cleanupSellPhotos({ db }));
   const media = await safe("media", async () => {
     const r = await runMediaJobs({ db });
     // per-item failures are recorded on the row / audit log; surface them in the tick report too
     for (const e of r.errors) errors.push(`media ${e}`);
     return { videos: r.videos, photos: r.photos };
   });
-  return { translations, reminders, notifications, media, errors, ms: Date.now() - t0 };
+  return { translations, reminders, notifications, sellPhotos, media, errors, ms: Date.now() - t0 };
 }

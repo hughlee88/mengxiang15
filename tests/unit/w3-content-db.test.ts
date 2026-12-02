@@ -179,6 +179,11 @@ d("W3 content — DB", () => {
     expect(await code(svc.content.transitionContent(admin, "SHOP_ITEM", lux.item.id, "approve", undefined, "ip"))).toBe("CONTENT_INCOMPLETE"); // authenticity
     await svc.content.updateContent(admin, "SHOP_ITEM", lux.item.id, { authCertified: true }, "ip");
     expect((await svc.content.transitionContent(admin, "SHOP_ITEM", lux.item.id, "approve", undefined, "ip")).status).toBe("approved");
+    // 공개 중인 명품에서 정품 확인을 끄면 (ADMIN이라도) 승인 대기로 돌아가 고객 화면에서 내려간다
+    expect((await svc.content.updateContent(admin, "SHOP_ITEM", lux.item.id, { authCertified: false }, "ip")).item.status).toBe("pending");
+    expect(await code(svc.pub.getPublicContent("SHOP_ITEM", lux.item.id, "zh-CN"))).toBe("NOT_FOUND");
+    // 공개 중인 생활용품을 정품 확인 없이 명품으로 바꿔도 마찬가지
+    expect((await svc.content.updateContent(admin, "SHOP_ITEM", "seed_shop_x5", { cat: "luxury" }, "ip")).item.status).toBe("pending");
     // public filters
     const used = await svc.pub.listPublicContent("SHOP_ITEM", new URLSearchParams({ lang: "zh-CN", cat: "living", cond: "USED", take: "50" }));
     expect(used.items.length).toBeGreaterThan(0);
@@ -215,7 +220,7 @@ d("W3 content — DB", () => {
     // public tour detail lists its approved products only
     const seedTour = await svc.pub.getPublicContent("TOUR", "seed_tour_1", "zh-CN");
     expect((seedTour as { products: { id: string }[] }).products.map((x) => x.id)).toEqual(["seed_travel_1"]);
-    expect(seedTour).toMatchObject({ agency: { name: "드림 여행사 (예시)" }, contact: { wechatId: "demo_travel_01" } });
+    expect(seedTour).toMatchObject({ agency: { name: "梦想旅行社（示例）" }, contact: { wechatId: "demo_travel_01" } });
     expect(JSON.stringify(seedTour)).not.toContain("bankAccount");
   });
 

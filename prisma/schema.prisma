@@ -807,6 +807,8 @@ model Inquiry {
   /// live contract (see Contract.currentForInquiryId); `contracts` also holds superseded ones
   contract           Contract?                  @relation("InquiryCurrentContract")
   contracts          Contract[]                 @relation("InquiryContracts")
+  /// 我要卖 photos (SELL_REQUEST only; ADMIN-only, never public)
+  sellPhotos         SellRequestPhoto[]
   contractSubmission ContractSubmission?
 
   @@index([status, createdAt])
@@ -1374,6 +1376,10 @@ model TranslationJob {
 model Agency {
   id            String   @id @default(cuid())
   name          String
+  /// 중국어 여행사명 (zh-CN customers). "" → `name`
+  nameZh        String   @default("") @map("name_zh")
+  /// 영어 여행사명 (en customers). "" → nameZh → name
+  nameEn        String   @default("") @map("name_en")
   contactName   String   @default("") @map("contact_name")
   phone         String   @default("")
   wechatId      String   @default("") @map("wechat_id")
@@ -1628,4 +1634,42 @@ model FeatureFlag {
   updatedAt   DateTime @updatedAt @map("updated_at")
 
   @@map("feature_flags")
+}
+
+/// 我要卖 (SELL_REQUEST) photos uploaded anonymously BEFORE the inquiry exists (src/server/inquiries/sell-photos.ts).
+/// The upload returns a one-time token (only its SHA-256 is stored) bound to the visitor cookie; submitting the
+/// inquiry with photoTokens[] links the rows (inquiryId). Files are stored re-encoded (JPEG ≤ 2048 px, metadata
+/// stripped) under private/sell/ — the original upload is never kept. Unlinked rows are deleted by the worker.
+/// Visible to ADMIN only (GET /api/inquiries/:id/sell-photos/:photoId, PII-logged).
+model SellRequestPhoto {
+  id          String    @id
+  /// sha256(token) hex — the token itself is never stored
+  tokenHash   String    @unique @map("token_hash")
+  /// m15_vid cookie of the uploader (the token only works with the same cookie)
+  visitorId   String    @map("visitor_id")
+  /// HMAC of the uploader IP (abuse checks)
+  ipHash      String?   @map("ip_hash")
+  inquiryId   String?   @map("inquiry_id")
+  /// order within the inquiry (0-based, order of photoTokens[])
+  sort        Int?
+  storageKey  String    @map("storage_key")
+  thumbKey    String    @map("thumb_key")
+  /// served type (always image/jpeg)
+  mime        String
+  /// sniffed type of the upload (image/jpeg | image/png | image/webp | image/heic | image/heif)
+  sourceMime  String    @map("source_mime")
+  sizeBytes   Int       @map("size_bytes")
+  width       Int
+  height      Int
+  /// token may be used until then; unlinked rows are deleted after the retention period
+  expiresAt   DateTime  @map("expires_at")
+  linkedAt    DateTime? @map("linked_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  inquiry Inquiry? @relation(fields: [inquiryId], references: [id], onDelete: Restrict)
+
+  @@index([inquiryId, sort])
+  @@index([visitorId, createdAt])
+  @@index([inquiryId, createdAt])
+  @@map("sell_request_photos")
 }

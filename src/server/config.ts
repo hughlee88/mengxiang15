@@ -48,6 +48,28 @@ export const PUBLIC_LIMITS = {
   PAGE_VIEW: { windowMs: 60_000, max: 60 },
   /** QR scans recorded per IP (dedupe per visitor+store is a setting) */
   SCAN_PER_IP: { windowMs: 60_000, max: 30 },
+  /** 我要卖 photo uploads per IP / per visitor cookie (each upload runs ffmpeg) */
+  SELL_PHOTO_PER_IP: { windowMs: 60 * 60_000, max: 30 },
+  SELL_PHOTO_PER_VISITOR: { windowMs: 10 * 60_000, max: 10 },
+} as const;
+
+/**
+ * 我要卖 photo upload (anonymous) — technical bounds. The business limits (max count, max bytes) are the settings
+ * sellRequest.maxPhotos / sellRequest.photoMaxBytes.
+ */
+export const SELL_PHOTO = {
+  /** an upload token can be used in a submission for this long */
+  TOKEN_TTL_MS: 2 * 60 * 60_000,
+  /** unlinked uploads (form abandoned) are deleted by the worker after this long */
+  UNUSED_RETENTION_MS: 24 * 60 * 60_000,
+  /** unlinked uploads one visitor may hold at once (DB check, survives restarts) */
+  MAX_PENDING_PER_VISITOR: 12,
+  /** multipart overhead allowed on top of the file size limit (boundary, part headers) */
+  MULTIPART_SLACK_BYTES: 64 * 1024,
+  /** photos processed at the same time per app instance (ffmpeg is CPU heavy) */
+  MAX_CONCURRENT: 2,
+  /** rows deleted per worker tick */
+  CLEANUP_BATCH: 200,
 } as const;
 
 /** Notification outbox delivery (technical retry policy). */

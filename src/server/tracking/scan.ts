@@ -4,6 +4,7 @@
  * so the redirect is not slowed by the DB write. Only ACTIVE stores are recorded; the same visitor + store is recorded
  * once per `scan.dedupe.minutes`. Customers who log in / register get their visitor's scans linked to their account.
  */
+import { localizedName } from "@/lib/localized-name";
 import { getDb, type Db, type Tx } from "../db";
 import { hashToken } from "../auth/session";
 import { getSetting } from "../settings";
@@ -123,11 +124,7 @@ export interface StoreCandidate {
  * Customer-facing store name: zh-CN → nameZh (fallback Korean name); en → nameEn → nameZh → name; ko → name.
  */
 export function storeDisplayName(s: { name: string; nameZh?: string | null; nameEn?: string | null }, lang: string = "zh-CN"): string {
-  const zh = s.nameZh?.trim();
-  const en = s.nameEn?.trim();
-  if (lang === "ko") return s.name;
-  if (lang === "en") return en || zh || s.name;
-  return zh || s.name;
+  return localizedName(s, lang);
 }
 
 export function publicStorePhotoUrl(s: { id: string; photoKey: string | null; updatedAt: Date }): string | null {

@@ -3,6 +3,7 @@
  * (requested → zh-CN; ko original for ko). Never returns unreviewed machine text or seller / staff fields.
  */
 import { z } from "zod";
+import { localizedName } from "@/lib/localized-name";
 import type { ContentType } from "@/lib/content-fields";
 import { DEFAULT_LANG, LANGS, fallbackOrder, toDbLang, type ApiLang } from "@/lib/lang";
 import { notFound } from "../errors";
@@ -30,11 +31,12 @@ async function idsWithText(db: Db, type: ContentType, lang: ApiLang): Promise<st
   return [...new Set(rows.map((r) => r.ownerId))];
 }
 
-async function ctxFor(db: Db, items: ContentFull[]): Promise<PublicCtx> {
+/** agency names in the customer language (zh-CN → nameZh; en → nameEn → nameZh; fallback Korean name) */
+async function ctxFor(db: Db, items: ContentFull[], lang: ApiLang): Promise<PublicCtx> {
   const ids = [...new Set(items.map((c) => c.row.agencyId).filter((x): x is string => !!x))];
   if (!ids.length) return {};
-  const agencies = await db.agency.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } });
-  return { agencies: new Map(agencies.map((a) => [a.id, { name: a.name }])) };
+  const agencies = await db.agency.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, nameZh: true, nameEn: true } });
+  return { agencies: new Map(agencies.map((a) => [a.id, { name: localizedName(a, lang) }])) };
 }
 
 /** GET /api/public/{shop|tours|travel-products|partners} */
@@ -58,7 +60,7 @@ export async function listPublicContent(type: ContentType, sp: URLSearchParams, 
   });
   const page = rows.slice(0, take);
   const full = await loadMany(db, type, page);
-  const ctx = await ctxFor(db, full);
+  const ctx = await ctxFor(db, full, q.lang);
   return { items: full.map((c) => toPublicContentCard(c, q.lang, ctx)).filter(Boolean), nextCursor: rows.length > take ? page[page.length - 1]!.id : null };
 }
 
@@ -74,7 +76,7 @@ export async function getPublicContent(type: ContentType, id: string, langRaw: s
     products = await loadMany(db, "TRAVEL_PRODUCT", rows as never);
     extraRows.push(...products);
   }
-  const ctx = await ctxFor(db, [c, ...extraRows]);
+  const ctx = await ctxFor(db, [c, ...extraRows], lang);
   const out = toPublicContent(c, lang, ctx);
   if (!out) throw notFound();
   if (type === "TRAVEL_PRODUCT" && c.row.tourId) {

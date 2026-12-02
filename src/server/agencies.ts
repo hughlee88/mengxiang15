@@ -11,6 +11,10 @@ import type { Actor } from "./rbac/ownership";
 
 const fields = {
   name: z.string().trim().min(1).max(80),
+  /** 중국어 여행사명 (customers zh-CN) — "" = Korean name */
+  nameZh: z.string().trim().max(80),
+  /** 영어 여행사명 (customers en) — "" = nameZh → name */
+  nameEn: z.string().trim().max(80),
   contactName: z.string().trim().max(60),
   phone: z.string().trim().max(30).regex(/^[0-9+\-\s()]*$/, "전화번호 형식"),
   wechatId: z.string().trim().max(40).regex(/^[A-Za-z0-9_\-.+@]*$/, "위챗 ID 형식"),
@@ -31,7 +35,7 @@ const mask = (v: string, keep = 4) => {
 };
 
 function listView(a: Agency) {
-  return { id: a.id, name: a.name, active: a.active, contactName: a.contactName ? a.contactName.slice(0, 1) + "*" : "", phoneMasked: mask(a.phone), createdAt: a.createdAt.toISOString(), updatedAt: a.updatedAt.toISOString() };
+  return { id: a.id, name: a.name, nameZh: a.nameZh, nameEn: a.nameEn, active: a.active, contactName: a.contactName ? a.contactName.slice(0, 1) + "*" : "", phoneMasked: mask(a.phone), createdAt: a.createdAt.toISOString(), updatedAt: a.updatedAt.toISOString() };
 }
 
 function fullView(a: Agency, users: { id: string; email: string | null; name: string | null; status: string }[]) {

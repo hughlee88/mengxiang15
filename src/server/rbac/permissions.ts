@@ -42,6 +42,8 @@ export const ACTIONS = [
   "inquiry:update",
   "inquiry:assign",
   "inquiry:attribution_override",
+  /** 我要卖 photos attached by the customer (2026-12-02: ADMIN only, PII-logged) */
+  "inquiry:sell_photos",
   // contract records (broker submits, ADMIN confirms → fee rule snapshot)
   "contract:read",
   "contract:submit",

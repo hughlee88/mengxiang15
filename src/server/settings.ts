@@ -43,6 +43,10 @@ export const SETTING_SCHEMAS = {
   "inquiry.stay.daysPerMonth": z.number().int().min(1).max(31),
   /** 알림 채널 켜기/끄기 (예: 알림톡 템플릿 심사 전에는 ["EMAIL"]) */
   "notify.channels": z.array(z.enum(["EMAIL", "KAKAO"])).max(2),
+  /** 我要卖 (SELL_REQUEST) 첨부 사진 최대 장수 (0 = 사진 받지 않음) — initial 3 (migration agency_names_sell_photos) */
+  "sellRequest.maxPhotos": z.number().int().min(0).max(10),
+  /** 我要卖 사진 1장 최대 크기 (bytes) — initial 10 MiB; hard ceiling 30 MiB (anonymous upload, processed in-request) */
+  "sellRequest.photoMaxBytes": z.number().int().positive().max(30 * 1024 ** 2),
 } as const;
 
 export type SettingKey = keyof typeof SETTING_SCHEMAS;

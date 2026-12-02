@@ -22,6 +22,9 @@ export const INQUIRY_KEYS = [
   "sell.intro", "sell.cat", "sell.cond", "sell.itemTitle", "sell.price", "sell.defect", "sell.defectPh", "sell.desc", "sell.descPh", "sell.luxuryNote",
   "shop.cat.living", "shop.cat.luxury", "shop.cond.USED", "shop.cond.NEW",
   "inq.err.SELL_TITLE_REQUIRED", "inq.err.SELL_PRICE_REQUIRED", "inq.err.DEFECT_REQUIRED",
+  "sell.photos", "sell.photosHint", "sell.photoAdd", "sell.photoAlt", "sell.photoRemove", "sell.photoUploading", "sell.photoFailed",
+  "inq.err.PHOTO_UPLOADING", "inq.err.PHOTO_FAILED", "inq.err.PHOTO_TOO_LARGE", "inq.err.PHOTO_TYPE", "inq.err.PHOTO_UNREADABLE",
+  "inq.err.PHOTO_UNAVAILABLE", "inq.err.PHOTO_TOKEN_INVALID", "inq.err.TOO_MANY_PHOTOS",
   "detail.extraOk", "detail.extraNo", "detail.penalty", "auth.wechatIdHint",
   "err.RATE_LIMITED", "err.WECHAT_ID_FORMAT", "err.VALIDATION", "err.BAD_ORIGIN", "err.NETWORK", "err.UNKNOWN",
 ] as const satisfies readonly MsgKey[];

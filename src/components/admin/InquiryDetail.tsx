@@ -45,8 +45,13 @@ function CopyText({ value, label }: { value: string; label: string }) {
 const SELL_CAT_KO: Record<string, string> = { living: "생활용품", luxury: "명품" };
 const COND_KO: Record<string, string> = { NEW: "새 상품", USED: "중고" };
 
-/** 중고 판매 요청 (SELL_REQUEST) item fields — photos come later on WeChat */
-function SellDetails({ x }: { x: Record<string, unknown> }) {
+type SellPhotos = Detail["sellPhotos"];
+
+/**
+ * 중고 판매 요청 (SELL_REQUEST) item fields + customer photos. Photos are returned to ADMIN only (null otherwise);
+ * every thumbnail / full image request is written to the PII access log by the server.
+ */
+function SellDetails({ x, photos }: { x: Record<string, unknown>; photos: SellPhotos }) {
   const str = (v: unknown) => (typeof v === "string" && v.trim() ? v : null);
   return (
     <>
@@ -60,7 +65,25 @@ function SellDetails({ x }: { x: Record<string, unknown> }) {
       <dt>상품 설명</dt>
       <dd style={{ whiteSpace: "pre-wrap" }}>{str(x.desc) ?? <span className="fine">없음</span>}</dd>
       <dt>사진</dt>
-      <dd className="fine">고객이 위챗으로 보냅니다 (양식에서 받지 않음)</dd>
+      <dd>
+        {photos === null ? (
+          <span className="fine">운영자만 볼 수 있습니다</span>
+        ) : photos.length === 0 ? (
+          <span className="fine">첨부 없음 (위챗으로 받을 수 있음)</span>
+        ) : (
+          <>
+            <div className="sellph-adm">
+              {photos.map((p, i) => (
+                <a key={p.id} href={p.url} target="_blank" rel="noopener noreferrer" title={`사진 ${i + 1} 원본 크기로 열기 (${p.width}×${p.height})`}>
+                  {/* eslint-disable-next-line @next/next/no-img-element -- private ADMIN-only endpoint (cookie auth, no-store) */}
+                  <img src={p.thumbUrl} alt={`판매 상품 사진 ${i + 1}`} loading="lazy" decoding="async" />
+                </a>
+              ))}
+            </div>
+            <span className="fine">누르면 새 창에서 크게 열립니다. 비공개 사진이며 열람 기록이 남습니다.</span>
+          </>
+        )}
+      </dd>
     </>
   );
 }
@@ -217,7 +240,7 @@ export function InquiryDetail({ id }: { id: string }) {
             ) : null}
             <dt>인원</dt>
             <dd>{d.people ? `${d.people}명` : "—"} {d.overPeople && <span className="bd miss">권장 인원 초과 · 추가 요금 안내 확인함</span>}</dd>
-            {d.kind === "SELL_REQUEST" && d.details && <SellDetails x={d.details} />}
+            {d.kind === "SELL_REQUEST" && d.details && <SellDetails x={d.details} photos={d.sellPhotos} />}
             {d.kind === "LAND_REPORT" && (
               <>
                 <dt>요청</dt>

@@ -4,11 +4,12 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import type { Locale } from "@/i18n";
 import type { InquiryKind, InquiryStrings, InquiryTerms, TourLimits } from "./inquiry-keys";
+import { SellPhotoPicker, type SellPhoto, type SellPhotoLimits } from "./SellPhotoPicker";
 
 type Kind = InquiryKind;
 interface Candidate { id: string; code: string; name: string; photoUrl: string | null }
-interface Cfg { candidates: Candidate[]; mode: "NONE" | "AUTO" | "CHOICE"; consentVersion: string; stayDaysPerMonth: number }
-type Field = "wechatId" | "moveIn" | "stay" | "people" | "message" | "store" | "consent" | "date" | "sellTitle" | "sellPrice" | "sellDefect";
+interface Cfg { candidates: Candidate[]; mode: "NONE" | "AUTO" | "CHOICE"; consentVersion: string; stayDaysPerMonth: number; sellPhotos?: SellPhotoLimits }
+type Field = "wechatId" | "moveIn" | "stay" | "people" | "message" | "store" | "consent" | "date" | "sellTitle" | "sellPrice" | "sellDefect" | "sellPhotos";
 
 /** same rule as the server (auth/service WECHAT_ID_RE) — the server re-checks */
 const WECHAT_RE = /^[A-Za-z0-9_\-.+@]{3,40}$/;
@@ -43,8 +44,8 @@ async function getData<T>(path: string): Promise<T | null> {
  *  - store choice: shown only when the visitor scanned ≥ 2 stores (mode CHOICE), no default — the customer must pick
  *  - SHOP / AD / LAND_REPORT: targetId (content) or listingId (land) + optional message
  *  - TOUR (travel product): date (today or later) + people within minPeople … capacity
- *  - SELL_REQUEST (我要卖): category, condition, name, price, defect (required for used items), description — no
- *    photos (the consultant asks for them on WeChat)
+ *  - SELL_REQUEST (我要卖): category, condition, name, price, defect (required for used items), description, optional
+ *    photos (≤ cfg.sellPhotos.maxPhotos, uploaded on pick → photoTokens; visible to platform staff only)
  */
 export function InquiryForm({
   kind, listingId, targetId, locale, s, terms, tour, onClose, backHref,
@@ -74,6 +75,7 @@ export function InquiryForm({
   const [message, setMessage] = useState("");
   const [date, setDate] = useState("");
   const [sell, setSell] = useState({ cat: "living", cond: "USED", title: "", price: "", defect: "", desc: "" });
+  const [photos, setPhotos] = useState<SellPhoto[]>([]);
   const [storeId, setStoreId] = useState<string | null>(null);
   const [consent, setConsent] = useState(false);
   const [consentOpen, setConsentOpen] = useState(false);
@@ -180,6 +182,8 @@ export function InquiryForm({
       if (!sell.title.trim()) return fail(s["inq.err.SELL_TITLE_REQUIRED"], "sellTitle");
       if (!/^\d{1,10}$/.test(sell.price.trim()) || Number(sell.price) < 1) return fail(s["inq.err.SELL_PRICE_REQUIRED"], "sellPrice");
       if (sell.cond === "USED" && !sell.defect.trim()) return fail(s["inq.err.DEFECT_REQUIRED"], "sellDefect");
+      if (photos.some((p) => p.status === "uploading")) return fail(s["inq.err.PHOTO_UPLOADING"], "sellPhotos");
+      if (photos.some((p) => p.status === "error")) return fail(s["inq.err.PHOTO_FAILED"], "sellPhotos");
     }
     if (kind === "ASK" && !message.trim()) return fail(s["inq.err.MESSAGE_REQUIRED"], "message");
     if (cfg.mode === "CHOICE" && !storeId) return fail(s["inq.err.STORE_CHOICE_REQUIRED"], "store");
@@ -207,6 +211,7 @@ export function InquiryForm({
         cat: sell.cat, cond: sell.cond, title: sell.title.trim(), price: Number(sell.price.trim()),
         defect: sell.defect.trim() || null, desc: sell.desc.trim() || null,
       };
+    if (isSell && photos.length) body.photoTokens = photos.map((p) => p.token).filter((t): t is string => !!t);
     if (rent) {
       body.moveIn = moveIn;
       body[stayUnit === "months" ? "stayMonths" : "stayDays"] = stayNum;
@@ -287,6 +292,13 @@ export function InquiryForm({
         return fail(s["inq.err.DEFECT_REQUIRED"], "sellDefect");
       case "SELL_REQUIRED":
         return fail(s["inq.err.SELL_TITLE_REQUIRED"], "sellTitle");
+      case "PHOTO_TOKEN_INVALID":
+      case "PHOTO_TOKEN_DUPLICATE":
+        // the uploads are no longer usable: mark them so the customer removes and re-adds them
+        setPhotos((ps) => ps.map((p) => ({ ...p, status: "error", token: null, error: s["inq.err.PHOTO_TOKEN_INVALID"] })));
+        return fail(s["inq.err.PHOTO_TOKEN_INVALID"], "sellPhotos");
+      case "TOO_MANY_PHOTOS":
+        return fail(fill(s["inq.err.TOO_MANY_PHOTOS"], { n: Number(d.maxPhotos ?? cfg?.sellPhotos?.maxPhotos ?? 0) }), "sellPhotos");
       case "RATE_LIMITED":
         return fail(s["err.RATE_LIMITED"]);
       case "BAD_ORIGIN":
@@ -433,6 +445,7 @@ export function InquiryForm({
             {s["sell.desc"]}
             <textarea name="sellDesc" rows={3} maxLength={300} placeholder={s["sell.descPh"]} value={sell.desc} onChange={(e) => setSell({ ...sell, desc: e.target.value })} />
           </label>
+          {cfg?.sellPhotos && <SellPhotoPicker s={s} limits={cfg.sellPhotos} photos={photos} setPhotos={setPhotos} invalid={inv("sellPhotos")} />}
         </>
       )}
 

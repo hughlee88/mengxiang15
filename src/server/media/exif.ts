@@ -73,3 +73,60 @@ export function exifOrientationSegment(o: Orientation): Uint8Array {
   const len = payload.length + 2;
   return new Uint8Array([0xff, 0xe1, len >> 8, len & 0xff, ...payload]);
 }
+
+/**
+ * Removes every metadata segment from a baseline/progressive JPEG: APP1–APP15 (EXIF incl. GPS, XMP, ICC, maker
+ * notes, Photoshop IRB …) and COM comments. APP0 (JFIF) and all image segments are kept; the entropy-coded data
+ * after SOS is copied unchanged. Returns null when the bytes are not a well-formed JPEG header (callers reject it).
+ */
+export function stripJpegMetadata(b: Uint8Array): Uint8Array | null {
+  if (b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) return null;
+  const parts: Uint8Array[] = [b.subarray(0, 2)];
+  let i = 2;
+  while (i + 4 <= b.length) {
+    if (b[i] !== 0xff) return null;
+    const marker = b[i + 1];
+    if (marker === 0xff) {
+      i += 1; // fill byte
+      continue;
+    }
+    if (marker === 0xd9) {
+      parts.push(b.subarray(i, i + 2));
+      i += 2;
+      break;
+    }
+    const len = (b[i + 2] << 8) | b[i + 3];
+    if (len < 2 || i + 2 + len > b.length) return null;
+    const seg = b.subarray(i, i + 2 + len);
+    if (marker === 0xda) {
+      // start of scan: keep the rest of the file as-is
+      parts.push(b.subarray(i));
+      i = b.length;
+      break;
+    }
+    if (!((marker >= 0xe1 && marker <= 0xef) || marker === 0xfe)) parts.push(seg);
+    i += 2 + len;
+  }
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+}
+
+/** markers of the metadata segments (APP1–APP15, COM) before the image data — empty when the JPEG carries none */
+export function jpegMetadataMarkers(b: Uint8Array): number[] {
+  const found: number[] = [];
+  if (b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) return found;
+  let i = 2;
+  while (i + 4 <= b.length && b[i] === 0xff) {
+    const marker = b[i + 1];
+    if (marker === 0xda || marker === 0xd9) break;
+    const len = (b[i + 2] << 8) | b[i + 3];
+    if ((marker >= 0xe1 && marker <= 0xef) || marker === 0xfe) found.push(marker);
+    i += 2 + len;
+  }
+  return found;
+}

@@ -249,7 +249,14 @@ export async function updateContent(actor: Actor, type: ContentType, id: string,
   }
   if (!Object.keys(data).length && !koChanged) return { item: toStaffContent(c!, actor.role), warnings: [] as string[] };
 
-  const nextStatus = contentStatusAfterEdit(actor.role, cur.status);
+  let nextStatus = contentStatusAfterEdit(actor.role, cur.status);
+  // 명품은 정품 확인이 있어야만 공개된다(사업자 결정). 공개 중인 명품에서 정품 확인을 끄거나,
+  // 정품 확인 없이 명품으로 바꾸면 누가 수정했든 승인 대기로 되돌린다.
+  if (type === "SHOP_ITEM" && (nextStatus === "approved" || nextStatus === "hidden")) {
+    const cat = (data.cat as string | undefined) ?? cur.cat;
+    const certified = (data.authCertified as boolean | undefined) ?? cur.authCertified;
+    if (cat === "luxury" && !certified) nextStatus = "pending";
+  }
   if (nextStatus !== cur.status) Object.assign(data, { status: nextStatus, submittedAt: new Date(), approvedAt: null, approvedBy: null });
   data.updatedBy = actor.id;
 

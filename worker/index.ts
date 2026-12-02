@@ -3,7 +3,7 @@
  *   dev:  npm run worker                      (tsx, reads .env)
  *   prod: npm run build:worker → node dist/worker.js
  * Every WORKER_INTERVAL_MS (default 30 s, allowed 5–300 s) it runs one tick: machine-translation jobs, 15-minute
- * inquiry reminders, notification outbox delivery, media processing (video transcode + poster, photo downscale +
+ * inquiry reminders, notification outbox delivery, cleanup of unsubmitted 我要卖 photos (24 h), media processing (video transcode + poster, photo downscale +
  * thumbnails; src/server/jobs.ts). Several workers may run in parallel — every job claims its rows atomically
  * (media: per-row advisory lock). SIGTERM / SIGINT finish the current tick and exit.
  */
@@ -37,8 +37,8 @@ process.on("SIGINT", () => stop("SIGINT"));
 
 async function tick() {
   const r = await runJobsOnce();
-  const busy = JSON.stringify([r.translations, r.reminders, r.notifications, r.media]);
-  if (r.errors.length || /"(claimed|reminded|sent|processed|failed|retry)":[1-9]/.test(busy)) console.log(`[worker] tick ${r.ms}ms`, busy, r.errors.length ? r.errors : "");
+  const busy = JSON.stringify([r.translations, r.reminders, r.notifications, r.sellPhotos, r.media]);
+  if (r.errors.length || /"(claimed|reminded|sent|processed|failed|retry|deleted)":[1-9]/.test(busy)) console.log(`[worker] tick ${r.ms}ms`, busy, r.errors.length ? r.errors : "");
 }
 
 async function main() {

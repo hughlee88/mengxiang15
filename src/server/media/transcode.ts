@@ -205,10 +205,11 @@ async function heifToJpeg(input: string, workDir: string): Promise<string> {
 
 /**
  * Downscale / convert / thumbnail one photo. `mime` is the sniffed type; `forceReencode` re-encodes even a small web
- * photo (e.g. a raw original over the photo byte limit). Throws MediaProcessError (DECODE_FAILED when
+ * photo (e.g. a raw original over the photo byte limit); `jpegOnly` makes the display file JPEG whatever the source
+ * (with forceReencode: every upload is re-encoded and its metadata dropped). Throws MediaProcessError (DECODE_FAILED when
  * no installed tool can read it) or ToolMissingError (ffmpeg missing).
  */
-export async function processPhotoFile(input: string, mime: string, workDir: string, opts: { forceReencode?: boolean } = {}): Promise<PhotoResult> {
+export async function processPhotoFile(input: string, mime: string, workDir: string, opts: { forceReencode?: boolean; jpegOnly?: boolean } = {}): Promise<PhotoResult> {
   const isHeif = mime === "image/heic" || mime === "image/heif";
   let src = input;
   let probe = await probeFile(src);
@@ -243,7 +244,7 @@ export async function processPhotoFile(input: string, mime: string, workDir: str
   let width = w0;
   let height = h0;
   if (needsDisplay) {
-    const outMime = mime === "image/webp" ? "image/webp" : mime === "image/png" ? "image/png" : "image/jpeg";
+    const outMime = opts.jpegOnly ? "image/jpeg" : mime === "image/webp" ? "image/webp" : mime === "image/png" ? "image/png" : "image/jpeg";
     const ext = outMime === "image/webp" ? "webp" : outMime === "image/png" ? "png" : "jpg";
     const file = path.join(workDir, `display.${ext}`);
     await runTool(ffmpegBin(), photoArgs(src, file, [...orient, photoScaleFilter()], encodeArgs(outMime), noAutorotate), { timeoutMs: P.TIMEOUT_MS, tool: "ffmpeg" });
