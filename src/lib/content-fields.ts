@@ -26,7 +26,7 @@ type Label = { ko: string; zh: string; en: string };
 export type ShopCategory = "luxury" | "living" | "special";
 /** demo SHOPCAT */
 export const SHOP_CATEGORIES: Record<ShopCategory, Label> = {
-  luxury: { ko: "명품", zh: "名品", en: "Luxury" },
+  luxury: { ko: "명품", zh: "奢侈品", en: "Luxury" },
   living: { ko: "생활용품", zh: "生活用品", en: "Daily goods" },
   special: { ko: "SPECIAL OFFER", zh: "SPECIAL OFFER", en: "SPECIAL OFFER" },
 };
@@ -55,7 +55,7 @@ export const PARTNER_AREAS: Record<string, Label> = {
 
 export const PARTNER_CATEGORIES: Record<string, Label> = {
   food: { ko: "음식점", zh: "餐饮", en: "Restaurant" },
-  exchange: { ko: "환전", zh: "换钱", en: "Currency exchange" },
+  exchange: { ko: "환전", zh: "外币兑换", en: "Currency exchange" },
   beauty: { ko: "미용", zh: "美容", en: "Beauty" },
   shopping: { ko: "쇼핑", zh: "购物", en: "Shopping" },
   service: { ko: "생활 서비스", zh: "生活服务", en: "Services" },

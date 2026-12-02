@@ -175,7 +175,7 @@ const E = (key: string, ko: string, type: "n" | "t"): EstFieldDef => ({ key, ko,
 const EST_ZH: Record<string, string> = {
   km: "到梦想大厦距离", min: "车程", nearby: "周边行情", official: "公示价格", appraisal: "评估价格", landArea: "土地面积",
   zoning: "城市规划用途地域·地区", bNearby: "建筑物周边行情", bOfficial: "建筑物公示价格", bAppraisal: "建筑物评估价格",
-  lNearby: "土地周边行情", lOfficial: "土地公示价格", lAppraisal: "土地评估价格", lot: "地号",
+  lNearby: "土地周边行情", lOfficial: "土地公示价格", lAppraisal: "土地评估价格", lot: "地块编号",
 };
 
 /** 부동산 추가 항목 — demo EST */
