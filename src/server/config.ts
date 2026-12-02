@@ -105,6 +105,9 @@ export const MEDIA_PROCESS = {
     PRESET: "veryfast",
     /** H.264 constant rate factor (lower = better/larger) */
     CRF: 26,
+    /** bitrate ceiling so real phone footage stays small on roaming networks (China-access check) */
+    MAXRATE: "1500k",
+    BUFSIZE: "3000k",
     PROFILE: "high",
     /** frame rate cap (phones record 60 fps) */
     MAX_FPS: 30,
@@ -120,8 +123,9 @@ export const MEDIA_PROCESS = {
     BATCH: 1,
   },
   PHOTO: {
-    /** photos whose long side is larger are downscaled (JPEG/WebP re-encoded, PNG stays PNG) */
-    MAX_LONG: 2048,
+    /** photos whose long side is larger are downscaled (JPEG/WebP re-encoded, PNG stays PNG).
+     *  1280 px covers a 430 px-wide phone screen at 3x density; was 2048 (China-access check: first slide too heavy). */
+    MAX_LONG: 1280,
     JPEG_QSCALE: 4,
     WEBP_QUALITY: 85,
     /** feed / carousel thumbnail (thumbKey) */

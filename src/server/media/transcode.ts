@@ -66,7 +66,7 @@ export function videoArgs(input: string, output: string, plan: VideoPlan, probe:
     "-map", "0:v:0",
     ...(probe.hasAudio ? ["-map", "0:a:0"] : []),
     "-vf", vf.join(","),
-    "-c:v", V.CODEC, "-preset", V.PRESET, "-crf", String(V.CRF), "-profile:v", V.PROFILE, "-pix_fmt", "yuv420p",
+    "-c:v", V.CODEC, "-preset", V.PRESET, "-crf", String(V.CRF), "-maxrate", V.MAXRATE, "-bufsize", V.BUFSIZE, "-profile:v", V.PROFILE, "-pix_fmt", "yuv420p",
     ...(probe.hasAudio ? ["-c:a", "aac", "-b:a", V.AUDIO_BITRATE, "-ac", String(V.AUDIO_CHANNELS)] : ["-an"]),
     "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
     "-movflags", "+faststart",

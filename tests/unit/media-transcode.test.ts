@@ -214,12 +214,12 @@ dff("media processing with ffmpeg", () => {
     await expect(transcodeVideo(f, w, { maxSeconds: 40, trim: { allowed: false } })).rejects.toMatchObject({ code: "PROBE_FAILED" });
   });
 
-  it("photo 3000×2000 JPEG → 2048×1365 JPEG + 480 px thumb; small photo served as-is (thumb only)", async () => {
+  it("photo 3000×2000 JPEG → 1280×853 JPEG + 480 px thumb; small photo served as-is (thumb only)", async () => {
     const w = await sub("photo");
     const big = gen(path.join(w, "big.jpg"), ["-f", "lavfi", "-i", "testsrc=size=3000x2000", "-frames:v", "1"]);
     const r = await processPhotoFile(big, "image/jpeg", w);
     expect(r.display).toMatchObject({ mime: "image/jpeg", ext: "jpg" });
-    expect(r).toMatchObject({ width: 2048, height: 1365 });
+    expect(r).toMatchObject({ width: 1280, height: 853 });
     expect((await probeFile(r.thumb))?.width).toBe(MEDIA_PROCESS.PHOTO.THUMB_MAX_WIDTH);
     expect(r.display!.sizeBytes).toBeLessThan((await stat(big)).size * 2);
     const w2 = await sub("small");
@@ -242,7 +242,7 @@ dff("media processing with ffmpeg", () => {
     await writeFile(f, withExif.subarray(0, plain.length + seg.length));
     const r = await processPhotoFile(f, "image/jpeg", w);
     expect(r.orientation).toBe(6);
-    expect(r).toMatchObject({ width: 1365, height: 2048 });
+    expect(r).toMatchObject({ width: 853, height: 1280 });
     const t = await probeFile(r.thumb);
     expect(t!.height!).toBeGreaterThan(t!.width!);
     // small rotated photo: original kept (browsers apply EXIF), thumb still rotated
@@ -263,7 +263,7 @@ dff("media processing with ffmpeg", () => {
     const webp = gen(path.join(w, "a.webp"), ["-f", "lavfi", "-i", "testsrc=size=2600x1000", "-frames:v", "1", "-c:v", "libwebp"]);
     const r = await processPhotoFile(webp, "image/webp", await sub("webp"));
     expect(r.display).toMatchObject({ mime: "image/webp" });
-    expect(r).toMatchObject({ width: 2048 });
+    expect(r).toMatchObject({ width: 1280 });
     const small = gen(path.join(w, "s.jpg"), ["-f", "lavfi", "-i", "testsrc=size=640x480", "-frames:v", "1"]);
     expect((await processPhotoFile(small, "image/jpeg", await sub("force"), { forceReencode: true })).display).toMatchObject({ mime: "image/jpeg" });
   }, 15_000);
@@ -278,13 +278,13 @@ dff("media processing with ffmpeg", () => {
   // HEIC: ffmpeg 6.1 (dev) / 5.1 (Debian bookworm image) cannot decode HEIF stills and cannot encode a HEIC test file;
   // the pipeline falls back to libheif's heif-convert. Runs only where heif-enc + heif-convert exist.
   const heif = has("heif-enc") && has("heif-convert") ? it : it.skip;
-  heif("HEIC → JPEG ≤ 2048 px (via ffmpeg ≥ 7.1 or heif-convert)", async () => {
+  heif("HEIC → JPEG ≤ 1280 px (via ffmpeg ≥ 7.1 or heif-convert)", async () => {
     const w = await sub("heic");
     const png = gen(path.join(w, "a.png"), ["-f", "lavfi", "-i", "testsrc=size=3000x2000", "-frames:v", "1"]);
     const heic = path.join(w, "a.heic");
     execFileSync("heif-enc", ["-q", "60", "-o", heic, png]);
     const r = await processPhotoFile(heic, "image/heic", w);
     expect(r.display).toMatchObject({ mime: "image/jpeg", ext: "jpg" });
-    expect(Math.max(r.width, r.height)).toBe(2048);
+    expect(Math.max(r.width, r.height)).toBe(1280);
   }, 20_000);
 });

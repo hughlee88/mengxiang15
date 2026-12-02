@@ -14,6 +14,33 @@ export interface SellPhoto {
   error: string | null;
 }
 
+/** Shrink JPEG/PNG/WebP in the browser before upload (long side ≤ 2048, JPEG 0.85) so roaming customers
+ *  don't send 10 MB originals. Canvas re-encoding also drops EXIF (GPS); the server strips metadata anyway.
+ *  HEIC and anything the browser can't decode is sent as-is (the server converts it). */
+const SHRINK_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const SHRINK_MAX = 2048;
+const SHRINK_MIN_BYTES = 600 * 1024;
+async function shrinkPhoto(file: File): Promise<Blob> {
+  if (!SHRINK_TYPES.has(file.type) || file.size < SHRINK_MIN_BYTES || typeof createImageBitmap !== "function") return file;
+  try {
+    const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+    const k = Math.min(1, SHRINK_MAX / Math.max(bmp.width, bmp.height));
+    const w = Math.max(1, Math.round(bmp.width * k));
+    const h = Math.max(1, Math.round(bmp.height * k));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return file;
+    ctx.drawImage(bmp, 0, 0, w, h);
+    bmp.close();
+    const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/jpeg", 0.85));
+    return blob && blob.size < file.size ? blob : file;
+  } catch {
+    return file;
+  }
+}
+
 export interface SellPhotoLimits {
   maxPhotos: number;
   maxBytes: number;
@@ -74,9 +101,14 @@ export function SellPhotoPicker({
 
   const patch = (key: string, v: Partial<SellPhoto>) => setPhotos((ps) => ps.map((p) => (p.key === key ? { ...p, ...v } : p)));
 
-  function upload(key: string, file: File) {
+  async function upload(key: string, original: File) {
+    const file = await shrinkPhoto(original);
+    if (file.size > limits.maxBytes) {
+      patch(key, { status: "error", error: uploadError(s, "FILE_TOO_LARGE", mb) });
+      return;
+    }
     const fd = new FormData();
-    fd.append("file", file);
+    fd.append("file", file, file === original ? original.name : original.name.replace(/\.[^.]+$/, "") + ".jpg");
     const xhr = new XMLHttpRequest();
     xhrs.current.set(key, xhr);
     xhr.open("POST", "/api/public/inquiries/sell-photos");
@@ -111,11 +143,11 @@ export function SellPhotoPicker({
       const preview = URL.createObjectURL(file);
       previews.current.add(preview);
       // checked again on the server (magic bytes / setting) — this only saves a pointless upload
-      const tooBig = file.size > limits.maxBytes;
+      const tooBig = file.size > limits.maxBytes && !SHRINK_TYPES.has(file.type);
       return { file, p: { key, preview, status: tooBig ? "error" : "uploading", pct: 0, token: null, error: tooBig ? uploadError(s, "FILE_TOO_LARGE", mb) : null } };
     });
     setPhotos((ps) => [...ps, ...added.map((a) => a.p)]);
-    for (const a of added) if (a.p.status === "uploading") upload(a.p.key, a.file);
+    for (const a of added) if (a.p.status === "uploading") void upload(a.p.key, a.file);
     if (input.current) input.current.value = "";
   }
 

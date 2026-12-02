@@ -142,11 +142,11 @@ d("media pipeline — DB", () => {
     expect(await publicMediaIds()).toContain(m.id);
   }, 30_000);
 
-  it("photo upload 3000×2000 → stored 2048 px + 480 px thumb immediately; delete removes served, thumb and original", async () => {
+  it("photo upload 3000×2000 → stored 1280 px + 480 px thumb immediately; delete removes served, thumb and original", async () => {
     const src = gen("big.jpg", ["-f", "lavfi", "-i", "testsrc=size=3000x2000", "-frames:v", "1"]);
     const up = await svc.media.uploadListingMedia(broker, listingId, await form(src, "room"), "ip");
     const m = up.media;
-    expect(m).toMatchObject({ processStatus: "ready", width: 2048, height: 1365, mime: "image/jpeg" });
+    expect(m).toMatchObject({ processStatus: "ready", width: 1280, height: 853, mime: "image/jpeg" });
     expect(m.thumbKey).toBeTruthy();
     expect(m.storageKey).not.toBe(`listings/${listingId}/${m.id}.jpg`);
     const original = path.join(storageDir, `listings/${listingId}/${m.id}.jpg`);
@@ -191,7 +191,7 @@ d("media pipeline — DB", () => {
     const p = await svc.raw.promoteRawAsset(admin, a.id, { category: "living" }, "ip");
     expect(p.processStatus).toBe("ready");
     const m = await db.media.findUniqueOrThrow({ where: { id: p.mediaId } });
-    expect(m).toMatchObject({ width: 2048, height: 1536, processStatus: "ready" });
+    expect(m).toMatchObject({ width: 1280, height: 960, processStatus: "ready" });
     expect(m.thumbKey).toBeTruthy();
     // fake HEIC (valid ftyp brand, no image) — ffmpeg 6.1 / bookworm cannot decode HEIF and there is no heif-convert here
     const heic = new Uint8Array(4000).fill(0x41);
