@@ -38,7 +38,7 @@ const PDF = () => {
   return b;
 };
 const PERIOD = { from: "2026-10-01", to: "2027-01-31" };
-type Share = { partyCode: string; amount: number; status: string; isRemainder: boolean; accountKind: string | null; accountId: string | null };
+type Share = { partyCode: string; amount: number; status: string; isRemainder: boolean; accountKind: string | null; accountId: string | null; note?: string | null };
 type Fee = { side: string; status: string; source: string; feeAmount: number; transactionAmount: number; splits: Share[] };
 const amounts = (f: Fee) => f.splits.map((s) => `${s.partyCode}${s.isRemainder ? "+r" : ""}:${s.amount}`).sort();
 
@@ -106,7 +106,10 @@ d("W4 settlement audit (DB)", () => {
 
   it("A. migrated version = owner rate sheet; splits 40/40/6/14 + 60/40; FLOOR 1원; remainder → PLATFORM; SALE empty; no QR advance/guarantee left", async () => {
     const v = (await FR.getFeeRuleVersionAt(db))!;
-    expect(v.version).toBe(2);
+    // v2 = owner rate sheet; v3 = owner decision 2026-12-05 (shares without payee → remainder party), same rules otherwise
+    expect(v.version).toBe(3);
+    expect([v.unresolvedShareTo, v.reason]).toEqual(["REMAINDER_PARTY", "사업자 결정 2026-12-05: 받을 사람 없는 몫은 플랫폼 귀속"]);
+    expect((await FR.getFeeRuleVersionByNumber(db, 2))!.unresolvedShareTo).toBe("HOLD");
     const got = v.brackets
       .map((b) => [b.propertyClass, b.dealKind, Number(b.minAmount), b.maxAmount === null ? null : Number(b.maxAmount), b.rateBp, b.capAmount === null ? null : Number(b.capAmount), b.negotiable])
       .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
@@ -148,7 +151,7 @@ d("W4 settlement audit (DB)", () => {
     expect([st.accountKind, st.accountId, st.status]).toEqual(["STORE", "seed_store_1", "ESTIMATED"]);
   });
 
-  it("C. QR attribution: ADMIN change before confirm moves the store share (history kept); after confirm PAYEE_FROZEN; no store → UNRESOLVED", async () => {
+  it("C. QR attribution: ADMIN change before confirm moves the store share (history kept); after confirm PAYEE_FROZEN; no store → kept by the platform (RETAINED, UNRESOLVED_TO_PLATFORM)", async () => {
     const inq = await newInquiry("qr");
     await INQ.overrideAttribution(admin, inq, { storeId: "seed_store_2", reason: "고객 확인 결과 매장 변경" }, "ip", db);
     const h = await db.inquiryAttributionChange.findMany({ where: { inquiryId: inq } });
@@ -160,8 +163,9 @@ d("W4 settlement audit (DB)", () => {
     expect([st.accountId, st.amount]).toEqual(["seed_store_2", 13_200]);
     expect(await code(INQ.overrideAttribution(admin, inq, { storeId: "seed_store_1", reason: "다시 변경" }, "ip", db))).toBe("PAYEE_FROZEN");
     const none = await confirmed("nostore", lease(30_000_000, 250_000), { inq: { storeId: null, attributionMethod: "NONE" } });
-    expect(none.conf.warnings).toContain("PAYEE_UNRESOLVED:STORE");
-    expect(side(none.fees, "TENANT").splits.find((s) => s.partyCode === "STORE")).toMatchObject({ amount: 13_200, status: "UNRESOLVED", accountId: null });
+    expect(none.conf.warnings).toEqual(expect.arrayContaining(["PAYEE_UNRESOLVED:STORE", "UNRESOLVED_TO_PLATFORM:TENANT:STORE"]));
+    // owner decision 2026-12-05 (fee rule v3): no payee → the platform keeps the share
+    expect(side(none.fees, "TENANT").splits.find((s) => s.partyCode === "STORE")).toMatchObject({ amount: 13_200, status: "RETAINED", accountId: null, note: "UNRESOLVED_TO_PLATFORM" });
   });
 
   it("D. own views: isolation per store / interpreter / office, allow-listed fields, no commerce data", async () => {
@@ -203,9 +207,11 @@ d("W4 settlement audit (DB)", () => {
     const r = await P.closeMonth(db, { month: "2026-10" }, admin, "ip", new Date("2026-11-01T00:00:00.000+09:00"));
     expect(r.dueDate).toBe("2026-11-05");
     const tot = Object.fromEntries(r.payouts.map((p) => [`${p.partyCode}:${p.accountId}`, p.total]));
-    // A: broker 88,000+132,000; store 13,200; interpreter 30,800. NoInt: broker 220,000, store 13,200, interpreter UNRESOLVED
+    // A: broker 88,000+132,000; store 13,200; interpreter 30,800. NoInt: broker 220,000, store 13,200, interpreter kept by the platform
     expect(tot).toEqual({ [`BROKER:${broker1.officeId}`]: 440_000, "STORE:seed_store_1": 26_400, [`INTERPRETER:${interp1.id}`]: 30_800 });
-    expect(r.unresolvedShares).toEqual({ count: 1, amount: 30_800 });
+    expect(r.unresolvedShares).toEqual({ count: 0, amount: 0 });
+    const noIntShare = await db.feeSplit.findFirstOrThrow({ where: { fee: { contractId: NoInt.contractId }, partyTypeId: "pt_interpreter" } });
+    expect([noIntShare.amount, noIntShare.accountId, noIntShare.note, noIntShare.payoutId]).toEqual([BigInt(30_800), null, "UNRESOLVED_TO_PLATFORM", null]);
     for (const p of r.payouts) {
       const s = await db.feeSplit.aggregate({ where: { payoutId: p.id }, _sum: { amount: true } });
       expect(Number(s._sum.amount)).toBe(p.total);
@@ -275,7 +281,7 @@ d("W4 settlement audit (DB)", () => {
     const fees = det.fees as unknown as Fee[];
     expect(amounts(side(fees, "BUYER"))).toEqual(["BROKER:125000", "PLATFORM:125000"]);
     expect(amounts(side(fees, "SELLER"))).toEqual(["BROKER:150000", "PLATFORM:75000", "STORE:25000"]);
-    expect(det.feeRuleVersion).toBe(2);
+    expect(det.feeRuleVersion).toBe(3);
     expect(det.overrideHistory.map((h) => h.reason)).toEqual(["매매 규칙 입력 후 적용"]);
     const snap = (await db.contract.findUniqueOrThrow({ where: { id: s.contractId } })).feeRuleSnapshot as { splits: { dealKind: string }[] };
     expect(snap.splits.some((x) => x.dealKind === "SALE")).toBe(false);
@@ -311,7 +317,7 @@ d("W4 settlement audit (DB)", () => {
         rentFormula: { monthlyMultiplier: 90 },
       },
     }, admin);
-    expect(v.version).toBe(4);
+    expect(v.version).toBe(5);
     // old contract: untouched rows, and an explicit rebuild still uses its own snapshot
     await C.setContractOverride(db, old.contractId, null, "재계산 확인", admin);
     const after = await db.feeSplit.findMany({ where: { fee: { contractId: old.contractId } }, select: { amount: true, partyTypeId: true } });
@@ -330,7 +336,7 @@ d("W4 settlement audit (DB)", () => {
     expect(await code(FR.deriveFeeRuleVersionFromBody(db, { reason: "x", changes: { splitGroups: [{ dealKind: "LEASE", payerSide: "LANDLORD", rows: [{ partyTypeId: pt.id, ratioBp: 10000 }] }] } }, admin))).toBe("PARTY_TYPE_INACTIVE");
   });
 
-  it("I. [EXPECTED TO FAIL @7247808] contract override must reject payee accounts that do not exist or do not match the party type", async () => {
+  it("I. [FIXED] contract override must reject payee accounts that do not exist or do not match the party type", async () => {
     const x = await confirmed("ovacc", lease(30_000_000, 250_000));
     const rows = (store: Record<string, unknown>, platform: Record<string, unknown> = {}) => [
       { payerSide: "TENANT", partyTypeId: "pt_broker", ratioBp: 4000 }, { payerSide: "TENANT", partyTypeId: "pt_platform", ratioBp: 4000, ...platform },
@@ -340,10 +346,10 @@ d("W4 settlement audit (DB)", () => {
     const r2 = await code(C.setContractOverride(db, x.contractId, { splits: rows({ accountKind: "USER", accountId: broker1.id }) }, "감사", admin));
     const r3 = await code(C.setContractOverride(db, x.contractId, { splits: rows({}, { accountKind: "STORE", accountId: "seed_store_2" }) }, "감사", admin));
     // null = accepted. Expected: all three refused (unknown account / STORE party paid to a USER / PLATFORM party paid to a store)
-    expect({ unknownAccount: r1, kindMismatch: r2, platformWithAccount: r3 }).toEqual({ unknownAccount: expect.any(String), kindMismatch: expect.any(String), platformWithAccount: expect.any(String) });
+    expect({ unknownAccount: r1, kindMismatch: r2, platformWithAccount: r3 }).toEqual({ unknownAccount: "ACCOUNT_NOT_FOUND", kindMismatch: "ACCOUNT_KIND_MISMATCH", platformWithAccount: "ACCOUNT_NOT_ALLOWED" });
   });
 
-  it("J. [EXPECTED TO FAIL @7247808] payment time change racing a month close must not leave a share in a payout of another month", async () => {
+  it("J. [FIXED] payment time change racing a month close must not leave a share in a payout of another month", async () => {
     const x = await confirmed("race", lease(30_000_000, 250_000), { paidAt: "2026-09-10T10:00:00+09:00" });
     await Promise.allSettled([
       P.closeMonth(db, { month: "2026-09" }, admin, "ip", new Date("2026-10-02T00:00:00+09:00")),

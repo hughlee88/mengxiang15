@@ -139,6 +139,11 @@ d("W4 commerce (DB)", () => {
     // two pending orders for the last unit: the second confirmation fails
     orderB = (await O.createOrder(db, admin as never, { inquiryId: await inquiry("SHOP", "shop_item", SELLER_ITEM) })).order.id;
     orderC = (await O.createOrder(db, admin as never, { kind: "SHOP", itemId: SELLER_ITEM, userId: customer2.id })).order.id;
+    // no QR store: the store row (template 0%) has no payee → kept by the platform (fee rule rule frozen in the snapshot)
+    const oc = await db.order.findUniqueOrThrow({ where: { id: orderC }, include: { splits: { include: { partyType: { select: { resolver: true } } } } } });
+    expect((oc.feeSplitSnapshot as { unresolvedShareTo?: string }).unresolvedShareTo).toBe("REMAINDER_PARTY");
+    expect(oc.splits.filter((x) => x.partyType.resolver === "ATTRIBUTED_STORE").map((x) => [x.accountId, x.note])).toEqual([[null, "UNRESOLVED_TO_PLATFORM"]]);
+    expect(oc.splits.filter((x) => x.partyType.resolver !== "ATTRIBUTED_STORE").every((x) => x.note === null)).toBe(true);
     await pay(orderB, "2026-10-05T10:00:00+09:00", 120_000);
     expect((await db.shopItem.findUniqueOrThrow({ where: { id: SELLER_ITEM } })).stock).toBe(0);
     expect(await code(pay(orderC, "2026-10-05T11:00:00+09:00", 120_000))).toBe("OUT_OF_STOCK");

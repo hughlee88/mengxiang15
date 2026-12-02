@@ -11,7 +11,8 @@
  *    supplier (existing payouts table, party type of the remainder rows); otherwise CARRIED (negative carried forward).
  *  - other payees with an account (e.g. a QR store / interpreter row when its % > 0): one payout per (party type,
  *    account) when the unpaid total (fee + VAT) > 0; otherwise the rows wait for the next closing.
- *  - platform rows (no account) and platform-sold products' remainders are retained (no payout).
+ *  - platform rows (no account), rows without a payee flagged UNRESOLVED_TO_PLATFORM and platform-sold products'
+ *    remainders are retained (no payout; counted as platform revenue).
  * Reopen: only while no later month is closed; deletes the month's PENDING payouts and unpaid statements and rebuilds.
  * Payment: POST /api/admin/payouts/:id/pay (shared with real estate) — marks the statement PAID.
  */
@@ -26,6 +27,7 @@ import { assertMonth, kstMonthRange, payoutDueDate } from "../settlement/months"
 import { can } from "../rbac/permissions";
 import { closeSchema, monthQuery, summaryQuery } from "./schemas";
 import { supplierPayee } from "./orders";
+import { UNRESOLVED_TO_PLATFORM } from "./split";
 
 type Actor = { id: string; role: Role };
 const ZERO = BigInt(0);
@@ -289,7 +291,7 @@ export async function commerceSummary(db: Db, actor: Actor, q: unknown) {
       f.amount += r.amount;
       f.vatAmount += r.vatAmount;
       x.fees[r.partyTypeId] = f;
-      if (!r.accountId && r.partyType.resolver === "PLATFORM") {
+      if (!r.accountId && (r.partyType.resolver === "PLATFORM" || r.note === UNRESOLVED_TO_PLATFORM)) {
         x.platformRevenue += r.amount;
         x.platformVat += r.vatAmount;
       }

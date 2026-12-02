@@ -8,12 +8,17 @@
  *    payouts and rebuilds them (PAID payouts and their shares stay; a key already paid gets a payout with seq + 1).
  *  - payPayout: PENDING → PAID (final; DB trigger). Shares in a payout are locked (DB trigger), and the contract's
  *    paymentCompletedAt can no longer change (submissions.ts).
+ *  - Concurrency with a payment-time change (patchContractSubmission): both lock the contract_submissions row, then the
+ *    fee_splits rows (FOR UPDATE, same order) inside SERIALIZABLE transactions, retried once on a serialization
+ *    failure. DB guard: trigger fee_splits_payout_month (PAYOUT_MONTH_MISMATCH) — a share only enters a payout of the
+ *    KST month of its contract's CURRENT paymentCompletedAt.
  */
 import { z } from "zod";
 import { moneyToApi } from "@/lib/money";
 import { writeAudit } from "../audit";
 import { ApiError, notFound } from "../errors";
-import { Prisma, type Db, type Role } from "../db";
+import { Prisma, type Db, type Role, type Tx } from "../db";
+import { withSerializationRetry } from "../db/retry";
 import { getSetting } from "../settings";
 import type { PartyResolver } from "../db/generated/enums";
 import { RESOLVER_ACCOUNT_KIND, resolverHasNoAccount } from "./accounts";
@@ -44,7 +49,8 @@ export function payableShareWhere(start: Date, end: Date): Prisma.FeeSplitWhereI
 /** Payable shares of the month WITHOUT a payee account although their resolver needs one (e.g. no interpreter assigned). */
 export function unresolvedShareWhere(start: Date, end: Date): Prisma.FeeSplitWhereInput {
   const noAccount = (Object.keys(RESOLVER_ACCOUNT_KIND) as PartyResolver[]).filter((r) => resolverHasNoAccount(r));
-  return { ...payableShareWhere(start, end), accountKind: undefined, accountId: null, partyType: { resolver: { notIn: noAccount } } };
+  // note UNRESOLVED_TO_PLATFORM: kept by the platform (snapshot rule) — not "unresolved"
+  return { ...payableShareWhere(start, end), accountKind: undefined, accountId: null, note: null, partyType: { resolver: { notIn: noAccount } } };
 }
 
 const payoutInclude = { partyType: { select: { code: true, nameKo: true } }, closing: { select: { month: true, closedAt: true } }, _count: { select: { feeSplits: true } } } satisfies Prisma.PayoutInclude;
@@ -85,7 +91,7 @@ export async function closeMonth(db: Db, body: unknown, actor: Actor, ip?: strin
   const dueDay = await getSetting(db, "payout.dueDay", now);
   const due = payoutDueDate(month, dueDay);
 
-  const out = await db.$transaction(
+  const out = await withSerializationRetry(() => db.$transaction(
     async (tx) => {
       const closing = await tx.settlementClosing.findUnique({ where: { month } });
       if (closing && !b.reopen) {
@@ -105,7 +111,11 @@ export async function closeMonth(db: Db, body: unknown, actor: Actor, ip?: strin
         ? await tx.settlementClosing.update({ where: { id: closing.id }, data: { reopenCount: { increment: 1 }, lastReopenAt: now, closedAt: now, closedBy: actor.id } })
         : await tx.settlementClosing.create({ data: { month, closedAt: now, closedBy: actor.id } });
 
-      const shares = await tx.feeSplit.findMany({ where: payableShareWhere(start, end), select: { id: true, partyTypeId: true, accountKind: true, accountId: true, amount: true } });
+      // lock the month's candidate submissions, then their open shares; re-read the shares by the CURRENT payment time
+      const lockedIds = await lockMonthCandidates(tx, start, end);
+      const shares = lockedIds.length
+        ? await tx.feeSplit.findMany({ where: { AND: [payableShareWhere(start, end), { id: { in: lockedIds } }] }, select: { id: true, partyTypeId: true, accountKind: true, accountId: true, amount: true } })
+        : [];
       const groups = new Map<string, typeof shares>();
       for (const s of shares) {
         const k = `${s.partyTypeId}|${s.accountKind}|${s.accountId}`;
@@ -139,7 +149,7 @@ export async function closeMonth(db: Db, body: unknown, actor: Actor, ip?: strin
       return { closingId: c.id, created, removed, unresolved: { count: unresolved._count._all, amount: unresolved._sum.amount ?? BigInt(0) } };
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-  );
+  ));
   const payouts = await db.payout.findMany({ where: { closingId: out.closingId }, include: payoutInclude, orderBy: [{ partyType: { sort: "asc" } }, { accountKind: "asc" }, { accountId: "asc" }, { seq: "asc" }] });
   const names = await accountNames(db, payouts);
   const closing = await db.settlementClosing.findUniqueOrThrow({ where: { id: out.closingId } });
@@ -156,6 +166,28 @@ export async function closeMonth(db: Db, body: unknown, actor: Actor, ip?: strin
     /** payable shares of the month without a payee account (e.g. no interpreter assigned) — fix with a contract override */
     unresolvedShares: { count: out.unresolved.count, amount: moneyToApi(out.unresolved.amount) },
   };
+}
+
+/**
+ * Locks (FOR UPDATE) the confirmed submissions paid in [start, end) that still have shares outside a payout, then those
+ * shares. Lock order submissions → fee_splits (same as patchContractSubmission). Returns the locked share ids.
+ */
+async function lockMonthCandidates(tx: Tx, start: Date, end: Date): Promise<string[]> {
+  const subs = await tx.contractSubmission.findMany({
+    where: { status: "CONFIRMED", contractId: { not: null }, paymentCompletedAt: { gte: start, lt: end }, contract: { fees: { some: { splits: { some: { payoutId: null } } } } } },
+    select: { id: true },
+    orderBy: { id: "asc" },
+  });
+  if (!subs.length) return [];
+  const subIds = subs.map((x) => x.id);
+  await tx.$queryRaw`SELECT "id" FROM "contract_submissions" WHERE "id" IN (${Prisma.join(subIds)}) ORDER BY "id" FOR UPDATE`;
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT fs."id" FROM "fee_splits" fs
+      JOIN "brokerage_fees" bf ON bf."id" = fs."fee_id"
+      JOIN "contract_submissions" cs ON cs."contract_id" = bf."contract_id"
+    WHERE cs."id" IN (${Prisma.join(subIds)}) AND fs."payout_id" IS NULL
+    ORDER BY fs."id" FOR UPDATE OF fs`;
+  return rows.map((r) => r.id);
 }
 
 function serializeClosing(c: { id: string; month: string; closedAt: Date; closedBy: string; reopenCount: number; lastReopenAt: Date | null }) {

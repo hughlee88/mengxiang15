@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { ApiError } from "@/server/errors";
 import {
   computeBrokerageFee, computeTransactionAmount, findBracket, paySidesOf, pct, resolvePayee, resolvePropertyClass, shareStatus, splitFee,
-  suggestOfficetelQualified, type FeeInput, type FeeSnapshot, type SnapshotBracket,
+  statutoryMaxFee, suggestOfficetelQualified, unresolvedShareRule, UNRESOLVED_TO_PLATFORM, type FeeInput, type FeeSnapshot, type SnapshotBracket,
 } from "@/server/settlement/engine";
 import { kstDateOf, kstMonthOf, kstMonthRange, nextMonth, payoutDueDate } from "@/server/settlement/months";
 
@@ -271,6 +271,37 @@ describe("share status", () => {
     expect(shareStatus({ resolver: "OFFICE", accountId: "o", paymentCompletedAt: paid, payout: { status: "PAID" } })).toBe("PAID");
     expect(shareStatus({ resolver: "PLATFORM", accountId: null, paymentCompletedAt: paid, payout: null })).toBe("RETAINED");
     expect(shareStatus({ resolver: "ASSIGNED_INTERPRETER", accountId: null, paymentCompletedAt: paid, payout: null })).toBe("UNRESOLVED");
+    expect(shareStatus({ resolver: "ASSIGNED_INTERPRETER", accountId: null, note: UNRESOLVED_TO_PLATFORM, paymentCompletedAt: paid, payout: null })).toBe("RETAINED");
+  });
+});
+
+describe("unresolved shares (owner decision 2026-12-05)", () => {
+  const rows = OWNER.splits.filter((s) => s.payerSide === "TENANT");
+  const resolverOf = (id: string) => ({ pt_broker: "OFFICE", pt_platform: "PLATFORM", pt_store: "ATTRIBUTED_STORE", pt_interpreter: "ASSIGNED_INTERPRETER" })[id];
+  const payeeOf = (id: string) => resolvePayee(resolverOf(id)!, { officeId: "o1", storeId: null, interpreterId: null });
+  it("REMAINDER_PARTY: shares without payee keep party + amount, no account, note UNRESOLVED_TO_PLATFORM; Σ unchanged", () => {
+    const out = splitFee(B(220_000), rows, OWNER.rounding, "pt_platform", payeeOf, { unresolvedShareTo: "REMAINDER_PARTY", resolverOf });
+    expect(out.map((s) => [s.partyTypeId, Number(s.amount), s.accountId, s.note])).toEqual([
+      ["pt_broker", 88_000, "o1", null], ["pt_platform", 88_000, null, null], ["pt_store", 13_200, null, UNRESOLVED_TO_PLATFORM], ["pt_interpreter", 30_800, null, UNRESOLVED_TO_PLATFORM],
+    ]);
+    expect(out.reduce((a, s) => a + s.amount, B(0))).toBe(B(220_000));
+  });
+  it("HOLD (and legacy snapshots without the field): no note → UNRESOLVED", () => {
+    const out = splitFee(B(220_000), rows, OWNER.rounding, "pt_platform", payeeOf, { unresolvedShareTo: "HOLD", resolverOf });
+    expect(out.every((s) => s.note === null)).toBe(true);
+    expect(unresolvedShareRule(OWNER)).toBe("HOLD");
+    expect(unresolvedShareRule({ unresolvedShareTo: "REMAINDER_PARTY" })).toBe("REMAINDER_PARTY");
+    expect(splitFee(B(1000), rows, OWNER.rounding, "pt_platform", payeeOf).every((s) => s.note === null)).toBe(true);
+  });
+});
+
+describe("statutory max fee (override warning yardstick)", () => {
+  it("max rate × amount, capped; null without bracket", () => {
+    const base = { dealKind: "LEASE" as const, deposit: B(10_000_000), monthlyRent: B(650_000), annualRent: null, salePrice: null, propertyClass: "HOUSING" as const };
+    expect(statutoryMaxFee(OWNER, base)).toBe(B(300_000)); // 75M × 0.4% = 300,000 = cap
+    expect(statutoryMaxFee(OWNER, { ...base, deposit: B(30_000_000), monthlyRent: B(250_000) })).toBe(B(220_000)); // 55M × 0.4%
+    expect(statutoryMaxFee(OWNER, { ...base, dealKind: "SALE", deposit: null, monthlyRent: null, salePrice: B(1_000_000_000) })).toBe(B(9_000_000)); // negotiable → max rate
+    expect(statutoryMaxFee({ ...OWNER, brackets: [] }, base)).toBeNull();
   });
 });
 

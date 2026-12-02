@@ -42,7 +42,17 @@ export interface FeeSnapshot {
   splits: { dealKind: FeeDealKind; payerSide: FeeSide; partyTypeId: string; ratioBp: number }[];
   rounding: { mode: RoundingMode; unit: number };
   remainderPartyTypeId: string;
+  /** absent in snapshots taken before 2026-12-05 (owner decision) → "HOLD" (shares stay UNRESOLVED) */
+  unresolvedShareTo?: "REMAINDER_PARTY" | "HOLD";
   partyTypes: Record<string, { code: string; nameKo?: string; resolver: string }>;
+}
+
+/** fee_splits.note of a share kept by the remainder party because its party type had no resolvable payee */
+export const UNRESOLVED_TO_PLATFORM = "UNRESOLVED_TO_PLATFORM";
+
+/** The snapshot's rule for shares without a resolvable payee (legacy snapshots: HOLD). */
+export function unresolvedShareRule(s: Pick<FeeSnapshot, "unresolvedShareTo">): "REMAINDER_PARTY" | "HOLD" {
+  return s.unresolvedShareTo === "REMAINDER_PARTY" ? "REMAINDER_PARTY" : "HOLD";
 }
 
 // ───────────────────────────── formatting (Korean explanation) ─────────────────────────────
@@ -290,6 +300,19 @@ export function computeBrokerageFee(s: FeeSnapshot, input: FeeInput): BrokerageF
   return { propertyClass: input.propertyClass, transaction, sides };
 }
 
+/**
+ * Statutory maximum fee of one paying side (max rate of the bracket, capped) — the yardstick for manual override fees.
+ * null when no bracket applies (nothing to compare with). Pure.
+ */
+export function statutoryMaxFee(s: FeeSnapshot, input: TransactionInput & { propertyClass: FeePropertyClass }): bigint | null {
+  const t = computeTransactionAmount(s, input);
+  const bracket = findBracket(s.brackets, input.propertyClass, input.dealKind, t.amount);
+  if (!bracket) return null;
+  const raw = applyRounding(t.amount * B(bracket.rateBp), { mode: s.rounding.mode, unit: s.rounding.unit }, BP_SCALE_BIG);
+  const cap = bracket.capAmount === null ? null : B(bracket.capAmount);
+  return cap !== null && raw > cap ? cap : raw;
+}
+
 function roundingKo(r: RoundingRule): string {
   const unit = r.unit === 1 ? "원" : `${won(r.unit)}`;
   return r.mode === "FLOOR" ? `${unit} 단위 절사` : r.mode === "CEIL" ? `${unit} 단위 절상` : `${unit} 단위 반올림`;
@@ -331,11 +354,23 @@ export interface FeeShare {
   isRemainder: boolean;
   accountKind: AccountKind | null;
   accountId: string | null;
+  /** UNRESOLVED_TO_PLATFORM when the payee could not be resolved and the snapshot rule keeps it for the remainder party */
+  note: string | null;
+}
+
+export interface SplitFeeOptions {
+  /** snapshot rule for shares whose payee cannot be resolved (default HOLD) */
+  unresolvedShareTo?: "REMAINDER_PARTY" | "HOLD";
+  /** resolver of a party type (to know whether it needs a payee account) */
+  resolverOf?: (partyTypeId: string) => PartyResolver | string | undefined;
 }
 
 /**
  * Splits `fee` (VAT excluded) by `rows` with the snapshot rounding; the remainder goes to `remainderPartyTypeId`.
  * Σ amounts = fee exactly. `payeeOf(partyTypeId)` gives the frozen payee of a party type.
+ * A share whose party type needs a payee account (resolver ≠ PLATFORM) but has none: with
+ * `unresolvedShareTo = REMAINDER_PARTY` it is kept by the remainder party (note UNRESOLVED_TO_PLATFORM, status RETAINED,
+ * party type kept for traceability); with HOLD it stays UNRESOLVED (no note).
  */
 export function splitFee(
   fee: bigint,
@@ -343,12 +378,19 @@ export function splitFee(
   rounding: RoundingRule,
   remainderPartyTypeId: string,
   payeeOf: (partyTypeId: string) => PayeeAccount,
+  opts: SplitFeeOptions = {},
 ): FeeShare[] {
   const parts = splitAmount(fee, rows.map((r, i) => ({ partyTypeId: r.partyTypeId, ratioBp: r.ratioBp, sort: i, row: r })), rounding, remainderPartyTypeId);
   return parts.map((p) => {
     const explicit = !p.isRemainder && "row" in p && p.row.accountId ? { accountKind: p.row.accountKind ?? null, accountId: p.row.accountId } : null;
     const payee = explicit ?? payeeOf(p.partyTypeId);
-    return { partyTypeId: p.partyTypeId, ratioBp: p.ratioBp, amount: p.amount, isRemainder: p.isRemainder, accountKind: payee.accountKind, accountId: payee.accountId };
+    const resolver = opts.resolverOf?.(p.partyTypeId);
+    const needsPayee = resolver !== undefined && RESOLVER_ACCOUNT_KIND[resolver as PartyResolver] !== null;
+    const toRemainder = needsPayee && !payee.accountId && opts.unresolvedShareTo === "REMAINDER_PARTY";
+    return {
+      partyTypeId: p.partyTypeId, ratioBp: p.ratioBp, amount: p.amount, isRemainder: p.isRemainder,
+      accountKind: toRemainder ? null : payee.accountKind, accountId: toRemainder ? null : payee.accountId, note: toRemainder ? UNRESOLVED_TO_PLATFORM : null,
+    };
   });
 }
 
@@ -359,10 +401,11 @@ export type ShareStatus = "ESTIMATED" | "PAYABLE" | "IN_PAYOUT" | "PAID" | "RETA
 /**
  * ESTIMATED: contract confirmed, payment not completed. PAYABLE: payment completed, not yet in a payout.
  * IN_PAYOUT: in a PENDING monthly payout. PAID: payout paid. RETAINED: party type without payee account (resolver
- * PLATFORM) — kept by the platform. UNRESOLVED: payee account missing (e.g. no interpreter assigned) — not payable.
+ * PLATFORM, or note UNRESOLVED_TO_PLATFORM) — kept by the platform. UNRESOLVED: payee account missing (e.g. no
+ * interpreter assigned) under the HOLD rule — not payable.
  */
-export function shareStatus(x: { resolver: PartyResolver | string; accountId: string | null; paymentCompletedAt: Date | null; payout: { status: string } | null }): ShareStatus {
+export function shareStatus(x: { resolver: PartyResolver | string; accountId: string | null; note?: string | null; paymentCompletedAt: Date | null; payout: { status: string } | null }): ShareStatus {
   if (x.payout) return x.payout.status === "PAID" ? "PAID" : "IN_PAYOUT";
-  if (!x.accountId) return RESOLVER_ACCOUNT_KIND[x.resolver as PartyResolver] === null ? "RETAINED" : "UNRESOLVED";
+  if (!x.accountId) return RESOLVER_ACCOUNT_KIND[x.resolver as PartyResolver] === null || x.note === UNRESOLVED_TO_PLATFORM ? "RETAINED" : "UNRESOLVED";
   return x.paymentCompletedAt ? "PAYABLE" : "ESTIMATED";
 }

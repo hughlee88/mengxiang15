@@ -13,7 +13,7 @@ import { AccountKind, type FeeCollectedFrom, type FeeDealKind, type FeePropertyC
 import { getSetting } from "../settings";
 import type { PayeeSnapshot } from "./contracts";
 import {
-  computeBrokerageFee, isOfficetel, paySidesOf, resolvePayee, resolvePropertyClass, shareStatus, splitFee,
+  computeBrokerageFee, isOfficetel, paySidesOf, resolvePayee, resolvePropertyClass, shareStatus, splitFee, unresolvedShareRule, UNRESOLVED_TO_PLATFORM, won,
   type FeeSnapshot, type PayeeAccount, type PropertyFacts,
 } from "./engine";
 import { PAYER_SIDES } from "./validate";
@@ -91,7 +91,8 @@ function manualFeesOf(o: StoredOverride | null): Partial<Record<FeeSide, bigint>
 
 /**
  * (Re)builds brokerage_fees + fee_splits of a contract from its frozen data. Returns warnings:
- * RULES_MISSING:<side> (no split rows → not payable until an override), FEE_BRACKET_MISSING:<side>.
+ * RULES_MISSING:<side> (no split rows → not payable until an override), FEE_BRACKET_MISSING:<side>,
+ * UNRESOLVED_TO_PLATFORM:<side>:<party code> (no payee; kept by the remainder party per the snapshot rule).
  * Throws 422 AGREED_RATE_* (engine) and 409 PAYOUT_LOCKED.
  */
 export async function persistContractSettlement(tx: Tx, contractId: string, actor: { id: string }) {
@@ -122,6 +123,9 @@ export async function persistContractSettlement(tx: Tx, contractId: string, acto
     const r = extra.find((x) => x.id === partyTypeId)?.resolver ?? snap.partyTypes[partyTypeId]?.resolver;
     return r ? resolvePayee(r, sources) : { accountKind: null, accountId: null };
   };
+  const resolverOf = (partyTypeId: string) => extra.find((x) => x.id === partyTypeId)?.resolver ?? snap.partyTypes[partyTypeId]?.resolver ?? payees?.parties.find((x) => x.partyTypeId === partyTypeId)?.resolver;
+  const codeOf = (partyTypeId: string) => snap.partyTypes[partyTypeId]?.code ?? payees?.parties.find((x) => x.partyTypeId === partyTypeId)?.code ?? partyTypeId;
+  const unresolvedShareTo = unresolvedShareRule(snap);
 
   await tx.brokerageFee.deleteMany({ where: { contractId } });
   const warnings: string[] = [];
@@ -134,10 +138,13 @@ export async function persistContractSettlement(tx: Tx, contractId: string, acto
     const status = sf.status === "BRACKET_MISSING" ? "BRACKET_MISSING" : rows.length === 0 ? "RULES_MISSING" : "OK";
     if (status === "RULES_MISSING") warnings.push(`RULES_MISSING:${sf.side}`);
     if (status === "BRACKET_MISSING") warnings.push(`FEE_BRACKET_MISSING:${sf.side}`);
-    const shares = status === "OK" ? splitFee(sf.fee, rows, snap.rounding, snap.remainderPartyTypeId, payeeOf) : [];
+    const shares = status === "OK" ? splitFee(sf.fee, rows, snap.rounding, snap.remainderPartyTypeId, payeeOf, { unresolvedShareTo, resolverOf }) : [];
+    for (const sh of shares) if (sh.note === UNRESOLVED_TO_PLATFORM) warnings.push(`UNRESOLVED_TO_PLATFORM:${sf.side}:${codeOf(sh.partyTypeId)}`);
     const lines = [...result.transaction.lines, ...sf.lines];
     if (useOverride) lines.push(`배분: 운영자 예외 규칙${override?.appliedFeeRuleVersion ? ` (규칙 v${override.appliedFeeRuleVersion} 적용)` : ""}`);
     else if (status === "RULES_MISSING") lines.push("배분 규칙이 없습니다 — 운영자가 규칙을 입력한 뒤 '현재 규칙 적용'을 해야 지급됩니다");
+    const remainderName = snap.partyTypes[snap.remainderPartyTypeId]?.nameKo ?? codeOf(snap.remainderPartyTypeId);
+    for (const sh of shares) if (sh.note === UNRESOLVED_TO_PLATFORM) lines.push(`${snap.partyTypes[sh.partyTypeId]?.nameKo ?? codeOf(sh.partyTypeId)} 몫 ${won(sh.amount)}: 받을 계정이 없어 ${remainderName} 귀속 (규칙 v${snap.version})`);
     await tx.brokerageFee.create({
       data: {
         contractId, side: sf.side, transactionAmount: sf.transactionAmount, rateAppliedBp: sf.rateAppliedBp, capAmount: sf.capAmount, feeAmount: sf.fee,
@@ -146,7 +153,7 @@ export async function persistContractSettlement(tx: Tx, contractId: string, acto
         source: sf.source === "OVERRIDE" || useOverride ? "OVERRIDE" : "RULES",
         explanation: { basis: jsonSafe(result.transaction.basis), feeVersion: snap.version, lines } as Prisma.InputJsonValue,
         createdBy: actor.id,
-        splits: { create: shares.map((s) => ({ partyTypeId: s.partyTypeId, accountKind: s.accountKind, accountId: s.accountId, ratioBp: s.ratioBp, amount: s.amount, isRemainder: s.isRemainder })) },
+        splits: { create: shares.map((s) => ({ partyTypeId: s.partyTypeId, accountKind: s.accountKind, accountId: s.accountId, ratioBp: s.ratioBp, amount: s.amount, isRemainder: s.isRemainder, note: s.note })) },
       },
     });
   }
@@ -176,7 +183,9 @@ export function serializeShare(s: FeeWithSplits["splits"][number], paymentComple
     ratioBp: s.ratioBp,
     amount: moneyToApi(s.amount),
     isRemainder: s.isRemainder,
-    status: shareStatus({ resolver: s.partyType.resolver, accountId: s.accountId, paymentCompletedAt, payout: s.payout }),
+    /** UNRESOLVED_TO_PLATFORM: no payee — kept by the platform (status RETAINED) */
+    note: s.note,
+    status: shareStatus({ resolver: s.partyType.resolver, accountId: s.accountId, note: s.note, paymentCompletedAt, payout: s.payout }),
     payout: s.payout ? { id: s.payout.id, month: s.payout.month, status: s.payout.status, dueDate: s.payout.dueDate.toISOString().slice(0, 10), paidAt: s.payout.paidAt?.toISOString() ?? null } : null,
   };
 }

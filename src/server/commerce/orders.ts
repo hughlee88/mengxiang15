@@ -22,6 +22,7 @@ import { getSetting } from "../settings";
 import { accountNames } from "../settlement/contract-settlement";
 import { kstMonthOf, nextMonth } from "../settlement/months";
 import { buildProductFeeSplitSnapshot, getProductSplitAt } from "../settlement/product-fee-splits";
+import { getFeeRuleVersionAt } from "../settlement/fee-rules";
 import { parsePeriod } from "../stores/stats";
 import { evaluateShop, evaluateTravel, type RefundEvaluation, type RefundPolicySnapshot, type ShopRefundRule, type TravelTier } from "./refund-rules";
 import { cancelSchema, confirmPaymentSchema, fulfilSchema, orderCreateSchema, orderListQuery, refundQuoteSchema } from "./schemas";
@@ -126,6 +127,8 @@ function serializeAdminOrder(o: OrderFull, names: Map<string, string>) {
       amount: moneyToApi(s.amount),
       vatAmount: moneyToApi(s.vatAmount),
       isSupplierRemainder: s.isSupplierRemainder,
+      /** UNRESOLVED_TO_PLATFORM: no payee at order time — kept by the platform */
+      note: s.note,
       month: s.month,
       settlementId: s.settlementId,
       payout: s.payout ? { id: s.payout.id, month: s.payout.month, status: s.payout.status, paidAt: iso(s.payout.paidAt) } : null,
@@ -223,7 +226,7 @@ async function refundPolicyAt(db: DbLike, kind: "SHOP" | "TRAVEL", at: Date): Pr
 function lineCreate(l: SplitLine, extra: { kind: "ORIGINAL" | "ADJUSTMENT"; month: string | null; refundId?: string }) {
   return {
     kind: extra.kind, refundId: extra.refundId ?? null, month: extra.month, partyTypeId: l.partyTypeId, accountKind: l.accountKind, accountId: l.accountId,
-    mode: l.mode, base: l.base, amount: l.amount, vatAmount: l.vatAmount, isSupplierRemainder: l.isSupplierRemainder, sort: l.sort,
+    mode: l.mode, base: l.base, amount: l.amount, vatAmount: l.vatAmount, isSupplierRemainder: l.isSupplierRemainder, sort: l.sort, note: l.note,
   };
 }
 
@@ -293,7 +296,9 @@ export async function createOrder(db: Db, actor: Actor, body: unknown, ip?: stri
             return { accountKind: null, accountId: null };
         }
       });
-      const snap: CommerceSnapshot = { ...(base as unknown as Omit<CommerceSnapshot, "rounding" | "supplierPartyTypeId" | "supplier" | "payees">), rounding, supplierPartyTypeId: supplierPt.id, supplier, payees };
+      // owner decision 2026-12-05: the platform-wide rule for shares without a payee lives on the fee rule version
+      const unresolvedShareTo = (await getFeeRuleVersionAt(tx, now))?.unresolvedShareTo ?? "HOLD";
+      const snap: CommerceSnapshot = { ...(base as unknown as Omit<CommerceSnapshot, "rounding" | "supplierPartyTypeId" | "supplier" | "payees">), rounding, supplierPartyTypeId: supplierPt.id, supplier, payees, unresolvedShareTo };
       const { lines, capped } = computeCommerceSplit(snap, amount, b.qty);
       const policy = await refundPolicyAt(tx, kind, now);
       const title = (await tx.contentI18n.findUnique({ where: { ownerType_ownerId_lang: { ownerType: item.ownerType, ownerId: itemId, lang: "ko" } }, select: { title: true } }))?.title ?? "";

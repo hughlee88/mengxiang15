@@ -9,12 +9,13 @@ import { moneyToApi } from "@/lib/money";
 import { writeAudit } from "../audit";
 import { ApiError, forbidden, notFound } from "../errors";
 import { Prisma, type ContractSubmission, type Db, type RawAsset, type Tx } from "../db";
+import { withSerializationRetry } from "../db/retry";
 import { can } from "../rbac/permissions";
 import type { Actor } from "../rbac/ownership";
 import { serializeRawAsset } from "../raw/service";
 import { createContract, resolveContractPayees, type PayeeSnapshot } from "../settlement/contracts";
 import { agreedRatesOf, assertFeeFields, buildFeeInputs, contractSettlement, persistContractSettlement, type ContractFeeInputs } from "../settlement/contract-settlement";
-import { computeBrokerageFee, isOfficetel, resolvePayee, splitFee, suggestOfficetelQualified, type FeeSnapshot } from "../settlement/engine";
+import { computeBrokerageFee, isOfficetel, resolvePayee, splitFee, suggestOfficetelQualified, unresolvedShareRule, type FeeSnapshot } from "../settlement/engine";
 import { buildFeeRuleSnapshot, getFeeRuleVersionAt } from "../settlement/fee-rules";
 import { notifyContractRejected, notifyContractSubmitted } from "../notify/service";
 import {
@@ -156,7 +157,7 @@ export async function computeFeePreview(db: DbLike, v: SubmissionValues, listing
           ? splitFee(sf.fee, rows, snap.rounding, snap.remainderPartyTypeId, (id) => {
               const p = payees.parties.find((x) => x.partyTypeId === id);
               return p ? { accountKind: p.accountKind, accountId: p.accountId } : resolvePayee(snap.partyTypes[id]?.resolver ?? "MANUAL", payees.sources);
-            }).map((x) => ({ partyTypeId: x.partyTypeId, partyCode: snap.partyTypes[x.partyTypeId]?.code ?? null, partyName: snap.partyTypes[x.partyTypeId]?.nameKo ?? null, ratioBp: x.ratioBp, amount: moneyToApi(x.amount), isRemainder: x.isRemainder, accountKind: x.accountKind, accountId: x.accountId }))
+            }, { unresolvedShareTo: unresolvedShareRule(snap), resolverOf: (id) => snap.partyTypes[id]?.resolver }).map((x) => ({ partyTypeId: x.partyTypeId, partyCode: snap.partyTypes[x.partyTypeId]?.code ?? null, partyName: snap.partyTypes[x.partyTypeId]?.nameKo ?? null, ratioBp: x.ratioBp, amount: moneyToApi(x.amount), isRemainder: x.isRemainder, accountKind: x.accountKind, accountId: x.accountId, note: x.note }))
           : null;
       return {
         side: sf.side, status: sf.status === "OK" && rows.length === 0 ? "RULES_MISSING" : sf.status, maxRateBp: sf.maxRateBp, agreedRateBp: sf.agreedRateBp,
@@ -289,16 +290,25 @@ export async function patchContractSubmission(db: Db, actor: Actor, inquiryId: s
     if (cur.status !== "CONFIRMED") throw new ApiError(409, "SUBMISSION_NOT_CONFIRMED", "운영자는 확인된 계약의 대금 집행 시각만 기록합니다. 내용 수정은 중개사가 합니다.");
     const paid = b.paymentCompletedAt ? new Date(b.paymentCompletedAt) : null;
     validateSubmissionValues({ ...valuesOf(cur), paymentCompletedAt: paid });
-    await db.$transaction(async (tx) => {
+    // Mutually exclusive with a month close (payouts.closeMonth): lock the submission row, then the contract's shares
+    // (same order as the close), SERIALIZABLE, retried once on a serialization failure. The payment time is re-read under
+    // the lock. DB guard: trigger contract_submissions_payment_payout_month (PAYOUT_MONTH_MISMATCH).
+    await withSerializationRetry(() => db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "contract_submissions" WHERE "id" = ${cur.id} FOR UPDATE`;
+      const fresh = await tx.contractSubmission.findUniqueOrThrow({ where: { id: cur.id }, select: { paymentCompletedAt: true, contractId: true, status: true } });
+      if (fresh.status !== "CONFIRMED") throw new ApiError(409, "SUBMISSION_NOT_CONFIRMED", "운영자는 확인된 계약의 대금 집행 시각만 기록합니다. 내용 수정은 중개사가 합니다.");
+      if (fresh.contractId) {
+        await tx.$queryRaw`SELECT fs."id" FROM "fee_splits" fs JOIN "brokerage_fees" bf ON bf."id" = fs."fee_id" WHERE bf."contract_id" = ${fresh.contractId} ORDER BY fs."id" FOR UPDATE OF fs`;
+      }
       // W4 linkage: once any fee share of this contract is in a payout, the payment record that made it payable is fixed
-      if (cur.paymentCompletedAt && paid?.getTime() !== cur.paymentCompletedAt.getTime() && cur.contractId) {
-        const locked = await tx.feeSplit.count({ where: { payoutId: { not: null }, fee: { contractId: cur.contractId } } });
+      if (fresh.paymentCompletedAt && paid?.getTime() !== fresh.paymentCompletedAt.getTime() && fresh.contractId) {
+        const locked = await tx.feeSplit.count({ where: { payoutId: { not: null }, fee: { contractId: fresh.contractId } } });
         if (locked > 0) throw new ApiError(409, "PAYOUT_LOCKED", "이미 지급(정산)에 포함된 계약이라 대금 집행 시각을 바꾸거나 지울 수 없습니다.", { paidShares: locked });
       }
       await tx.contractSubmission.update({ where: { id: cur.id }, data: { paymentCompletedAt: paid } });
       await tx.inquiry.update({ where: { id: inq.id }, data: { paidAt: paid } });
-      await writeAudit(tx, { actor, action: "contract.submission.payment", targetType: "contract_submission", targetId: cur.id, before: { paymentCompletedAt: cur.paymentCompletedAt }, after: { paymentCompletedAt: paid, reason: b.reason }, ip });
-    });
+      await writeAudit(tx, { actor, action: "contract.submission.payment", targetType: "contract_submission", targetId: cur.id, before: { paymentCompletedAt: fresh.paymentCompletedAt }, after: { paymentCompletedAt: paid, reason: b.reason }, ip });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }));
     return serializeSubmission((await loadSubmission(db, inquiryId))!);
   }
 

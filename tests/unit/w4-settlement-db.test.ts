@@ -38,7 +38,7 @@ const PDF = (n: number) => {
 };
 const PERIOD = { from: "2026-11-01", to: "2027-01-31" };
 
-type Fee = { side: string; status: string; source: string; feeAmount: number; brokerVatAmount: number | null; transactionAmount: number; basis: Record<string, unknown> | null; lines: string[]; splits: { partyCode: string; amount: number; status: string; isRemainder: boolean; accountKind: string | null; accountId: string | null }[] };
+type Fee = { side: string; status: string; source: string; feeAmount: number; brokerVatAmount: number | null; transactionAmount: number; basis: Record<string, unknown> | null; lines: string[]; splits: { partyCode: string; amount: number; status: string; isRemainder: boolean; accountKind: string | null; accountId: string | null; note?: string | null }[] };
 const byCode = (f: Fee) => Object.fromEntries(f.splits.filter((s) => !s.isRemainder).map((s) => [s.partyCode, s.amount]));
 
 d("W4 settlement engine (DB)", () => {
@@ -251,14 +251,15 @@ d("W4 settlement engine (DB)", () => {
     expect(await db.auditLog.count({ where: { action: { in: ["settlement.month.close", "settlement.month.reopen", "payout.pay"] } } })).toBeGreaterThanOrEqual(3);
   });
 
-  it("unresolved payee (no interpreter at confirm) is not paid; ADMIN override assigns it (reason kept)", async () => {
+  it("unresolved payee (no interpreter at confirm) is kept by the platform (owner decision 2026-12-05); ADMIN override assigns it (reason kept)", async () => {
     const inq = await newInquiry("noint", { interpreterId: null });
     const doc = await contractDoc();
     await S.submitContract(db, broker1, inq, { ...lease(10_000_000, 650_000), documentRawAssetId: doc.id });
     const conf = await S.confirmContractSubmission(db, admin, inq, {});
-    expect(conf.warnings).toContain("PAYEE_UNRESOLVED:INTERPRETER");
+    expect(conf.warnings).toEqual(expect.arrayContaining(["PAYEE_UNRESOLVED:INTERPRETER", "UNRESOLVED_TO_PLATFORM:TENANT:INTERPRETER"]));
     const t = (conf.settlement as unknown as Fee[]).find((f) => f.side === "TENANT")!;
-    expect(t.splits.find((s) => s.partyCode === "INTERPRETER")).toMatchObject({ status: "UNRESOLVED", accountId: null });
+    expect(t.splits.find((s) => s.partyCode === "INTERPRETER")).toMatchObject({ status: "RETAINED", accountId: null, note: "UNRESOLVED_TO_PLATFORM", amount: 42_000 });
+    expect(t.lines.some((l) => l.includes("플랫폼 귀속"))).toBe(true);
     const tenantRows = [
       { payerSide: "TENANT", partyTypeId: "pt_broker", ratioBp: 4000 }, { payerSide: "TENANT", partyTypeId: "pt_platform", ratioBp: 4000 },
       { payerSide: "TENANT", partyTypeId: "pt_store", ratioBp: 600 }, { payerSide: "TENANT", partyTypeId: "pt_interpreter", ratioBp: 1400, accountKind: "USER", accountId: interp.id },
@@ -269,7 +270,7 @@ d("W4 settlement engine (DB)", () => {
     const detail = await R.adminSettlementContract(db, admin, conf.contract.id);
     const dt = (detail.fees as unknown as Fee[]).find((f) => f.side === "TENANT")!;
     expect(dt.source).toBe("OVERRIDE");
-    expect(dt.splits.find((s) => s.partyCode === "INTERPRETER")).toMatchObject({ accountId: interp.id, amount: 42_000, status: "ESTIMATED" });
+    expect(dt.splits.find((s) => s.partyCode === "INTERPRETER")).toMatchObject({ accountId: interp.id, amount: 42_000, status: "ESTIMATED", note: null });
     // landlord side untouched by the TENANT-only override
     expect(byCode((detail.fees as unknown as Fee[]).find((f) => f.side === "LANDLORD")!)).toEqual({ BROKER: 180_000, PLATFORM: 120_000 });
     expect(detail.overrideHistory).toHaveLength(1);
@@ -339,5 +340,102 @@ d("W4 settlement engine (DB)", () => {
     expect((detail.override!.value as { appliedFeeRuleVersion: number }).appliedFeeRuleVersion).toBe(v.version);
     expect(detail.override!.reason).toBe("매매 규칙 입력 후 적용");
     expect(df[0]!.splits.every((s) => s.status === "PAYABLE" || s.status === "RETAINED")).toBe(true);
+  });
+  it("override payee accounts: resolver rules (ACCOUNT_NOT_ALLOWED / KIND_MISMATCH / REQUIRED), existence (ACCOUNT_NOT_FOUND), bare id normalized; fee above statutory max warns", async () => {
+    const PT = await import("@/server/settlement/party-types");
+    const { contractId } = await confirmedLease("ovacc", lease(10_000_000, 650_000));
+    const manual = await PT.createPartyType(db, { code: "W4_MANUAL_PAYEE", nameKo: "수동 지정 수령인", resolver: "MANUAL", sort: 60 }, admin);
+    const rows = (over: Record<string, Record<string, unknown>> = {}, extra: Record<string, unknown>[] = []) => [
+      { payerSide: "TENANT", partyTypeId: "pt_broker", ratioBp: 4000, ...over.broker }, { payerSide: "TENANT", partyTypeId: "pt_platform", ratioBp: extra.length ? 3000 : 4000, ...over.platform },
+      { payerSide: "TENANT", partyTypeId: "pt_store", ratioBp: 600, ...over.store }, { payerSide: "TENANT", partyTypeId: "pt_interpreter", ratioBp: 1400, ...over.interp }, ...extra,
+    ];
+    const set = (splits: unknown[], feeAmounts?: Record<string, number>) => C.setContractOverride(db, contractId, { splits, ...(feeAmounts ? { feeAmounts } : {}) }, "검증", admin);
+    expect(await code(set(rows({ platform: { accountKind: "STORE", accountId: "seed_store_1" } })))).toBe("ACCOUNT_NOT_ALLOWED");
+    expect(await code(set(rows({ platform: { accountKind: "USER" } })))).toBe("ACCOUNT_NOT_ALLOWED");
+    expect(await code(set(rows({ store: { accountKind: "USER", accountId: interp.id } })))).toBe("ACCOUNT_KIND_MISMATCH");
+    expect(await code(set(rows({ broker: { accountKind: "STORE", accountId: "seed_store_1" } })))).toBe("ACCOUNT_KIND_MISMATCH");
+    expect(await code(set(rows({ store: { accountKind: "STORE", accountId: "no_such_store" } })))).toBe("ACCOUNT_NOT_FOUND");
+    expect(await code(set(rows({ interp: { accountId: "no_such_user" } })))).toBe("ACCOUNT_NOT_FOUND");
+    expect(await code(set(rows({}, [{ payerSide: "TENANT", partyTypeId: manual.id, ratioBp: 1000 }])))).toBe("ACCOUNT_REQUIRED");
+    expect(await code(set(rows({}, [{ payerSide: "TENANT", partyTypeId: manual.id, ratioBp: 1000, accountKind: "AGENCY", accountId: "no_such_agency" }])))).toBe("ACCOUNT_NOT_FOUND");
+    // nothing was stored by the refused calls
+    expect((await db.contract.findUniqueOrThrow({ where: { id: contractId } })).override).toBeNull();
+    // bare id on a fixed-table resolver gets the resolver's kind; MANUAL with an existing account is accepted
+    const ok = await set(rows({ store: { accountId: "seed_store_2" } }, [{ payerSide: "TENANT", partyTypeId: manual.id, ratioBp: 1000, accountKind: "STORE", accountId: "seed_store_1" }]));
+    expect(ok.warnings).toEqual([]);
+    const stored = (await db.contract.findUniqueOrThrow({ where: { id: contractId } })).override as { splits: { partyTypeId: string; accountKind: string | null; accountId: string | null }[] };
+    expect(stored.splits.find((x) => x.partyTypeId === "pt_store")).toMatchObject({ accountKind: "STORE", accountId: "seed_store_2" });
+    const det = await R.adminSettlementContract(db, admin, contractId);
+    const tf = (det.fees as unknown as Fee[]).find((f) => f.side === "TENANT")!;
+    expect(tf.splits.find((x) => x.partyCode === "W4_MANUAL_PAYEE")).toMatchObject({ accountKind: "STORE", accountId: "seed_store_1", amount: 30_000 });
+    // 10M + 650k × 100 = 75M → 0.4%, cap 300,000 → statutory max 300,000 per side: warn above it, never block
+    expect((await set(rows(), { TENANT: 300_000 })).warnings).toEqual([]);
+    const above = await set(rows(), { TENANT: 300_001, LANDLORD: 500_000 });
+    expect(above.warnings).toEqual(expect.arrayContaining(["OVERRIDE_FEE_ABOVE_MAX:TENANT", "OVERRIDE_FEE_ABOVE_MAX:LANDLORD"]));
+    expect(Object.fromEntries((await db.brokerageFee.findMany({ where: { contractId } })).map((f) => [f.side, Number(f.feeAmount)]))).toEqual({ TENANT: 300_001, LANDLORD: 500_000 });
+    await PT.patchPartyType(db, manual.id, { active: false }, admin);
+  });
+
+  it("DB guard: a share only enters a payout of its contract's KST payment month; payment time cannot leave the payout month (PAYOUT_MONTH_MISMATCH)", async () => {
+    const a = await confirmedLease("gdA", lease(10_000_000, 650_000), "2026-03-31T23:59:59.999+09:00");
+    const b = await confirmedLease("gdB", lease(10_000_000, 650_000), "2026-04-01T00:00:00.000+09:00");
+    const mar = await P.closeMonth(db, { month: "2026-03" }, admin, "ip", new Date("2026-04-01T00:00:00+09:00"));
+    const marPayout = mar.payouts.find((p) => p.partyCode === "BROKER")!;
+    const bShare = await db.feeSplit.findFirstOrThrow({ where: { fee: { contractId: b.contractId }, partyTypeId: "pt_broker" } });
+    expect(await code(db.$executeRawUnsafe(`UPDATE fee_splits SET payout_id = '${marPayout.id}' WHERE id = '${bShare.id}'`))).toMatch(/PAYOUT_MONTH_MISMATCH/);
+    const unpaid = await confirmedLease("gdU", lease(10_000_000, 650_000));
+    const uShare = await db.feeSplit.findFirstOrThrow({ where: { fee: { contractId: unpaid.contractId }, partyTypeId: "pt_broker" } });
+    expect(await code(db.$executeRawUnsafe(`UPDATE fee_splits SET payout_id = '${marPayout.id}' WHERE id = '${uShare.id}'`))).toMatch(/PAYOUT_MONTH_MISMATCH/);
+    // bypassing the service: moving A's payment time out of March is refused by the DB; inside March it is allowed
+    const subA = await db.contractSubmission.findFirstOrThrow({ where: { contractId: a.contractId } });
+    expect(await code(db.$executeRawUnsafe(`UPDATE contract_submissions SET payment_completed_at = '2026-03-31T15:00:00.000' WHERE id = '${subA.id}'`))).toMatch(/PAYOUT_MONTH_MISMATCH/);
+    expect(await code(db.$executeRawUnsafe(`UPDATE contract_submissions SET payment_completed_at = NULL WHERE id = '${subA.id}'`))).toMatch(/PAYOUT_MONTH_MISMATCH/);
+    expect(await db.$executeRawUnsafe(`UPDATE contract_submissions SET payment_completed_at = '2026-03-31T14:00:00.000' WHERE id = '${subA.id}'`)).toBe(1);
+    expect(await db.feeSplit.count({ where: { fee: { contractId: a.contractId }, payoutId: { not: null } } })).toBeGreaterThan(0);
+  });
+
+  it("race: payment time change vs month close (repeated) never leaves a share in another month's payout", async () => {
+    const { kstMonthOf } = await import("@/server/settlement/months");
+    const months = ["2026-04", "2026-05", "2026-06", "2026-07", "2026-08", "2026-09"];
+    for (const [i, m] of months.entries()) {
+      const x = await confirmedLease(`race${i}`, lease(10_000_000, 650_000), `${m}-10T10:00:00+09:00`);
+      const next = months[i + 1] ?? "2026-10";
+      const [closeR, patchR] = await Promise.allSettled([
+        P.closeMonth(db, { month: m }, admin, "ip", new Date(`${next}-02T00:00:00+09:00`)),
+        S.patchContractSubmission(db, admin, x.inq, { paymentCompletedAt: `${next}-01T10:00:00+09:00`, reason: "race" }),
+      ]);
+      // either side may lose, but only with a clean business error (or a retried-out conflict)
+      for (const r of [closeR, patchR]) if (r.status === "rejected") expect(await code(Promise.reject(r.reason))).toMatch(/^(PAYOUT_LOCKED|RETRY)$/);
+      const sub = await db.contractSubmission.findFirstOrThrow({ where: { contractId: x.contractId } });
+      const inPayouts = await db.feeSplit.findMany({ where: { fee: { contractId: x.contractId }, payoutId: { not: null } }, select: { payout: { select: { month: true } } } });
+      for (const s of inPayouts) expect(s.payout!.month).toBe(kstMonthOf(sub.paymentCompletedAt!));
+      // close won → shares are in month m and the payment time stayed; patch won → nothing of this contract in a payout
+      if (patchR.status === "fulfilled") expect(inPayouts).toEqual([]);
+      else expect(kstMonthOf(sub.paymentCompletedAt!)).toBe(m);
+    }
+  });
+
+  it("unresolvedShareTo is a versioned snapshot rule: HOLD version → UNRESOLVED (kept after a rebuild); REMAINDER_PARTY again for new contracts", async () => {
+    const hold = await FR.deriveFeeRuleVersionFromBody(db, { reason: "검증: 보류", changes: { unresolvedShareTo: "HOLD" } }, admin);
+    expect(hold.unresolvedShareTo).toBe("HOLD");
+    const inq = await newInquiry("hold", { interpreterId: null });
+    const doc = await contractDoc();
+    await S.submitContract(db, broker1, inq, { ...lease(10_000_000, 650_000), documentRawAssetId: doc.id });
+    const conf = await S.confirmContractSubmission(db, admin, inq, {});
+    expect(conf.warnings).toContain("PAYEE_UNRESOLVED:INTERPRETER");
+    expect(conf.warnings.some((w) => w.startsWith("UNRESOLVED_TO_PLATFORM"))).toBe(false);
+    const share = () => db.feeSplit.findFirstOrThrow({ where: { fee: { contractId: conf.contract.id, side: "TENANT" }, partyTypeId: "pt_interpreter" } });
+    expect((await share()).note).toBeNull();
+    expect((conf.settlement as unknown as Fee[]).find((f) => f.side === "TENANT")!.splits.find((s) => s.partyCode === "INTERPRETER")!.status).toBe("UNRESOLVED");
+    const back = await FR.deriveFeeRuleVersionFromBody(db, { reason: "검증: 플랫폼 귀속 복귀", changes: { unresolvedShareTo: "REMAINDER_PARTY" } }, admin);
+    expect(back.unresolvedShareTo).toBe("REMAINDER_PARTY");
+    // the contract keeps its snapshot rule even when rebuilt after the current rule changed
+    await C.setContractOverride(db, conf.contract.id, null, "재계산", admin);
+    expect((await share()).note).toBeNull();
+    const inq2 = await newInquiry("rp", { interpreterId: null });
+    const doc2 = await contractDoc();
+    await S.submitContract(db, broker1, inq2, { ...lease(10_000_000, 650_000), documentRawAssetId: doc2.id });
+    const conf2 = await S.confirmContractSubmission(db, admin, inq2, {});
+    expect(conf2.warnings).toContain("UNRESOLVED_TO_PLATFORM:TENANT:INTERPRETER");
   });
 });

@@ -303,6 +303,14 @@ enum RoundingMode {
   CEIL
 }
 
+/// What happens to a split share whose party type has no resolvable payee (e.g. no attributed QR store, no assigned
+/// interpreter). REMAINDER_PARTY: kept by the version's remainder party (like the rounding remainder) — share status
+/// RETAINED, fee_splits.note = UNRESOLVED_TO_PLATFORM. HOLD: share stays UNRESOLVED until an override assigns a payee.
+enum UnresolvedShareTo {
+  REMAINDER_PARTY
+  HOLD
+}
+
 enum FeeSplitOwnerType {
   SHOP_ITEM
   TRAVEL_PRODUCT
@@ -1049,6 +1057,9 @@ model FeeRuleVersion {
   roundingUnit         Int          @map("rounding_unit")
   /// rounding remainder goes to this party type
   remainderPartyTypeId String       @map("remainder_party_type_id")
+  /// share of a party type without a resolvable payee → remainder party (default) or held as UNRESOLVED.
+  /// Versions created before 2026-12-05 owner decision: HOLD (migration w4_settlement_fixes).
+  unresolvedShareTo    UnresolvedShareTo @default(REMAINDER_PARTY) @map("unresolved_share_to")
 
   remainderParty PartyType      @relation("FeeRuleRemainderParty", fields: [remainderPartyTypeId], references: [id], onDelete: Restrict)
   brackets       FeeBracket[]
@@ -1235,6 +1246,9 @@ model FeeSplit {
   isRemainder Boolean      @default(false) @map("is_remainder")
   /// monthly payout this share was paid in (every party type, incl. the QR store share — replaces `incentives`)
   payoutId    String?      @map("payout_id")
+  /// UNRESOLVED_TO_PLATFORM: no resolvable payee at settlement time; kept by the remainder party (snapshot rule
+  /// unresolvedShareTo = REMAINDER_PARTY). null otherwise.
+  note        String?
 
   fee       BrokerageFee @relation(fields: [feeId], references: [id], onDelete: Cascade)
   partyType PartyType    @relation(fields: [partyTypeId], references: [id], onDelete: Restrict)
@@ -1459,6 +1473,8 @@ model OrderSplit {
   settlementId        String?        @map("settlement_id")
   /// payout that paid this row (supplier remainder rows → supplier payout; other payee rows → their own payout)
   payoutId            String?        @map("payout_id")
+  /// UNRESOLVED_TO_PLATFORM: no resolvable payee at order time; kept by the platform (snapshot unresolvedShareTo)
+  note                String?
   createdAt           DateTime       @default(now()) @map("created_at")
 
   order      Order             @relation(fields: [orderId], references: [id], onDelete: Restrict)

@@ -8,12 +8,13 @@ import { writeAudit, toJsonSafe } from "../audit";
 import { ApiError, notFound } from "../errors";
 import { Prisma, type Db, type Role, type Tx } from "../db";
 import { AccountKind, FeeDealKind, PartyResolver } from "../db/generated/enums";
-import { RESOLVER_ACCOUNT_KIND } from "./accounts";
+import { assertAccountsExist, RESOLVER_ACCOUNT_KIND } from "./accounts";
 import { persistContractSettlement, type ContractFeeInputs } from "./contract-settlement";
+import { statutoryMaxFee, type FeeSnapshot } from "./engine";
 import { buildFeeRuleSnapshot, getFeeRuleVersionAt } from "./fee-rules";
 import { loadPartyTypes } from "./party-types";
 import { contractOverrideSchema } from "./schemas";
-import { checkSaleRulesConfigured, validateContractOverride } from "./validate";
+import { checkSaleRulesConfigured, OVERRIDE_FEE_ABOVE_MAX, validateContractOverride, type ContractOverride } from "./validate";
 
 type Actor = { id: string; role: Role };
 
@@ -107,7 +108,9 @@ export async function createContract(tx: Tx, input: CreateContractInput & { supe
  * Sets (or clears with `override = null`) the per-contract exception. Reason is always required.
  * ADMIN-only: callers must check the "settlement:manage" action.
  * A confirmed contract's fees / shares are rebuilt in the same transaction (409 PAYOUT_LOCKED once a share is in a
- * payout). Returns the contract + rebuild warnings.
+ * payout). Payee accounts are validated against the party type's resolver (validateContractOverride) and must exist
+ * (400 ACCOUNT_NOT_FOUND). Returns the contract + warnings: rebuild warnings and OVERRIDE_FEE_ABOVE_MAX:<side> when a
+ * manual fee exceeds the statutory maximum of that side (rate sheet of the contract's snapshot) — a warning, not a block.
  */
 export async function setContractOverride(db: Db, contractId: string, overrideBody: unknown | null, reason: string, actor: Actor, ip?: string) {
   const why = (reason ?? "").trim();
@@ -116,9 +119,11 @@ export async function setContractOverride(db: Db, contractId: string, overrideBo
   if (!contract) throw notFound();
   if (contract.supersededAt) throw new ApiError(409, "CONTRACT_SUPERSEDED", "대체된 (이력) 계약은 바꿀 수 없습니다.");
   let next: Prisma.InputJsonValue | null = null;
+  const feeWarnings: string[] = [];
   if (overrideBody !== null) {
-    const o = contractOverrideSchema.parse(overrideBody);
-    validateContractOverride(o, contract.dealKind, await loadPartyTypes(db));
+    const o = validateContractOverride(contractOverrideSchema.parse(overrideBody), contract.dealKind, await loadPartyTypes(db));
+    await assertAccountsExist(db, o.splits);
+    feeWarnings.push(...overrideFeeWarnings(o, contract));
     next = toJsonSafe(o) as Prisma.InputJsonValue;
   }
   const now = new Date();
@@ -137,7 +142,30 @@ export async function setContractOverride(db: Db, contractId: string, overrideBo
     if (contract.feeInputs) warnings = (await persistContractSettlement(tx, contractId, actor)).warnings;
     return u;
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
-  return Object.assign(updated, { warnings });
+  return Object.assign(updated, { warnings: [...feeWarnings, ...warnings] });
+}
+
+/** OVERRIDE_FEE_ABOVE_MAX:<side> for manual fees above the statutory max of the side (contracts with fee inputs only). */
+function overrideFeeWarnings(
+  o: ContractOverride,
+  c: { dealKind: FeeDealKind; deposit: bigint | null; monthlyRent: bigint | null; annualRent: bigint | null; contractAmount: bigint | null; feeRuleSnapshot: unknown; feeInputs: unknown },
+): string[] {
+  const inputs = c.feeInputs as ContractFeeInputs | null;
+  if (!inputs) return [];
+  const out: string[] = [];
+  for (const [side, fee] of Object.entries(o.feeAmounts) as [string, bigint | undefined][]) {
+    if (fee === undefined) continue;
+    let max: bigint | null = null;
+    try {
+      max = statutoryMaxFee(c.feeRuleSnapshot as FeeSnapshot, {
+        dealKind: c.dealKind, deposit: c.deposit, monthlyRent: c.monthlyRent, annualRent: c.annualRent, salePrice: c.contractAmount, propertyClass: inputs.propertyClass,
+      });
+    } catch {
+      max = null; // incomplete amounts: nothing to compare with
+    }
+    if (max !== null && fee > max) out.push(`${OVERRIDE_FEE_ABOVE_MAX}:${side}`);
+  }
+  return out;
 }
 
 /**

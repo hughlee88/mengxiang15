@@ -184,7 +184,15 @@ d("settlement audit — contract confirm (DB)", () => {
       return;
     }
     const fee = await db.brokerageFee.create({ data: { contractId, side: "TENANT", transactionAmount: B(75_000_000), feeAmount: B(300_000) } });
-    await db.feeSplit.create({ data: { feeId: fee.id, partyTypeId: "pt_store", accountKind: "STORE", accountId: "seed_store_1", ratioBp: 600, amount: B(18_000), payoutId: payout.id } });
+    const share = { feeId: fee.id, partyTypeId: "pt_store", accountKind: "STORE" as const, accountId: "seed_store_1", ratioBp: 600, amount: B(18_000), payoutId: payout.id };
+    // since w4_settlement_fixes the DB refuses a share of a contract without payment time in a payout
+    // (fee_splits_payout_month → PAYOUT_MONTH_MISMATCH); the fixture simulates data from before that guard
+    expect(await code(db.feeSplit.create({ data: share }))).toMatch(/PAYOUT_MONTH_MISMATCH/);
+    await db.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(`ALTER TABLE "fee_splits" DISABLE TRIGGER "fee_splits_payout_month"`);
+      await tx.feeSplit.create({ data: share });
+      await tx.$executeRawUnsafe(`ALTER TABLE "fee_splits" ENABLE TRIGGER "fee_splits_payout_month"`);
+    });
   }
 
   it("legacy contract (no confirmed submission) is SUPERSEDED on confirm by a new row with the confirm-time snapshot; old row kept frozen as history", async () => {

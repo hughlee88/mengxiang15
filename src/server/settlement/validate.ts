@@ -4,7 +4,7 @@
  */
 import { BP_SCALE, BP_SCALE_BIG } from "@/lib/money";
 import { ApiError } from "../errors";
-import { FeeDealKind, FeeSide, PartyResolver, type AccountKind, type FeePropertyClass, type FeeSplitMode, type RoundingMode } from "../db/generated/enums";
+import { FeeDealKind, FeeSide, PartyResolver, type AccountKind, type FeePropertyClass, type FeeSplitMode, type RoundingMode, type UnresolvedShareTo } from "../db/generated/enums";
 import { RESOLVER_ACCOUNT_KIND } from "./accounts";
 
 export const VALIDATION_CODES = [
@@ -23,11 +23,14 @@ export const VALIDATION_CODES = [
   "DUPLICATE_PARTY_ROW",
   "FEE_SPLIT_EXCEEDS",
   "EFFECTIVE_FROM_IN_PAST",
+  "ACCOUNT_NOT_FOUND",
 ] as const;
 
 /** Warning codes (never errors): returned next to data so the operator can review. */
 export const FEE_SPLIT_EXCEEDS_PRICE = "FEE_SPLIT_EXCEEDS_PRICE";
 export const TEMPLATE_FIXED_EXCEEDS_PRICE = "TEMPLATE_FIXED_EXCEEDS_PRICE";
+/** contract override: manual fee of a side above the statutory maximum (rate sheet max rate / cap) — `${code}:${side}` */
+export const OVERRIDE_FEE_ABOVE_MAX = "OVERRIDE_FEE_ABOVE_MAX";
 
 /**
  * Clock-skew tolerance for `effectiveFrom` of new rule versions (technical, not a business value): a version may
@@ -107,6 +110,8 @@ export interface FeeRuleContent {
   /** default suggestion of a contract's officetelQualified (전용면적 ㎡ 이하); null = none */
   officetelMaxAreaM2?: number | null;
   note?: string | null;
+  /** share of a party type without a resolvable payee: remainder party (default) or HOLD (UNRESOLVED) */
+  unresolvedShareTo?: UnresolvedShareTo;
 }
 
 export interface SplitGroupSum {
@@ -318,10 +323,37 @@ export interface ContractOverride {
   appliedFeeRuleVersion?: number | null;
 }
 
-/** Override rows must use the contract's deal kind sides; each non-empty side sums to 10000bp. */
-export function validateContractOverride(o: ContractOverride, dealKind: FeeDealKind, parties: PartyTypeMap) {
+/**
+ * Override rows must use the contract's deal kind sides; each non-empty side sums to 10000bp. Payee accounts follow the
+ * party type's resolver exactly like commerce rows (validateProductSplitRows):
+ *  - resolver without account (PLATFORM) → 400 ACCOUNT_NOT_ALLOWED when an account (kind or id) is given
+ *  - MANUAL (explicit) → 400 ACCOUNT_REQUIRED without kind + id
+ *  - fixed account table (OFFICE / STORE / USER) → 400 ACCOUNT_KIND_MISMATCH for another kind; a bare id gets the
+ *    resolver's kind; no id → resolved from the contract's frozen payees.
+ * Account EXISTENCE needs the DB: callers run assertAccountsExist (400 ACCOUNT_NOT_FOUND) on the returned rows.
+ * Returns the override with normalized rows.
+ */
+export function validateContractOverride(o: ContractOverride, dealKind: FeeDealKind, parties: PartyTypeMap): ContractOverride {
   const asRules: SplitRuleInput[] = o.splits.map((s) => ({ dealKind, payerSide: s.payerSide, partyTypeId: s.partyTypeId, ratioBp: s.ratioBp }));
   validateSplitRules(asRules, parties);
   const badFeeSides = (Object.keys(o.feeAmounts) as FeeSide[]).filter((s) => !PAYER_SIDES[dealKind].includes(s));
   if (badFeeSides.length) throw new ApiError(400, "SPLIT_SIDE_INVALID", "거래 종류와 수수료 부담 측이 맞지 않습니다.", { feeSides: badFeeSides });
+  const splits = o.splits.map((r, i): ContractOverrideSplit => {
+    const fixed = RESOLVER_ACCOUNT_KIND[parties.get(r.partyTypeId)!.resolver];
+    const hasAccount = !!r.accountId;
+    if (fixed === null) {
+      if (hasAccount || r.accountKind) throw new ApiError(400, "ACCOUNT_NOT_ALLOWED", "이 당사자 유형에는 대상 계정을 지정하지 않습니다.", { row: i, partyTypeId: r.partyTypeId });
+      return { ...r, accountKind: null, accountId: null };
+    }
+    if (fixed === "EXPLICIT") {
+      if (!hasAccount || !r.accountKind) throw new ApiError(400, "ACCOUNT_REQUIRED", "이 당사자 유형은 대상 계정(종류·ID)이 필요합니다.", { row: i, partyTypeId: r.partyTypeId });
+      return { ...r };
+    }
+    if (fixed === "BY_PRODUCT") throw new ApiError(400, "SPLIT_PARTY_NOT_ALLOWED", "상품 공급자 유형은 부동산 배분 규칙에 쓸 수 없습니다.", { partyTypeIds: [r.partyTypeId] }); // defensive (validateSplitRules)
+    if (r.accountKind && r.accountKind !== fixed) {
+      throw new ApiError(400, "ACCOUNT_KIND_MISMATCH", "대상 계정 종류가 당사자 유형과 맞지 않습니다.", { row: i, partyTypeId: r.partyTypeId, expected: fixed });
+    }
+    return { ...r, accountKind: hasAccount ? fixed : null, accountId: hasAccount ? r.accountId : null };
+  });
+  return { ...o, splits };
 }

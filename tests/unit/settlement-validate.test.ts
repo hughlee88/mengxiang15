@@ -248,6 +248,35 @@ describe("contract override", () => {
     const badFee = contractOverrideSchema.parse({ splits: [], feeAmounts: { TENANT: 1 } });
     expect(code(() => validateContractOverride(badFee, "SALE", P))).toBe("SPLIT_SIDE_INVALID");
   });
+
+  it("payee accounts follow the party type's resolver (auditor finding I)", () => {
+    const rows = (over: Record<string, Record<string, unknown>> = {}, extra: Record<string, unknown>[] = []) =>
+      contractOverrideSchema.parse({ splits: [
+        { payerSide: "TENANT", partyTypeId: "pt_broker", ratioBp: 4000, ...over.broker }, { payerSide: "TENANT", partyTypeId: "pt_platform", ratioBp: extra.length ? 3000 : 4000, ...over.platform },
+        { payerSide: "TENANT", partyTypeId: "pt_store", ratioBp: 600, ...over.store }, { payerSide: "TENANT", partyTypeId: "pt_interpreter", ratioBp: 1400, ...over.interp }, ...extra,
+      ] });
+    const v = (o: ReturnType<typeof rows>) => code(() => validateContractOverride(o, "LEASE", P));
+    expect(v(rows({ platform: { accountKind: "STORE", accountId: "s1" } }))).toBe("ACCOUNT_NOT_ALLOWED");
+    expect(v(rows({ platform: { accountId: "s1" } }))).toBe("ACCOUNT_NOT_ALLOWED");
+    expect(v(rows({ store: { accountKind: "USER", accountId: "u1" } }))).toBe("ACCOUNT_KIND_MISMATCH");
+    expect(v(rows({ interp: { accountKind: "STORE", accountId: "s1" } }))).toBe("ACCOUNT_KIND_MISMATCH");
+    expect(v(rows({}, [{ payerSide: "TENANT", partyTypeId: "pt_referrer", ratioBp: 1000 }]))).toBe("ACCOUNT_REQUIRED");
+    expect(v(rows({}, [{ payerSide: "TENANT", partyTypeId: "pt_referrer", ratioBp: 1000, accountId: "u1" }]))).toBe("ACCOUNT_REQUIRED");
+    expect(v(rows({}, [{ payerSide: "TENANT", partyTypeId: "pt_supplier", ratioBp: 1000 }]))).toBe("SPLIT_PARTY_NOT_ALLOWED");
+    // normalization: bare id gets the resolver's kind; a kind without id is dropped (payee from the frozen snapshot)
+    const ok = validateContractOverride(rows({ store: { accountId: "s2" }, interp: { accountKind: "USER" } }, [{ payerSide: "TENANT", partyTypeId: "pt_referrer", ratioBp: 1000, accountKind: "AGENCY", accountId: "a1" }]), "LEASE", P);
+    expect(ok.splits.map((s) => [s.partyTypeId, s.accountKind, s.accountId])).toEqual([
+      ["pt_broker", null, null], ["pt_platform", null, null], ["pt_store", "STORE", "s2"], ["pt_interpreter", null, null], ["pt_referrer", "AGENCY", "a1"],
+    ]);
+  });
+
+  it("fee rule content: unresolvedShareTo is optional and limited to REMAINDER_PARTY | HOLD", () => {
+    const base = { ...V1, splits: V1.splits, reason: "x" };
+    const j = JSON.parse(JSON.stringify(base, (_k, x) => (typeof x === "bigint" ? x.toString() : x)));
+    expect(feeRuleCreateSchema.safeParse(j).success).toBe(true);
+    expect(feeRuleCreateSchema.safeParse({ ...j, unresolvedShareTo: "HOLD" }).success).toBe(true);
+    expect(feeRuleCreateSchema.safeParse({ ...j, unresolvedShareTo: "PLATFORM" }).success).toBe(false);
+  });
 });
 
 describe("migration seed data (revenue_split_flexible) satisfies the validators", () => {

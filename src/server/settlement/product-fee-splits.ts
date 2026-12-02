@@ -16,6 +16,7 @@ import { AccountKind, FeeSplitOwnerType, FeeTemplateCategory } from "../db/gener
 import { canReadProductFeeSplit, type Actor, type CommerceOwner } from "../rbac/ownership";
 import { can } from "../rbac/permissions";
 import { productSplitPutSchema } from "./schemas";
+import { assertAccountsExist } from "./accounts";
 import { loadPartyTypes } from "./party-types";
 import {
   assertEffectiveFromNotPast,
@@ -78,22 +79,6 @@ function rowView(r: StoredRow, parties: PartyTypeMap, full: boolean) {
 function remainderView(rows: readonly StoredRow[], price: bigint | null) {
   const s = computeSupplierRemainder(rows, price);
   return { pctBp: s.pctBp, fixedTotal: moneyToApi(s.fixedTotal), amountAtPrice: moneyToApi(s.amountAtPrice), exceedsPrice: s.exceedsPrice };
-}
-
-const ACCOUNT_TABLE: Record<AccountKind, (db: DbLike, id: string) => Promise<unknown>> = {
-  [AccountKind.OFFICE]: (db, id) => db.brokerOffice.findUnique({ where: { id }, select: { id: true } }),
-  [AccountKind.STORE]: (db, id) => db.store.findUnique({ where: { id }, select: { id: true } }),
-  [AccountKind.USER]: (db, id) => db.user.findUnique({ where: { id }, select: { id: true } }),
-  [AccountKind.AGENCY]: (db, id) => db.agency.findUnique({ where: { id }, select: { id: true } }),
-  [AccountKind.PARTNER]: (db, id) => db.partner.findUnique({ where: { id }, select: { id: true } }),
-};
-
-async function assertAccountsExist(db: DbLike, rows: readonly StoredRow[]) {
-  for (const [i, r] of rows.entries()) {
-    if (r.accountKind && r.accountId && !(await ACCOUNT_TABLE[r.accountKind](db, r.accountId))) {
-      throw new ApiError(400, "ACCOUNT_NOT_FOUND", "대상 계정을 찾을 수 없습니다.", { row: i, accountKind: r.accountKind, accountId: r.accountId });
-    }
-  }
 }
 
 function rowCreateData(rows: readonly StoredRow[]) {

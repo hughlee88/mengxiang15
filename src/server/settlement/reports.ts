@@ -154,7 +154,7 @@ export async function adminSettlementSummary(db: Db, actor: Actor, q: unknown, n
   for (const s of shares) {
     const sub = s.fee.contract.submission;
     const paid = sub?.paymentCompletedAt ?? null;
-    const status = shareStatus({ resolver: s.partyType.resolver, accountId: s.accountId, paymentCompletedAt: paid, payout: s.payout });
+    const status = shareStatus({ resolver: s.partyType.resolver, accountId: s.accountId, note: s.note, paymentCompletedAt: paid, payout: s.payout });
     let key: string;
     let label: string;
     let extra: Partial<Row> = {};
@@ -224,7 +224,7 @@ export async function ownSettlement(db: Db, actor: Actor, q: unknown, now = new 
   const items = shares.map((s) => {
     const sub = s.fee.contract.submission;
     const paid = sub?.paymentCompletedAt ?? null;
-    const full = shareStatus({ resolver: s.partyType.resolver, accountId: s.accountId, paymentCompletedAt: paid, payout: s.payout });
+    const full = shareStatus({ resolver: s.partyType.resolver, accountId: s.accountId, note: s.note, paymentCompletedAt: paid, payout: s.payout });
     const status: OwnStatus = full === "PAID" ? "PAID" : full === "IN_PAYOUT" || full === "PAYABLE" ? "PAYABLE" : "ESTIMATED";
     // allow-list (common to every own view)
     const base = {

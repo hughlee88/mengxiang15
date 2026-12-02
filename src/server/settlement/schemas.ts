@@ -4,7 +4,7 @@
  */
 import { z } from "zod";
 import { BP_SCALE, moneyFromApi } from "@/lib/money";
-import { AccountKind, FeeDealKind, FeePropertyClass, FeeSide, FeeSplitMode, PartyResolver, RoundingMode } from "../db/generated/enums";
+import { AccountKind, FeeDealKind, FeePropertyClass, FeeSide, FeeSplitMode, PartyResolver, RoundingMode, UnresolvedShareTo } from "../db/generated/enums";
 import type { ContractOverride, FeeRuleContent, ProductSplitRowInput } from "./validate";
 
 const values = <T extends Record<string, string>>(o: T) => Object.values(o) as [T[keyof T], ...T[keyof T][]];
@@ -79,6 +79,7 @@ export const feeRuleContentSchema = z
     splits: z.array(splitRuleSchema).max(200),
     rounding: roundingSchema,
     remainderPartyTypeId: zId,
+    unresolvedShareTo: z.enum(values(UnresolvedShareTo)).optional(),
     officetelMaxAreaM2: zAreaM2.optional(),
     note: zNote.optional(),
   })
@@ -119,6 +120,7 @@ export const feeRuleDeriveSchema = z
         rentFormula: rentFormulaSchema.partial().optional(),
         rounding: roundingSchema.optional(),
         remainderPartyTypeId: zId.optional(),
+        unresolvedShareTo: z.enum(values(UnresolvedShareTo)).optional(),
         officetelMaxAreaM2: zAreaM2.optional(),
         note: zNote.optional(),
       })

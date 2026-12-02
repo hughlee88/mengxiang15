@@ -3,7 +3,7 @@
  * boundaries, refund settings validation. No database.
  */
 import { describe, expect, it } from "vitest";
-import { computeCommerceSplit, refundOf, splitDeltas, sumLines, type CommerceSnapshot } from "@/server/commerce/split";
+import { computeCommerceSplit, refundOf, splitDeltas, sumLines, UNRESOLVED_TO_PLATFORM, type CommerceSnapshot } from "@/server/commerce/split";
 import { evaluateShop, evaluateTravel, kstDay } from "@/server/commerce/refund-rules";
 import { parseSettingValue } from "@/server/settings";
 
@@ -27,6 +27,21 @@ const TEMPLATE = snap([
 const amounts = (l: ReturnType<typeof computeCommerceSplit>["lines"]) => l.map((x) => [x.partyTypeId, Number(x.amount), Number(x.vatAmount)]);
 
 describe("commerce split", () => {
+  it("row without payee: REMAINDER_PARTY snapshot flags UNRESOLVED_TO_PLATFORM (amounts unchanged); HOLD / legacy: no flag", () => {
+    const rows: CommerceSnapshot["rows"] = [
+      { partyTypeId: "pt_platform", accountKind: null, accountId: null, mode: "PCT", valueBp: 1000, amountWon: null },
+      { partyTypeId: "pt_store", accountKind: null, accountId: null, mode: "PCT", valueBp: 500, amountWon: null },
+    ];
+    const noStore = { ...snap(rows), payees: [{ accountKind: null, accountId: null }, { accountKind: null, accountId: null }] } as CommerceSnapshot;
+    const rp = computeCommerceSplit({ ...noStore, unresolvedShareTo: "REMAINDER_PARTY" }, n(100_000), 1).lines;
+    expect(rp.map((l) => [l.partyTypeId, Number(l.amount), l.note])).toEqual([["pt_platform", 10_000, null], ["pt_store", 5_000, UNRESOLVED_TO_PLATFORM], ["pt_supplier", 84_000, null]]);
+    const hold = computeCommerceSplit({ ...noStore, unresolvedShareTo: "HOLD" }, n(100_000), 1).lines;
+    expect(hold.map((l) => [Number(l.amount), l.note])).toEqual([[10_000, null], [5_000, null], [84_000, null]]);
+    expect(computeCommerceSplit(noStore, n(100_000), 1).lines.every((l) => l.note === null)).toBe(true);
+    // with a payee: never flagged
+    expect(computeCommerceSplit({ ...snap(rows), unresolvedShareTo: "REMAINDER_PARTY" }, n(100_000), 1).lines.every((l) => l.note === null)).toBe(true);
+  });
+
   it("template 10% (VAT on top) + store 0% + supplier remainder; sums to the base", () => {
     const { lines, capped } = computeCommerceSplit(TEMPLATE, n(120_000), 1);
     expect(amounts(lines)).toEqual([["pt_platform", 12_000, 1_200], ["pt_store", 0, 0], ["pt_supplier", 106_800, 0]]);

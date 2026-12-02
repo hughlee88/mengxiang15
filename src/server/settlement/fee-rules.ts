@@ -39,6 +39,7 @@ export function versionToContent(v: FeeRuleVersionFull): FeeRuleContent {
     splits: v.splitRules.map((s) => ({ dealKind: s.dealKind, payerSide: s.payerSide, partyTypeId: s.partyTypeId, ratioBp: s.ratioBp })),
     rounding: { mode: v.roundingMode, unit: v.roundingUnit },
     remainderPartyTypeId: v.remainderPartyTypeId,
+    unresolvedShareTo: v.unresolvedShareTo,
     officetelMaxAreaM2: v.officetelMaxAreaM2,
     note: v.note,
   };
@@ -66,6 +67,8 @@ export function serializeFeeRuleVersion(v: FeeRuleVersionFull) {
     splits: v.splitRules.map((s) => ({ dealKind: s.dealKind, payerSide: s.payerSide, partyTypeId: s.partyTypeId, ratioBp: s.ratioBp })),
     rounding: { mode: v.roundingMode, unit: v.roundingUnit },
     remainderPartyTypeId: v.remainderPartyTypeId,
+    /** share of a party type without a resolvable payee: REMAINDER_PARTY (kept by the remainder party) | HOLD (UNRESOLVED) */
+    unresolvedShareTo: v.unresolvedShareTo,
     saleRules: checkSaleRulesConfigured({ splits: v.splitRules }),
     warnings: feeRuleWarnings(v.splitRules),
   };
@@ -122,6 +125,7 @@ export async function createFeeRuleVersion(db: Db, content: FeeRuleContent, acto
           roundingMode: content.rounding.mode,
           roundingUnit: content.rounding.unit,
           remainderPartyTypeId: content.remainderPartyTypeId,
+          ...(content.unresolvedShareTo !== undefined ? { unresolvedShareTo: content.unresolvedShareTo } : {}),
           brackets: { create: content.brackets.map((b) => ({ propertyClass: b.propertyClass, dealKind: b.dealKind, minAmount: b.minAmount, maxAmount: b.maxAmount, rateBp: b.rateBp, capAmount: b.capAmount, negotiable: b.negotiable ?? false, note: b.note })) },
           splitRules: { create: content.splits.map((s, i) => ({ dealKind: s.dealKind, payerSide: s.payerSide, partyTypeId: s.partyTypeId, ratioBp: s.ratioBp, sort: i })) },
         },
@@ -182,6 +186,7 @@ export async function deriveFeeRuleVersionFromBody(db: Db, body: unknown, actor:
         rentFormula: { ...c.rentFormula, ...(ch.rentFormula ?? {}) },
         rounding: ch.rounding ?? c.rounding,
         remainderPartyTypeId: ch.remainderPartyTypeId ?? c.remainderPartyTypeId,
+        unresolvedShareTo: ch.unresolvedShareTo ?? c.unresolvedShareTo,
         officetelMaxAreaM2: ch.officetelMaxAreaM2 !== undefined ? ch.officetelMaxAreaM2 : c.officetelMaxAreaM2,
         note: ch.note !== undefined ? ch.note : c.note,
       };

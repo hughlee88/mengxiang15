@@ -8,6 +8,11 @@
  *  - rows are applied in snapshot order; a fee (+ its VAT) never takes more than what is left: it is capped (FIXED on a
  *    small retained amount after a refund, or PCT + VAT > 100%) and the line is flagged `capped`
  *  - the supplier gets the remainder (≥ 0). Σ(amount + vat) of all lines = base exactly.
+ *  - a row whose party type needs a payee (resolver ≠ PLATFORM) but has none at order time (no attributed QR store, no
+ *    assigned interpreter): with snapshot `unresolvedShareTo = REMAINDER_PARTY` (owner decision 2026-12-05, frozen from
+ *    the real-estate fee rule version in force at order time — one platform-wide rule) the line keeps its party type and
+ *    amount but is flagged note UNRESOLVED_TO_PLATFORM and counted as platform revenue; HOLD / older snapshots: no
+ *    note (line stays without payee, as before). Amounts are identical either way — only the attribution differs.
  *
  * Refunds re-split the RETAINED amount with the same snapshot; the order_splits ADJUSTMENT rows are the per-line deltas
  * (target − sum so far), so Σ of every row of an order is always paid − refunded.
@@ -51,7 +56,12 @@ export interface CommerceSnapshot {
   supplier: PayeeRef;
   /** payee of each row (same index as rows), resolved at order time */
   payees: PayeeRef[];
+  /** fee rule version rule at order time; absent in older snapshots → HOLD */
+  unresolvedShareTo?: "REMAINDER_PARTY" | "HOLD";
 }
+
+/** order_splits.note of a line kept by the platform because its party had no payee (same value as real estate) */
+export const UNRESOLVED_TO_PLATFORM = "UNRESOLVED_TO_PLATFORM";
 
 export interface SplitLine {
   /** row index in the snapshot; the remainder line has sort = rows.length */
@@ -65,6 +75,8 @@ export interface SplitLine {
   vatAmount: bigint;
   isSupplierRemainder: boolean;
   capped: boolean;
+  /** UNRESOLVED_TO_PLATFORM or null */
+  note: string | null;
 }
 
 function vatOf(snap: CommerceSnapshot, partyTypeId: string, fee: bigint): bigint {
@@ -103,11 +115,13 @@ export function computeCommerceSplit(snap: CommerceSnapshot, base: bigint, qty: 
     const vatAmount = vat(amount);
     available -= amount + vatAmount;
     const payee = snap.payees[i] ?? { accountKind: r.accountKind, accountId: r.accountId };
-    return { sort: i, partyTypeId: r.partyTypeId, accountKind: payee.accountKind, accountId: payee.accountId, mode: r.mode, base, amount, vatAmount, isSupplierRemainder: false, capped };
+    const resolver = snap.partyTypes[r.partyTypeId]?.resolver;
+    const toPlatform = snap.unresolvedShareTo === "REMAINDER_PARTY" && !payee.accountId && resolver !== undefined && resolver !== "PLATFORM";
+    return { sort: i, partyTypeId: r.partyTypeId, accountKind: payee.accountKind, accountId: payee.accountId, mode: r.mode, base, amount, vatAmount, isSupplierRemainder: false, capped, note: toPlatform ? UNRESOLVED_TO_PLATFORM : null };
   });
   lines.push({
     sort: snap.rows.length, partyTypeId: snap.supplierPartyTypeId, accountKind: snap.supplier.accountKind, accountId: snap.supplier.accountId,
-    mode: null, base, amount: available, vatAmount: ZERO, isSupplierRemainder: true, capped: false,
+    mode: null, base, amount: available, vatAmount: ZERO, isSupplierRemainder: true, capped: false, note: null,
   });
   return { lines, capped: anyCapped };
 }
