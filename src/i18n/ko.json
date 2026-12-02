@@ -443,7 +443,7 @@
   "me.orderStatus.PENDING_PAYMENT": "결제 대기",
   "me.orderStatus.PAID": "결제 완료",
   "me.orderStatus.FULFILLED": "완료",
-  "me.orderStatus.CLOSED": "완료",
+  "me.orderStatus.CLOSED": "종료",
   "me.orderStatus.CANCELLED": "취소됨",
   "me.orderStatus.REFUNDED": "환불 완료",
   "me.orderStatus.PARTIALLY_REFUNDED": "부분 환불",
