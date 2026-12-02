@@ -26,7 +26,7 @@ const fakeDb = {
 };
 vi.mock("@/server/db", async (orig) => ({ ...(await orig<object>()), getDb: () => fakeDb }));
 
-const { pickPublicText, toPublicListing, translationMissingFor, toStaffListing, toStaffListingRow } = await import("@/server/listings/serialize");
+const { pickPublicText, toPublicListing, toPublicListingCard, translationMissingFor, toStaffListing, toStaffListingRow } = await import("@/server/listings/serialize");
 const { putListingI18n, updateListing } = await import("@/server/listings/service");
 const { setTranslationScheduler } = await import("@/server/translate/jobs");
 const scheduled: unknown[] = [];
@@ -134,6 +134,22 @@ describe("F2 free-text localisation", () => {
     const { originals, ...rest } = p;
     expect(Object.keys(originals).sort()).toEqual(["legal.addr", "office.addr", "office.brokerName", "office.name"]);
     expect(hasHangul(JSON.stringify(rest))).toBe(false);
+  });
+
+  it("published listing text but NO office translation row (e.g. imported from another office): office values null, Korean only in originals", () => {
+    for (const lang of ["zh-CN", "en"] as const) {
+      const l = listing({ i18n: [{ lang: "zh_CN", title: "单间", reviewStatus: "published", fields: ZH_FIELDS }], officeZh: null });
+      const p = toPublicListing(l, lang)!;
+      expect(p.office).toMatchObject({ name: null, addr: null, brokerName: null });
+      expect(p.untranslated.sort()).toEqual(["office.addr", "office.brokerName", "office.name"]);
+      const { originals, ...rest } = p;
+      expect(hasHangul(JSON.stringify(rest))).toBe(false);
+      expect(originals["office.name"]).toBe(OFFICE_RAW.name);
+      const card = toPublicListingCard(l, lang)!;
+      expect(card.officeName).toBeNull();
+      expect(card.officeNameOriginal).toBe(OFFICE_RAW.name);
+      expect(hasHangul(JSON.stringify({ ...card, officeNameOriginal: null }))).toBe(false);
+    }
   });
 
   it("en falling back to zh-CN text uses zh-CN fields", () => {

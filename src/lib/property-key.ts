@@ -64,15 +64,41 @@ function tokens(s: string): string[] {
     .filter(Boolean);
 }
 
+/** tokens with "번지" dropped and "925 - 1" re-joined */
+function addrTokens(s: string): string[] {
+  const t = tokens(s).map((x) => x.replace(/번지$/, ""));
+  return t.join(" ").replace(/(\d)\s*-\s*(\d)/g, "$1-$2").split(" ").filter(Boolean);
+}
+
+/** index of the first token after leading 시·도 / 시·군·구 tokens (at least one token is kept) */
+function regionPrefixEnd(t: readonly string[]): number {
+  let i = 0;
+  while (i < t.length - 1 && SIDO.test(t[i]!)) i++;
+  while (i < t.length - 1 && SIGUNGU.test(t[i]!) && !LOT.test(t[i + 1] ?? "")) i++;
+  return i;
+}
+
 /** "노형동 925-1" from "제주특별자치도 제주시 노형동 925 - 1 번지" */
 export function normalizeAddrBase(s: string | null | undefined): string {
-  const t = tokens(s ?? "").map((x) => x.replace(/번지$/, ""));
-  // re-join "925 - 1" split by spaces
-  const joined = t.join(" ").replace(/(\d)\s*-\s*(\d)/g, "$1-$2").split(" ").filter(Boolean);
-  let i = 0;
-  while (i < joined.length - 1 && SIDO.test(joined[i]!)) i++;
-  while (i < joined.length - 1 && SIGUNGU.test(joined[i]!) && !LOT.test(joined[i + 1] ?? "")) i++;
-  return compact(joined.slice(i).join(" "));
+  const joined = addrTokens(s ?? "");
+  return compact(joined.slice(regionPrefixEnd(joined)).join(" "));
+}
+
+/**
+ * Search tokens for a free-text property query, normalized like the key parts so they can be matched (contains)
+ * against normalizedKey: leading 시·도 / 시·군·구 dropped (as in normalizeAddrBase) unless nothing else is typed,
+ * floors dropped, "601호" / "0601" → "601", "101동" → "101", punctuation removed (hyphen between digits kept).
+ * Region-only queries ("제주시") keep their last token (matched against the sido / sigungu columns by the caller).
+ */
+export function propertySearchTokens(q: string): string[] {
+  const t = addrTokens(q);
+  const out: string[] = [];
+  for (const x of t.slice(regionPrefixEnd(t))) {
+    if (FLOOR.test(x)) continue;
+    const v = HO.test(x) ? normalizeHo(x) : BUILDING_DONG.test(x) ? normalizeDong(x) : compact(x);
+    if (v) out.push(v);
+  }
+  return out;
 }
 
 export function normalizeBuildingName(s: string | null | undefined): string {
@@ -217,4 +243,9 @@ export function parsePropertyNo(input: string | null | undefined): string | null
   const m = /^\s*[Pp]\s*[-_\s]?\s*0*(\d{1,9})\s*$/.exec(input ?? "");
   if (!m || Number(m[1]) < 1) return null;
   return `P-${m[1]!.padStart(5, "0")}`;
+}
+
+/** Display of what the server stores for this input (cleanPropertyInput → propertyDisplay): "101동" / "601호" typed with their suffix are not doubled. UI preview. */
+export function storedPropertyDisplay(p: PropertyAddressInput): string {
+  return propertyDisplay(cleanPropertyInput(p));
 }

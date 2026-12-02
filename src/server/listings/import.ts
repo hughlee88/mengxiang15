@@ -12,7 +12,9 @@
  *               customers until ADMIN confirms); defect photos never. Deletion is reference-counted (media/refs.ts).
  *  legalFixed   unit: UNIT_FIXED_LEGAL_KEYS (+ est); building: BUILDING_FIXED_LEGAL_KEYS (+ legalExtra, est location keys).
  *               Deal terms (deposit, rent, …) are never copied. → broker must confirm (legalConfirmedAt) before submit.
- *  terms        rental terms. text: Korean title / desc / tags. translations: zh-CN / en rows (see copyTranslation).
+ *  terms        rental terms. text: Korean title / desc / tags. translations: zh-CN / en rows (see planTranslationCopy).
+ *               A published row stays published only if the TARGET's publish gate passes (incl. the target office's
+ *               published office translation); otherwise it is imported as "reviewed" (report.officeTranslationMissing).
  *
  * Every import sets importReview = REQUIRED: ADMIN reviews (and may edit) the imported data and completes the review
  * before the listing can be approved.
@@ -20,10 +22,13 @@
 import { randomBytes } from "node:crypto";
 import {
   BUILDING_COMMON_MEDIA, BUILDING_EST_KEYS, BUILDING_FIXED_LEGAL_KEYS, estFieldsFor, LEGAL_FIELDS, MEDIA_CATEGORIES, mediaCategoriesFor,
-  NEVER_FROM_OTHER_UNIT_MEDIA, SIBLING_UNIT_FLAG, UNIT_FIXED_LEGAL_KEYS, type LegalKey, type MediaCategory,
+  NEVER_FROM_OTHER_UNIT_MEDIA, SIBLING_UNIT_FLAG, UNIT_FIXED_LEGAL_KEYS, VARIABLE_LEGAL_KEYS, type LegalKey, type MediaCategory,
 } from "@/lib/listing-fields";
 import { fromDbLang } from "@/lib/lang";
-import { cleanFields, cleanFieldSources, missingFieldTranslations, snapshotsDiffer, staleFieldTranslations, textSourceSnapshot } from "@/lib/translatable";
+import {
+  cleanFields, cleanFieldSources, missingFieldTranslations, missingOfficeTranslations, snapshotsDiffer, staleFieldTranslations, textSourceSnapshot,
+  type MissingTranslation,
+} from "@/lib/translatable";
 import { writeAudit } from "../audit";
 import { ApiError, forbidden, notFound } from "../errors";
 import { getDb, Prisma, type Listing, type ListingI18n, type Tx } from "../db";
@@ -31,7 +36,7 @@ import { assertListingAccess, type Actor } from "../rbac/ownership";
 import { can } from "../rbac/permissions";
 import { isImportableSource } from "../properties/service";
 import { enqueueTranslation, scheduleTranslationRun } from "../translate/jobs";
-import { legalOf } from "./serialize";
+import { legalOf, officeTextOf, publishedOfficeText, translationMissingFor } from "./serialize";
 import { importFromSchema, type ImportParts } from "./validate";
 
 export type ImportScope = "unit" | "building";
@@ -136,6 +141,11 @@ export interface TranslationCopyResult {
   staleFields: string[];
   /** fields needing a translation that the source row lacks */
   missingFields: string[];
+  /**
+   * target office fields ("office.name", …) without a published office translation in this language → a published
+   * source row is imported as "reviewed" only (same rule as PUT …/i18n/:lang publish → 422 TRANSLATION_INCOMPLETE)
+   */
+  officeTranslationMissing: string[];
 }
 
 /**
@@ -143,11 +153,16 @@ export interface TranslationCopyResult {
  * every Korean value it translates are identical to what it was made from; otherwise it is downgraded (draft when the
  * Korean title/desc/tags differ, else published → reviewed) and flagged stale. Field translations are kept with their
  * recorded source so the per-field check requires re-translation of exactly the changed fields.
+ * A row that would stay "published" is demoted to "reviewed" when the publish gate would reject it for other reasons:
+ * `officeMissing` (the TARGET office's missing published office translations for this language — the source listing's
+ * office may differ) or an empty title. The translation itself is kept (no re-translation needed); it is published
+ * through the normal PUT once the office translation exists.
  */
 export function planTranslationCopy(
   row: Pick<ListingI18n, "lang" | "title" | "desc" | "tags" | "fields" | "fieldSources" | "reviewStatus" | "sourceChangedAt">,
   source: { ko: KoText; text: TextSource },
   target: { ko: KoText; text: TextSource },
+  officeMissing: readonly Pick<MissingTranslation, "key">[] = [],
 ) {
   const srcSnap = textSourceSnapshot(source.text);
   const tgtSnap = textSourceSnapshot(target.text);
@@ -165,13 +180,16 @@ export function planTranslationCopy(
   const textChanged = !sameKo(source.ko, target.ko);
   const reviewedLike = row.reviewStatus === "reviewed" || row.reviewStatus === "published";
   const kept = reviewedLike && !textChanged && !stale.length && !missing.length && row.sourceChangedAt === null;
-  const reviewStatus: "draft" | "reviewed" | "published" = kept ? row.reviewStatus : textChanged ? "draft" : row.reviewStatus === "published" ? "reviewed" : row.reviewStatus;
+  let reviewStatus: "draft" | "reviewed" | "published" = kept ? row.reviewStatus : textChanged ? "draft" : row.reviewStatus === "published" ? "reviewed" : row.reviewStatus;
+  const officeTranslationMissing = officeMissing.map((m) => m.key);
+  if (reviewStatus === "published" && (officeTranslationMissing.length || !row.title.trim())) reviewStatus = "reviewed";
   return {
     data: { title: row.title, desc: row.desc, tags: row.tags, fields, fieldSources, reviewStatus },
     kept,
     textChanged,
     staleFields: stale,
     missingFields: missing,
+    officeTranslationMissing: row.reviewStatus === "published" ? officeTranslationMissing : [],
     /** mark the row stale (needs a translator's look) */
     markStale: reviewedLike && !kept,
   };
@@ -180,7 +198,7 @@ export function planTranslationCopy(
 async function loadForImport(db: Tx | ReturnType<typeof getDb>, id: string) {
   return db.listing.findUnique({
     where: { id },
-    include: { office: { select: { name: true } }, i18n: true, property: true, media: { orderBy: [{ category: "asc" }, { sort: "asc" }] } },
+    include: { office: { include: { i18n: true } }, i18n: true, property: true, media: { orderBy: [{ category: "asc" }, { sort: "asc" }] } },
   });
 }
 
@@ -302,7 +320,13 @@ export async function importFromListing(actor: Actor, targetId: string, body: un
       if (parts.translations) {
         for (const row of source.i18n) {
           if (row.lang === "ko") continue;
-          const plan = planTranslationCopy(row, { ko: srcKo, text: textSourceOfListing(source) }, { ko: tgtKo, text: textSourceOfListing(updated) });
+          const lang = fromDbLang(row.lang) as "zh-CN" | "en";
+          // the TARGET office's published office translation decides (the source may belong to another office)
+          const officeMissing = missingOfficeTranslations(officeTextOf(target.office), publishedOfficeText(target.office, lang));
+          const plan = planTranslationCopy(row, { ko: srcKo, text: textSourceOfListing(source) }, { ko: tgtKo, text: textSourceOfListing(updated) }, officeMissing);
+          // safety net: never create a published row the normal publish gate (PUT …/i18n/:lang) would reject
+          if (plan.data.reviewStatus === "published" && translationMissingFor({ ...updated, office: target.office }, lang, plan.data.fields, plan.data.fieldSources).length)
+            plan.data.reviewStatus = "reviewed";
           const keep = plan.kept;
           const rowData = {
             ...plan.data,
@@ -320,11 +344,14 @@ export async function importFromListing(actor: Actor, targetId: string, body: un
             update: rowData,
           });
           translations.push({
-            lang: fromDbLang(row.lang) as "zh-CN" | "en", sourceStatus: row.reviewStatus, reviewStatus: plan.data.reviewStatus, kept: keep,
+            lang, sourceStatus: row.reviewStatus, reviewStatus: plan.data.reviewStatus, kept: keep,
             textChanged: plan.textChanged, staleFields: plan.staleFields, missingFields: plan.missingFields,
+            officeTranslationMissing: plan.officeTranslationMissing,
           });
         }
         report.translations = translations;
+        /** languages whose published source translation was imported as "reviewed" for want of a published office translation */
+        report.officeTranslationMissing = translations.filter((t) => t.officeTranslationMissing.length).map((t) => ({ lang: t.lang, fields: t.officeTranslationMissing }));
         imported.push("translations");
       }
 
@@ -412,16 +439,25 @@ export async function confirmSiblingMedia(actor: Actor, id: string, body: unknow
 
 /**
  * A BROKER edit of an imported part after the review was completed sends the listing back to review (REQUIRED).
- * Returns the data to merge (or {}).
+ * `keys` (legal / est edits): the edited keys — only keys the import actually copied count. Deal terms
+ * (VARIABLE_LEGAL_KEYS: dealType, deposit, rent, sale, mgmtFee, moveIn) are never imported, so editing only those
+ * keeps the review DONE. Without `keys` every edit of the group counts. Returns the data to merge (or {}).
  */
 export function importReviewAfterBrokerEdit(
   actor: Actor,
-  l: { importReview: string; importedParts: unknown },
+  l: { importReview: string; importedParts: unknown; importScope?: string | null; ptype?: string | null },
   touched: "legal" | "est" | "terms" | "text" | "media",
+  keys?: readonly string[],
 ): { importReview?: "REQUIRED" } {
   if (actor.role !== "BROKER" || l.importReview !== "DONE") return {};
   const p = (l.importedParts ?? {}) as Partial<ImportParts>;
-  const hit =
+  let hit =
     touched === "legal" || touched === "est" ? !!p.legalFixed : touched === "terms" ? !!p.terms : touched === "text" ? !!p.text : !!p.media;
+  if (hit && keys && touched === "legal") {
+    const scope: ImportScope = l.importScope === "building" ? "building" : "unit";
+    const copied: readonly string[] = legalKeysToCopy(scope, scope === "building" ? (p.legalExtra ?? []) : [], l.ptype ?? null);
+    hit = keys.some((k) => copied.includes(k) && !VARIABLE_LEGAL_KEYS.includes(k as LegalKey));
+  }
+  if (hit && keys && touched === "est" && l.importScope === "building") hit = keys.some((k) => BUILDING_EST_KEYS.includes(k));
   return hit ? { importReview: "REQUIRED" } : {};
 }

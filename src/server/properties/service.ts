@@ -7,7 +7,7 @@
  * Other offices' never-approved drafts are never shown. ADMIN sees everything.
  */
 import { randomBytes } from "node:crypto";
-import { cleanPropertyInput, parsePropertyNo, propertyDisplay, propertyKeys, normalizeHo, type PropertyAddressInput } from "@/lib/property-key";
+import { cleanPropertyInput, parsePropertyNo, parsePropertyText, propertyDisplay, propertyKeys, propertySearchTokens, type PropertyAddressInput } from "@/lib/property-key";
 import { moneyToApi } from "@/lib/money";
 import { ApiError, forbidden, notFound } from "../errors";
 import { getDb, Prisma, type Property, type Tx } from "../db";
@@ -128,19 +128,39 @@ function sortHistory<T extends HistoryRow>(rows: T[], masterIds: Set<string>): T
   return [...rows].sort((a, b) => Number(masterIds.has(b.id)) - Number(masterIds.has(a.id)) || recency(b) - recency(a) || b.id.localeCompare(a.id));
 }
 
-/** text → AND of compact tokens matched against the normalized key */
-function searchWhere(q: string): Prisma.PropertyWhereInput | null {
+/**
+ * Search `where` for a staff query (P-number, or free text). OR of:
+ *  - tokens: AND of normalized tokens (propertySearchTokens: 시·도 / 시·군·구 prefix dropped like the key builder,
+ *    "601호" → "601", "101동" → "101"), each matched against normalizedKey / buildingKey or the text columns
+ *  - parsed: the query split into address / building / 동 / 호 (parsePropertyText, as for a typed unit) and each
+ *    non-empty part matched against its slot of normalizedKey ("모드니하우스601호" → building + ho)
+ */
+export function searchWhere(q: string): Prisma.PropertyWhereInput | null {
   const no = parsePropertyNo(q);
   if (no) return { propertyNo: no };
-  const toks = q
-    .normalize("NFKC")
-    .toLowerCase()
-    .split(/[\s,]+/)
-    .map((t) => (/^\d+호$/.test(t) || /^\d+$/.test(t) ? normalizeHo(t) : t.replace(/[\s\p{P}\p{S}]+/gu, (m) => (m === "-" ? "-" : ""))))
-    .filter(Boolean)
-    .slice(0, 6);
+  const toks = propertySearchTokens(q).slice(0, 8);
   if (!toks.length) return null;
-  return { AND: toks.map((t) => ({ OR: [{ normalizedKey: { contains: t } }, { sigungu: { contains: t } }] })) };
+  const ci = (t: string) => ({ contains: t, mode: "insensitive" as const });
+  const or: Prisma.PropertyWhereInput[] = [
+    {
+      AND: toks.map((t) => ({
+        OR: [
+          { normalizedKey: { contains: t } }, { buildingKey: { contains: t } },
+          { sido: ci(t) }, { sigungu: ci(t) }, { addrBase: ci(t) }, { buildingName: ci(t) },
+        ],
+      })),
+    },
+  ];
+  const parsed = parsePropertyText(q);
+  const k = propertyKeys(parsed).parts;
+  if (k.building && (k.ho || k.dong || k.addr)) {
+    const and: Prisma.PropertyWhereInput[] = [{ normalizedKey: { contains: k.building } }];
+    if (k.addr) and.push({ normalizedKey: { startsWith: `${k.addr}|` } });
+    if (k.dong) and.push({ buildingKey: { endsWith: `|${k.dong}` } });
+    if (k.ho) and.push({ normalizedKey: { endsWith: `|${k.ho}` } });
+    or.push({ AND: and });
+  }
+  return or.length === 1 ? or[0]! : { OR: or };
 }
 
 /** GET /api/properties?q= — BROKER / ADMIN */

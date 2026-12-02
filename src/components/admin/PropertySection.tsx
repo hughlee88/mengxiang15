@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { propertyDisplay, type PropertyAddressInput } from "@/lib/property-key";
+import { storedPropertyDisplay, type PropertyAddressInput } from "@/lib/property-key";
 import type { searchProperties } from "@/server/properties/service";
 import { api } from "./api";
 import { ErrorBox } from "./ErrorBox";
@@ -99,7 +99,7 @@ export function PropertySection({
   const [err, setErr] = useState<unknown>(null);
   const [searching, setSearching] = useState(false);
   const p = l.property;
-  const preview = propertyDisplay(form as PropertyAddressInput);
+  const preview = storedPropertyDisplay(form as PropertyAddressInput);
   const pickedItem = res?.find((x) => x.id === form.pickedId) ?? null;
 
   async function search(e?: React.FormEvent) {

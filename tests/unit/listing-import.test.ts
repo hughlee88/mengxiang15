@@ -96,6 +96,20 @@ describe("planTranslationCopy", () => {
     expect(p.textChanged).toBe(true);
     expect(p.data.reviewStatus).toBe("draft");
   });
+  it("target office without a published office translation → published row imported as reviewed (F1)", () => {
+    const officeMissing = [{ key: "office.name" }, { key: "office.addr" }];
+    const p = planTranslationCopy(row, { ko, text: text(legal) }, { ko, text: text(legal) }, officeMissing);
+    expect(p.kept).toBe(true); // translation content reused as is
+    expect(p.data.reviewStatus).toBe("reviewed");
+    expect(p.officeTranslationMissing).toEqual(["office.name", "office.addr"]);
+    expect(p.markStale).toBe(false);
+    // a reviewed source row is unaffected (nothing to demote, nothing to report)
+    const r = planTranslationCopy({ ...row, reviewStatus: "reviewed" }, { ko, text: text(legal) }, { ko, text: text(legal) }, officeMissing);
+    expect(r.data.reviewStatus).toBe("reviewed");
+    expect(r.officeTranslationMissing).toEqual([]);
+    // empty title would also fail the publish gate
+    expect(planTranslationCopy({ ...row, title: " " }, { ko, text: text(legal) }, { ko, text: text(legal) }).data.reviewStatus).toBe("reviewed");
+  });
   it("a recorded source wins over the source listing's current value", () => {
     const p = planTranslationCopy({ ...row, fieldSources: { floor: "5층" } }, { ko, text: text(legal) }, { ko, text: text(legal) });
     expect(p.staleFields).toEqual(["floor"]);
@@ -135,5 +149,22 @@ describe("gates & permissions", () => {
     expect(importReviewAfterBrokerEdit(broker, l, "media")).toEqual({ importReview: "REQUIRED" });
     expect(importReviewAfterBrokerEdit({ ...broker, role: "ADMIN" }, l, "legal")).toEqual({});
     expect(importReviewAfterBrokerEdit(broker, { ...l, importReview: "REQUIRED" }, "legal")).toEqual({});
+  });
+  it("deal terms are never imported → editing only them keeps the review DONE (F5)", () => {
+    const broker = { id: "b", role: "BROKER" as const, officeId: "o" };
+    const unit = { importReview: "DONE", importScope: "unit", ptype: null, importedParts: { legalFixed: true, terms: true, text: true, media: true } };
+    for (const k of ["deposit", "rent", "sale", "mgmtFee", "moveIn", "dealType"]) expect(importReviewAfterBrokerEdit(broker, unit, "legal", [k])).toEqual({});
+    expect(importReviewAfterBrokerEdit(broker, unit, "legal", ["deposit", "rent", "mgmtFee", "moveIn", "dealType"])).toEqual({});
+    expect(importReviewAfterBrokerEdit(broker, unit, "legal", ["rent", "floor"])).toEqual({ importReview: "REQUIRED" });
+    expect(importReviewAfterBrokerEdit(broker, unit, "legal", ["addr"])).toEqual({ importReview: "REQUIRED" });
+    // building scope: floor / direction only count when they were imported (legalExtra)
+    const bld = { ...unit, importScope: "building", importedParts: { ...unit.importedParts, legalExtra: [] } };
+    expect(importReviewAfterBrokerEdit(broker, bld, "legal", ["floor"])).toEqual({});
+    expect(importReviewAfterBrokerEdit(broker, bld, "legal", ["parking"])).toEqual({ importReview: "REQUIRED" });
+    expect(importReviewAfterBrokerEdit(broker, { ...bld, importedParts: { ...bld.importedParts, legalExtra: ["floor"] } }, "legal", ["floor"])).toEqual({ importReview: "REQUIRED" });
+    expect(importReviewAfterBrokerEdit(broker, bld, "est", ["price"])).toEqual({});
+    expect(importReviewAfterBrokerEdit(broker, bld, "est", ["km"])).toEqual({ importReview: "REQUIRED" });
+    // terms / text / media unchanged: any edit of an imported part
+    expect(importReviewAfterBrokerEdit(broker, unit, "terms")).toEqual({ importReview: "REQUIRED" });
   });
 });

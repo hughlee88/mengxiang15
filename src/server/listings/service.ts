@@ -262,7 +262,10 @@ export async function updateListing(actor: Actor, id: string, body: unknown, ip:
   if (actor.role === "BROKER" && groups.includes("legal")) data.legalConfirmedAt = now; // any broker save of legal fields = confirmation
   // ADMIN changed legal particulars during the import review → the broker (legally responsible) confirms again
   if (actor.role === "ADMIN" && legalTouched) Object.assign(data, { legalImportedAt: now, legalConfirmedAt: null });
-  for (const g of groups) if (g === "legal" || g === "est" || g === "terms") Object.assign(data, importReviewAfterBrokerEdit(actor, l!, g));
+  // only edits of imported values reopen the review (deal terms such as deposit / rent are never imported)
+  const editedKeys = { legal: Object.keys(patch.legal ?? {}), est: Object.keys(patch.est ?? {}), terms: undefined };
+  for (const g of groups)
+    if (g === "legal" || g === "est" || g === "terms") Object.assign(data, importReviewAfterBrokerEdit(actor, l!, g, editedKeys[g]));
   data.updatedBy = actor.id;
   const db = getDb();
   const queued = await db.$transaction(async (tx) => {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   cleanPropertyInput, normalizeAddrBase, normalizeBuildingKey, normalizeDong, normalizeHo, normalizePropertyKey, parsePropertyNo,
-  parsePropertyText, propertyDisplay, propertyKeys,
+  parsePropertyText, propertyDisplay, propertyKeys, propertySearchTokens, storedPropertyDisplay,
 } from "@/lib/property-key";
 
 const MODNI = { addrBase: "제주시 노형동 925-1", buildingName: "모드니하우스", ho: "201" };
@@ -108,5 +108,24 @@ describe("parts", () => {
     expect(parsePropertyNo("P-00012")).toBe("P-00012");
     expect(parsePropertyNo("R-1")).toBeNull();
     expect(parsePropertyNo("P-0")).toBeNull();
+  });
+});
+
+describe("search tokens (F2/F3) and stored display (F4)", () => {
+  it("drops 시·도 / 시·군·구 like the key builder; normalizes 호 / 동 / floors", () => {
+    expect(propertySearchTokens("제주특별자치도 제주시 노형동 900-1 모드니하우스 601호")).toEqual(["노형동", "900-1", "모드니하우스", "601"]);
+    expect(propertySearchTokens("제주시 노형동 925 - 1번지 모드니 하우스 101동 2층 0601호")).toEqual(["노형동", "925-1", "모드니", "하우스", "101", "601"]);
+    expect(propertySearchTokens("제주시")).toEqual(["제주시"]); // region-only query keeps its token
+    expect(propertySearchTokens("모드니하우스601호")).toEqual(["모드니하우스601호"]); // concatenated: handled by the parsed branch
+    // every token is contained in the unit's normalized key
+    const key = normalizePropertyKey({ sigungu: "제주시", addrBase: "노형동 900-1", buildingName: "모드니하우스", ho: "601" });
+    for (const t of propertySearchTokens("제주특별자치도 제주시 노형동 900-1 모드니하우스 601호")) expect(key).toContain(t);
+    const parsed = propertyKeys(parsePropertyText("모드니하우스601호")).parts;
+    expect(parsed).toMatchObject({ building: "모드니하우스", ho: "601" });
+  });
+  it("preview = what the server stores: suffixes are not doubled", () => {
+    expect(storedPropertyDisplay({ addrBase: "노형동 900-1", buildingName: "모드니하우스", dong: "101동", ho: "601호" })).toBe("노형동 900-1 모드니하우스 101동 601호");
+    expect(storedPropertyDisplay({ addrBase: "노형동 900-1", buildingName: "모드니하우스", dong: "101", ho: "601" })).toBe("노형동 900-1 모드니하우스 101동 601호");
+    expect(storedPropertyDisplay({ addrBase: "노형동 900-1", buildingName: "모드니하우스", dong: "101 동", ho: "제601호" })).toBe("노형동 900-1 모드니하우스 101동 601호");
   });
 });

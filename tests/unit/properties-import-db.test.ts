@@ -117,6 +117,15 @@ d("properties + import — DB", () => {
     expect(hit.listingCount).toBe(3);
     expect(hit.building.unitCount).toBe(1);
     expect((await svc.props.searchProperties(broker1, hit.propertyNo)).items.map((x) => x.id)).toEqual(["seed_prop_r1"]);
+    // F2: concatenated building + unit; F3: full address with 시·도 / 시·군·구 (stripped like the key builder)
+    const found = async (q: string) => (await svc.props.searchProperties(broker1, q)).items.map((x) => x.id);
+    expect(await found("모드니하우스601호")).toContain("seed_prop_r1");
+    expect(await found("모드니하우스601")).toContain("seed_prop_r1");
+    expect(await found("제주특별자치도 제주시 노형동 900-1 모드니하우스 601호")).toContain("seed_prop_r1");
+    expect(await found("제주시 노형동 900-1번지 모드니하우스 6층 601호")).toContain("seed_prop_r1");
+    expect(await found("제주시")).toContain("seed_prop_r1"); // region-only → sigungu column
+    expect(await found("모드니하우스602호")).not.toContain("seed_prop_r1");
+    expect(await found("제주특별자치도 제주시 노형동 900-1 모드니하우스 602호")).not.toContain("seed_prop_r1");
     const det = await svc.props.getProperty(other, "seed_prop_r1");
     const ids = det.listings.map((x) => x.listingId);
     expect(ids).toContain("seed_r1");
@@ -188,10 +197,14 @@ d("properties + import — DB", () => {
     expect(l.importedFromId).toBe("seed_r1");
     expect(l.importScope).toBe("unit");
     expect(l.importReview).toBe("REQUIRED");
-    // translations: identical Korean → published kept
-    const zh = (r.report.translations as { lang: string; kept: boolean; reviewStatus: string }[]).find((x) => x.lang === "zh-CN")!;
-    expect(zh).toMatchObject({ kept: true, reviewStatus: "published" });
-    expect(r.listing.i18n["zh-CN"]!.reviewStatus).toBe("published");
+    // translations: identical Korean → reused as is, but the TARGET office (office 3) has no published zh-CN office
+    // translation → imported as "reviewed", never published (F1; the publish gate would reject it)
+    const zh = (r.report.translations as { lang: string; kept: boolean; reviewStatus: string; officeTranslationMissing: string[] }[]).find((x) => x.lang === "zh-CN")!;
+    expect(zh).toMatchObject({ kept: true, reviewStatus: "reviewed" });
+    expect(zh.officeTranslationMissing.sort()).toEqual(["office.addr", "office.brokerName", "office.name"]);
+    expect(r.report.officeTranslationMissing).toEqual([{ lang: "zh-CN", fields: zh.officeTranslationMissing }]);
+    expect(r.listing.i18n["zh-CN"]!.reviewStatus).toBe("reviewed");
+    expect(await db.listingI18n.count({ where: { listingId: draftO, reviewStatus: "published", lang: { not: "ko" } } })).toBe(0);
     expect(r.listing.importInfo).toMatchObject({ sourceListingId: "seed_r1", scope: "unit", review: { status: "REQUIRED" }, siblingMediaPending: 0 });
     expect(r.listing.legalConfirmation.required).toBe(true);
     expect(await db.auditLog.count({ where: { action: "listing.import", targetId: draftO } })).toBe(1);
@@ -247,6 +260,12 @@ d("properties + import — DB", () => {
     expect(await code(svc.listings.updateListing(admin, draftO, { legal: { parking: "3대" } }, "ip"))).toBe("FORBIDDEN");
     expect(await code(svc.listings.transitionListing(admin, draftO, "approve", undefined, "ip"))).toBe("LEGAL_NOT_CONFIRMED");
     await svc.imp.confirmLegal(other, draftO, "ip");
+    // F5: deal terms are never imported → editing only them keeps the review DONE
+    const deal = await svc.listings.updateListing(other, draftO, { legal: { rent: 950000, deposit: 2000000, mgmtFee: 80000, moveIn: "12월 입주", dealType: "MONTHLY" } }, "ip");
+    expect(deal.importReview).toBe("DONE");
+    // …an imported legal value reopens it
+    expect((await svc.listings.updateListing(other, draftO, { legal: { parking: "1대" } }, "ip")).importReview).toBe("REQUIRED");
+    await svc.imp.completeImportReview(admin, draftO, {}, "ip");
     // a broker edit of an imported part after DONE → REQUIRED again (terms were imported first)
     await db.listing.update({ where: { id: draftO }, data: { importedParts: { media: true, legalFixed: true, terms: true, text: true, translations: true } } });
     const back = await svc.listings.updateListing(other, draftO, { terms: { minMonths: 2 } }, "ip");
@@ -266,6 +285,17 @@ d("properties + import — DB", () => {
     expect(w.firstApprovedAt).not.toBeNull();
     expect((await svc.props.getProperty(broker1, "seed_prop_r1")).listings.map((x) => x.listingId)).toContain(draftO);
   }, 60_000);
+
+  it("target office WITH a published office translation: identical Korean keeps the row published (F1)", async () => {
+    const zhOffice = await db.officeI18n.findFirst({ where: { officeId: broker1.officeId!, lang: "zh_CN", reviewStatus: "published" } });
+    expect(zhOffice).not.toBeNull();
+    const t = await svc.listings.createListing(broker1, { sec: "rent", property: UNIT_R1 }, "ip");
+    const r = await svc.imp.importFromListing(broker1, t.id, { sourceListingId: "seed_r1", parts: { media: false, legalFixed: true, terms: false, text: true, translations: true } }, "ip");
+    const zh = (r.report.translations as { lang: string; reviewStatus: string; officeTranslationMissing: string[] }[]).find((x) => x.lang === "zh-CN")!;
+    expect(zh).toMatchObject({ reviewStatus: "published", officeTranslationMissing: [] });
+    expect(r.report.officeTranslationMissing).toEqual([]);
+    expect(r.listing.translationMissing["zh-CN"]).toEqual([]);
+  }, 30_000);
 
   it("translations become draft / reviewed when the target's Korean differs", async () => {
     const t = await svc.listings.createListing(broker3, { sec: "rent", property: UNIT_R1, legal: { addr: "제주시 노형동 (다른 표기)" } }, "ip");
