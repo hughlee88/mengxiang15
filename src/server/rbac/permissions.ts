@@ -78,6 +78,10 @@ export const ACTIONS = [
   "tour:manage_own",
   "partner:manage_own",
   "settlement:manage",
+  /** commerce orders (create from inquiry / direct, 결제 확인, fulfil, cancel / refund), commerce monthly closing, ad invoices — ADMIN */
+  "orders:manage",
+  /** suppliers (SELLER / AGENCY / ADVERTISER): own commerce settlement (orders of own products, statements, ad invoices) — no customer data */
+  "commerce:settlement_own",
   /** own fee shares (real estate only): STORE → own store, BROKER → own office, INTERPRETER → own user account */
   "settlement:read_own",
   /** revenue split rules: party types, fee rule versions, commerce templates (ADMIN '설정') */
@@ -112,9 +116,9 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Action[]> = {
   ],
   INTERPRETER: ["listing:read", "listing:i18n:translate", "office:i18n:translate", "inquiry:read", "inquiry:update", "content:read", "content:i18n:translate", "settlement:read_own"],
   STORE: ["store:read_own", "settlement:read_own"],
-  AGENCY: ["content:read", "tour:manage_own", "feesplit:read_own"],
-  ADVERTISER: ["content:read", "partner:manage_own", "feesplit:read_own"],
-  SELLER: ["content:read", "shop:manage_own", "feesplit:read_own"],
+  AGENCY: ["content:read", "tour:manage_own", "feesplit:read_own", "commerce:settlement_own"],
+  ADVERTISER: ["content:read", "partner:manage_own", "feesplit:read_own", "commerce:settlement_own"],
+  SELLER: ["content:read", "shop:manage_own", "feesplit:read_own", "commerce:settlement_own"],
   CUSTOMER: ["me:favorites", "me:history"],
 };
 

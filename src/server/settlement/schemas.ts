@@ -31,12 +31,14 @@ export const partyTypeCreateSchema = z
     resolver: z.enum(values(PartyResolver)),
     sort: z.number().int().min(0).max(100000).optional(),
     active: z.boolean().optional(),
+    /** commerce: VAT charged on top of this party's fee */
+    vatOnFee: z.boolean().optional(),
   })
   .strict();
 
 /** code and resolver are immutable (history refers to them). */
 export const partyTypePatchSchema = z
-  .object({ nameKo: z.string().trim().min(1).max(40).optional(), active: z.boolean().optional(), sort: z.number().int().min(0).max(100000).optional() })
+  .object({ nameKo: z.string().trim().min(1).max(40).optional(), active: z.boolean().optional(), sort: z.number().int().min(0).max(100000).optional(), vatOnFee: z.boolean().optional() })
   .strict()
   .refine((o) => Object.keys(o).length > 0, "변경할 항목이 없습니다");
 

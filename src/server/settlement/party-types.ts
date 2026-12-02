@@ -13,7 +13,7 @@ type DbLike = Db | Tx;
 
 export function serializePartyType(p: PartyType) {
   return {
-    id: p.id, code: p.code, nameKo: p.nameKo, resolver: p.resolver, active: p.active, sort: p.sort,
+    id: p.id, code: p.code, nameKo: p.nameKo, resolver: p.resolver, active: p.active, sort: p.sort, vatOnFee: p.vatOnFee,
     createdAt: p.createdAt.toISOString(), updatedAt: p.updatedAt.toISOString(),
   };
 }
@@ -32,7 +32,7 @@ export async function createPartyType(db: Db, body: unknown, actor: Actor, ip?: 
   const b = partyTypeCreateSchema.parse(body);
   const exists = await db.partyType.findUnique({ where: { code: b.code } });
   if (exists) throw new ApiError(409, "PARTY_TYPE_CODE_TAKEN", "이미 쓰고 있는 코드입니다.");
-  const row = await db.partyType.create({ data: { code: b.code, nameKo: b.nameKo, resolver: b.resolver, sort: b.sort ?? 0, active: b.active ?? true, createdBy: actor.id } });
+  const row = await db.partyType.create({ data: { code: b.code, nameKo: b.nameKo, resolver: b.resolver, sort: b.sort ?? 0, active: b.active ?? true, vatOnFee: b.vatOnFee ?? false, createdBy: actor.id } });
   await writeAudit(db, { actor, action: "partyType.create", targetType: "party_type", targetId: row.id, after: serializePartyType(row), ip });
   return serializePartyType(row);
 }

@@ -313,7 +313,7 @@ export async function checkProductFeeSplitAgainstPrice(db: DbLike, ownerType: Fe
 
 /**
  * JSON copy of a product split version for orders.fee_split_snapshot (rows + party types + VAT rate at order time).
- * The order's per-party amounts (order_splits) are computed from this snapshot in W4.
+ * The order's per-party amounts (order_splits) are computed from this snapshot (src/server/commerce).
  */
 export async function buildProductFeeSplitSnapshot(db: DbLike, v: ProductVersionFull, vatBp: number) {
   const parties = await db.partyType.findMany({ where: { id: { in: [...new Set(v.rows.map((r) => r.partyTypeId))] } } });
@@ -322,6 +322,6 @@ export async function buildProductFeeSplitSnapshot(db: DbLike, v: ProductVersion
     versionId: v.id, ownerType: v.ownerType, ownerId: v.ownerId, version: v.version, effectiveFrom: v.effectiveFrom.toISOString(),
     vatBp,
     rows: v.rows.map((r) => ({ partyTypeId: r.partyTypeId, accountKind: r.accountKind, accountId: r.accountId, mode: r.mode, valueBp: r.valueBp, amountWon: moneyToApi(r.amountWon) })),
-    partyTypes: Object.fromEntries(parties.map((p) => [p.id, { code: p.code, nameKo: p.nameKo, resolver: p.resolver }])),
+    partyTypes: Object.fromEntries(parties.map((p) => [p.id, { code: p.code, nameKo: p.nameKo, resolver: p.resolver, vatOnFee: p.vatOnFee }])),
   };
 }

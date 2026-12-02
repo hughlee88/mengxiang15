@@ -70,6 +70,8 @@ export function serializePayout(p: PayoutRow, names: Map<string, string>) {
     bankRef: p.bankRef,
     memo: p.memo,
     closingId: p.closingId,
+    /** commerce monthly closing (쇼핑·여행) — null for real estate */
+    commerceClosingId: p.commerceClosingId,
     createdAt: p.createdAt.toISOString(),
   };
 }
@@ -172,6 +174,8 @@ export async function payPayout(db: Db, id: string, body: unknown, actor: Actor,
     if (p.status !== "PENDING") throw new ApiError(409, "PAYOUT_NOT_PENDING", "지급 대기 상태가 아닙니다.", { status: p.status });
     const u = await tx.payout.updateMany({ where: { id, status: "PENDING" }, data: { status: "PAID", paidAt, paidBy: actor.id, bankRef: b.bankRef, memo: b.memo ?? null } });
     if (u.count !== 1) throw new ApiError(409, "STATUS_CHANGED", "다른 사용자가 먼저 처리했습니다. 새로고침 후 다시 시도하세요.");
+    // commerce payouts: the supplier statement paid by this payout becomes PAID (final)
+    if (p.commerceClosingId) await tx.sellerSettlement.updateMany({ where: { payoutId: id, status: "CONFIRMED" }, data: { status: "PAID" } });
     await writeAudit(tx, { actor, action: "payout.pay", targetType: "payout", targetId: id, before: { status: p.status }, after: { status: "PAID", paidAt, bankRef: b.bankRef, memo: b.memo ?? null, total: p.total }, ip });
   });
   const row = await db.payout.findUniqueOrThrow({ where: { id }, include: payoutInclude });

@@ -12,6 +12,9 @@ import { writeAudit } from "./audit";
 import type { Db, Role } from "./db";
 
 const bp = z.number().int().min(0).max(BP_SCALE);
+/** refund tier (travel): cancellation ≥ minDaysBefore KST calendar days before the service date → refundBp of the paid amount */
+const refundTier = z.object({ minDaysBefore: z.number().int().min(0).max(365), refundBp: bp }).strict();
+
 /** upload size limit in bytes (safe integer; hard ceiling 20 GiB) */
 const bytes = z.number().int().positive().max(20 * 1024 ** 3);
 
@@ -47,6 +50,26 @@ export const SETTING_SCHEMAS = {
   "sellRequest.maxPhotos": z.number().int().min(0).max(10),
   /** 我要卖 사진 1장 최대 크기 (bytes) — initial 10 MiB; hard ceiling 30 MiB (anonymous upload, processed in-request) */
   "sellRequest.photoMaxBytes": z.number().int().positive().max(30 * 1024 ** 2),
+  /**
+   * 여행 취소·환불 구간 (사업자 결정 2026-12-05, 법률 검토 대기). Days = KST calendar days between the cancellation request and
+   * the service date. Must contain minDaysBefore 0 (same day); distinct minDaysBefore values.
+   */
+  "refund.travel.tiers": z
+    .array(refundTier)
+    .min(1)
+    .max(20)
+    .refine((t) => t.some((x) => x.minDaysBefore === 0), "minDaysBefore 0 (당일) 구간이 있어야 합니다")
+    .refine((t) => new Set(t.map((x) => x.minDaysBefore)).size === t.length, "minDaysBefore 값이 중복됩니다"),
+  /**
+   * 쇼핑 취소·환불 (사업자 결정 2026-12-05, 법률 검토 대기): full refund only on the KST day of receipt and only when the
+   * returned item is unopened (staff records the condition); otherwise not cancellable (ADMIN override with reason).
+   * beforeReceipt: cancellation before the customer received the item ("full" refund / "none").
+   */
+  "refund.shop": z
+    .object({ fullRefundSameDayUnopened: z.boolean(), otherwise: z.literal("none"), beforeReceipt: z.enum(["full", "none"]) })
+    .strict(),
+  /** 쇼핑·여행 수수료·부가세 끝수 처리 (HANDOFF 3.6 C) — copied into each order snapshot */
+  "commerce.rounding": z.object({ mode: z.enum(["FLOOR", "ROUND", "CEIL"]), unit: z.number().int().min(1).max(1000) }).strict(),
 } as const;
 
 export type SettingKey = keyof typeof SETTING_SCHEMAS;

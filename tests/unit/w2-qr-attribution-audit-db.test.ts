@@ -254,7 +254,7 @@ d("정산 검증 — QR 매장 귀속 (DB)", () => {
     const req = (u: string) => new NextRequest(`http://localhost${u}`, { headers: { cookie: `${COOKIES.session}=${token}` } });
     const fsv = await db.productFeeSplitVersion.findFirstOrThrow({ where: { ownerType: "SHOP_ITEM", ownerId: "seed_shop_1" } });
     await db.order.create({
-      data: { kind: "SHOP", category: "TRAVEL", itemId: "seed_shop_1", sellerType: "SELLER", storeId: "seed_store_1", unitPrice: BigInt(7_654_321), amount: BigInt(7_654_321), feeSplitVersionId: fsv.id, feeSplitSnapshot: {}, paymentStatus: "CONFIRMED", confirmedAt: new Date() },
+      data: { kind: "TRAVEL", category: "TRAVEL", itemId: "seed_shop_1", sellerType: "SELLER", storeId: "seed_store_1", unitPrice: BigInt(7_654_321), amount: BigInt(7_654_321), feeSplitVersionId: fsv.id, feeSplitSnapshot: {}, status: "PAID", paidAt: new Date(), paidAmount: BigInt(7_654_321), confirmedAt: new Date() },
     });
     const dashRoute = await import("@/app/api/store/dashboard/route");
     const before = (await (await dashRoute.GET(req("/api/store/dashboard"), { params: Promise.resolve({}) } as never)).json()).data;

@@ -170,8 +170,8 @@ d("settlement audit — DB", () => {
     expect((o.feeSplitSnapshot as { rows: { valueBp: number }[] }).rows[0]!.valueBp).toBe(1000);
     expect(await code(db.order.update({ where: { id: order.id }, data: { feeSplitSnapshot: {} } }))).toBe("IMMUTABLE_SNAPSHOT");
     expect(await code(db.order.update({ where: { id: order.id }, data: { feeSplitVersionId: (await getProductSplitAt(db, owner.t, owner.id))!.id } }))).toBe("IMMUTABLE_SNAPSHOT");
-    // non-snapshot columns stay editable (refund etc.)
-    await db.order.update({ where: { id: order.id }, data: { refundAmount: n(1000) } });
+    // non-snapshot columns stay editable (memo, status / payment fields …; refund_amount ≤ paid_amount is a CHECK since W4 commerce)
+    await db.order.update({ where: { id: order.id }, data: { memo: "audit" } });
   });
 
   it("(8) RBAC: STORE forbidden; owning SELLER read-only (no accounts / versions); other seller 404; SELLER cannot write", async () => {

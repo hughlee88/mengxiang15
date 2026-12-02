@@ -407,7 +407,7 @@ d("W2 QR / inquiries / notifications — DB", () => {
   it("store dashboard: own store only, counts only, never commerce fields; ADMIN stats include commerce", async () => {
     const fsv = await db.productFeeSplitVersion.findFirstOrThrow({ where: { ownerType: "SHOP_ITEM", ownerId: "seed_shop_1" } });
     await db.order.create({
-      data: { kind: "SHOP", category: "LUXURY", itemId: "seed_shop_1", sellerType: "SELLER", storeId: "seed_store_1", unitPrice: BigInt(1_800_000), amount: BigInt(1_800_000), feeSplitVersionId: fsv.id, feeSplitSnapshot: {}, paymentStatus: "CONFIRMED", confirmedAt: new Date() },
+      data: { kind: "SHOP", category: "LUXURY", itemId: "seed_shop_1", sellerType: "SELLER", storeId: "seed_store_1", unitPrice: BigInt(1_800_000), amount: BigInt(1_800_000), feeSplitVersionId: fsv.id, feeSplitSnapshot: {}, status: "PAID", paidAt: new Date(), paidAmount: BigInt(1_800_000), confirmedAt: new Date() },
     });
     const dash = await svc.stats.storeDashboard(store1, {});
     expect(Object.keys(dash).sort()).toEqual(["consulted", "contracts", "inquiries", "period", "scans", "shares", "sharesNote", "storeCode", "storeId", "storeName", "visitors"]);

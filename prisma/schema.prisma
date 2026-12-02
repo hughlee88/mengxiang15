@@ -338,18 +338,48 @@ enum SellerType {
   AGENCY
 }
 
-enum PaymentStatus {
-  PENDING
-  CONFIRMED
-  PARTIALLY_REFUNDED
-  REFUNDED
+/// Commerce order lifecycle (phase 1: no PG — the operator records payments manually).
+/// PENDING_PAYMENT → PAID (결제 확인) → FULFILLED (shop: received / travel: service done) → CLOSED.
+/// Cancellation: CANCELLED (nothing refunded: unpaid, or 100% forfeited), REFUNDED (all paid money returned),
+/// PARTIALLY_REFUNDED (part retained). Terminal: CLOSED, CANCELLED, REFUNDED, PARTIALLY_REFUNDED.
+enum OrderStatus {
+  PENDING_PAYMENT
+  PAID
+  FULFILLED
+  CLOSED
   CANCELLED
+  REFUNDED
+  PARTIALLY_REFUNDED
 }
 
+/// Manual payment / refund method (phase 1). PG payments come in phase 2.
+enum PaymentMethod {
+  CASH
+  TRANSFER
+  WECHAT
+  ALIPAY
+  OTHER
+}
+
+/// ORIGINAL = split of the paid amount (from the order snapshot); ADJUSTMENT = delta after a refund (may be negative)
+enum OrderSplitKind {
+  ORIGINAL
+  ADJUSTMENT
+}
+
+/// DRAFT (unused) · CONFIRMED (closed, payout pending) · PAID · CARRIED (closed with payable ≤ 0: no payout,
+/// a negative balance is carried into the supplier's next statement)
 enum SettlementStatus {
   DRAFT
   CONFIRMED
   PAID
+  CARRIED
+}
+
+enum PartnerInvoiceStatus {
+  ISSUED
+  PAID
+  VOID
 }
 
 enum PayoutStatus {
@@ -971,6 +1001,9 @@ model PartyType {
   active    Boolean       @default(true)
   sort      Int           @default(0)
   resolver  PartyResolver
+  /// commerce only: VAT (setting tax.vat.bp) is charged on top of this party's fee ("수수료 부가세 별도") and
+  /// deducted from the supplier together with the fee. Initial: true for the PLATFORM-resolver type.
+  vatOnFee  Boolean       @default(false) @map("vat_on_fee")
   createdBy String?       @map("created_by")
   createdAt DateTime      @default(now()) @map("created_at")
   updatedAt DateTime      @updatedAt @map("updated_at")
@@ -1289,90 +1322,254 @@ model FeeSplitTemplateRow {
   @@map("fee_split_template_rows")
 }
 
+/// Commerce order (shop item or travel product; one product line per order). Created by ADMIN from a SHOP / TOUR
+/// inquiry or directly. The product fee split version + payees + VAT rate + rounding + refund policy are copied into
+/// the order at creation (snapshots, immutable — DB trigger). Money columns are integer won.
 model Order {
-  id                String        @id @default(cuid())
-  kind              OrderKind
-  category          SalesCategory
-  itemId            String        @map("item_id")
-  sellerType        SellerType    @map("seller_type")
-  sellerId          String?       @map("seller_id")
-  userId            String?       @map("user_id")
-  visitorId         String?       @map("visitor_id")
+  id                   String         @id @default(cuid())
+  /// O-00001 (order_no_seq), immutable
+  orderNo              String         @unique @default(dbgenerated("('O-'::text || lpad((nextval('order_no_seq'::regclass))::text, 5, '0'::text))")) @map("order_no")
+  kind                 OrderKind
+  category             SalesCategory
+  /// shop_items.id (SHOP) / travel_products.id (TRAVEL)
+  itemId               String         @map("item_id")
+  /// Korean title at order time (staff reports; customers get the reviewed translation of the live content)
+  itemTitle            String         @default("") @map("item_title")
+  sellerType           SellerType     @map("seller_type")
+  /// SELLER → users.id; AGENCY → agencies.id; PLATFORM → null
+  sellerId             String?        @map("seller_id")
+  /// source inquiry (SHOP / TOUR), if any — the customer is referenced, never copied (no extra PII)
+  inquiryId            String?        @map("inquiry_id")
+  userId               String?        @map("user_id")
+  visitorId            String?        @map("visitor_id")
   /// QR store the customer came through — aggregation for ADMIN only, never shown to STORE
-  storeId           String?       @map("store_id")
-  qty               Int           @default(1)
-  unitPrice         BigInt        @map("unit_price")
-  amount            BigInt
-  /// product fee split version applied + full JSON copy (rows, party types, VAT rate)
-  feeSplitVersionId String        @map("fee_split_version_id")
-  feeSplitSnapshot  Json          @map("fee_split_snapshot")
-  paymentStatus     PaymentStatus @default(PENDING) @map("payment_status")
-  confirmedBy       String?       @map("confirmed_by")
-  confirmedAt       DateTime?     @map("confirmed_at")
-  refundAmount      BigInt        @default(0) @map("refund_amount")
-  refundedAt        DateTime?     @map("refunded_at")
-  cancelledAt       DateTime?     @map("cancelled_at")
-  /// YYYY-MM
-  settleMonth       String?       @map("settle_month")
-  settlementId      String?       @map("settlement_id")
-  createdAt         DateTime      @default(now()) @map("created_at")
-  updatedAt         DateTime      @updatedAt @map("updated_at")
+  storeId              String?        @map("store_id")
+  qty                  Int            @default(1)
+  unitPrice            BigInt         @map("unit_price")
+  amount               BigInt
+  /// why the unit price differs from the product price at order time (ADMIN), else null
+  priceNote            String?        @map("price_note")
+  /// travel: service date (KST calendar date) — refund tiers count days before it
+  serviceDate          DateTime?      @map("service_date") @db.Date
+  memo                 String         @default("")
+  /// product fee split version applied + full JSON copy (rows, party types, VAT rate, rounding, payees)
+  feeSplitVersionId    String         @map("fee_split_version_id")
+  feeSplitSnapshot     Json           @map("fee_split_snapshot")
+  /// refund / cancellation rule in force at order creation (settings row id + value)
+  refundPolicySnapshot Json?          @map("refund_policy_snapshot")
+  status               OrderStatus    @default(PENDING_PAYMENT)
+  createdBy            String?        @map("created_by")
+  // 결제 확인 (manual)
+  paymentMethod        PaymentMethod? @map("payment_method")
+  paidAmount           BigInt?        @map("paid_amount")
+  paidAt               DateTime?      @map("paid_at")
+  paymentRef           String?        @map("payment_ref")
+  confirmedBy          String?        @map("confirmed_by")
+  confirmedAt          DateTime?      @map("confirmed_at")
+  /// shop: quantity taken from stock at payment (restored on cancellation when the item comes back)
+  stockDeducted        Int            @default(0) @map("stock_deducted")
+  /// shop: received by the customer (KST day = refund rule "day of receipt"); travel: service done
+  fulfilledAt          DateTime?      @map("fulfilled_at")
+  fulfilledBy          String?        @map("fulfilled_by")
+  closedAt             DateTime?      @map("closed_at")
+  closedBy             String?        @map("closed_by")
+  /// Σ order_refunds.amount
+  refundAmount         BigInt         @default(0) @map("refund_amount")
+  refundedAt           DateTime?      @map("refunded_at")
+  cancelledAt          DateTime?      @map("cancelled_at")
+  cancelledBy          String?        @map("cancelled_by")
+  cancelReason         String?        @map("cancel_reason")
+  /// YYYY-MM: KST month of paidAt (sales month)
+  settleMonth          String?        @map("settle_month")
+  /// supplier statement that first included the payment
+  settlementId         String?        @map("settlement_id")
+  createdAt            DateTime       @default(now()) @map("created_at")
+  updatedAt            DateTime       @updatedAt @map("updated_at")
 
   feeSplitVersion ProductFeeSplitVersion @relation(fields: [feeSplitVersionId], references: [id], onDelete: Restrict)
   settlement      SellerSettlement?      @relation(fields: [settlementId], references: [id])
   splits          OrderSplit[]
+  refunds         OrderRefund[]
 
   @@index([sellerType, sellerId, settleMonth])
-  @@index([storeId, createdAt])
+  @@index([storeId, paidAt])
+  @@index([status, createdAt])
+  @@index([userId, createdAt])
+  @@index([inquiryId])
   @@map("orders")
 }
 
-/// Per-party amounts of an order (computed from the snapshot). Exactly one row has isSupplierRemainder = true.
+/// Cancellation / refund of an order (append-only, DB trigger). amount may be 0 (cancellation with 100% forfeited).
+model OrderRefund {
+  id             String         @id @default(cuid())
+  orderId        String         @map("order_id")
+  /// refunded to the customer (원)
+  amount         BigInt
+  /// amount the rule gave (before an ADMIN override)
+  computedAmount BigInt         @map("computed_amount")
+  /// paid − Σ refunds after this refund (the sales amount that stays for settlement)
+  retainedAfter  BigInt         @map("retained_after")
+  method         PaymentMethod?
+  refundedAt     DateTime       @map("refunded_at")
+  reference      String?
+  reason         String
+  /// cancellation request time the rule was evaluated at
+  requestedAt    DateTime       @map("requested_at")
+  unopened       Boolean?
+  /// TRAVEL_TIER · SHOP_BEFORE_RECEIPT · SHOP_SAME_DAY_UNOPENED · SHOP_NOT_REFUNDABLE · ADMIN_OVERRIDE
+  ruleCode       String         @map("rule_code")
+  /// rule applied: refund policy snapshot (setting id / effectiveFrom / value) + evaluation (days before, tier …)
+  ruleDetail     Json           @map("rule_detail")
+  overrideReason String?        @map("override_reason")
+  restockedQty   Int            @default(0) @map("restocked_qty")
+  createdBy      String         @map("created_by")
+  createdAt      DateTime       @default(now()) @map("created_at")
+
+  order  Order        @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  splits OrderSplit[]
+
+  @@index([orderId, createdAt])
+  @@map("order_refunds")
+}
+
+/// Per-party amounts of an order. ORIGINAL rows (one per party + exactly one isSupplierRemainder row) split the paid
+/// amount; a refund adds ADJUSTMENT rows = (re-split of the retained amount) − (sum so far), so Σ(amount + vat) of all
+/// rows = paid − refunded. Rows are never updated (DB trigger) except month (once), payout / statement links.
 model OrderSplit {
-  id                  String        @id @default(cuid())
-  orderId             String        @map("order_id")
-  partyTypeId         String        @map("party_type_id")
-  accountKind         AccountKind?  @map("account_kind")
-  accountId           String?       @map("account_id")
+  id                  String         @id @default(cuid())
+  orderId             String         @map("order_id")
+  kind                OrderSplitKind @default(ORIGINAL)
+  refundId            String?        @map("refund_id")
+  partyTypeId         String         @map("party_type_id")
+  accountKind         AccountKind?   @map("account_kind")
+  accountId           String?        @map("account_id")
   /// null for the supplier remainder row
   mode                FeeSplitMode?
-  /// amount the rule was applied to (원, VAT excluded)
+  /// amount the rule was applied to (원): ORIGINAL = order amount; ADJUSTMENT = retained amount after the refund
   base                BigInt
   amount              BigInt
-  /// VAT on this party's fee (원); 0 for the supplier remainder row
-  vatAmount           BigInt        @default(0) @map("vat_amount")
-  isSupplierRemainder Boolean       @default(false) @map("is_supplier_remainder")
+  /// VAT on this party's fee (원; party_types.vat_on_fee); 0 for the supplier remainder row
+  vatAmount           BigInt         @default(0) @map("vat_amount")
+  isSupplierRemainder Boolean        @default(false) @map("is_supplier_remainder")
+  sort                Int            @default(0)
+  /// YYYY-MM settlement month (KST month of payment / refund; moved to the next open month when that month is
+  /// already closed). null until the order is paid.
+  month               String?
+  /// supplier statement (seller_settlements) that included the row
+  settlementId        String?        @map("settlement_id")
+  /// payout that paid this row (supplier remainder rows → supplier payout; other payee rows → their own payout)
+  payoutId            String?        @map("payout_id")
+  createdAt           DateTime       @default(now()) @map("created_at")
 
-  order     Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  partyType PartyType @relation(fields: [partyTypeId], references: [id], onDelete: Restrict)
+  order      Order             @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  refund     OrderRefund?      @relation(fields: [refundId], references: [id], onDelete: Restrict)
+  partyType  PartyType         @relation(fields: [partyTypeId], references: [id], onDelete: Restrict)
+  settlement SellerSettlement? @relation(fields: [settlementId], references: [id])
+  payout     Payout?           @relation(fields: [payoutId], references: [id])
 
   @@index([orderId])
   @@index([partyTypeId, accountKind, accountId])
+  @@index([month, payoutId])
+  @@index([settlementId])
+  @@index([payoutId])
   @@map("order_splits")
 }
 
-/// Monthly supplier statement. Totals are derived from order_splits: gross − refunds − Σ deductions(party fees + VAT) = net.
+/// Monthly supplier statement (commerce closing). Built from the order_splits picked by the closing (month ≤ M, not
+/// yet in a statement): gross − refunds − Σ deductions(party fees + VAT) = net; payable = net + carryIn (negative
+/// balances of earlier CARRIED statements). payable > 0 → supplier payout; ≤ 0 → CARRIED (no payout).
 model SellerSettlement {
-  id             String           @id @default(cuid())
-  sellerType     SellerType       @map("seller_type")
-  sellerId       String           @map("seller_id")
-  month          String
-  grossAmount    BigInt           @map("gross_amount")
-  refundAmount   BigInt           @map("refund_amount")
+  id                String           @id @default(cuid())
+  sellerType        SellerType       @map("seller_type")
+  sellerId          String           @map("seller_id")
+  month             String
+  /// 1, or 2, 3 … when the month was reopened after this supplier's earlier statement was PAID
+  seq               Int              @default(1)
+  grossAmount       BigInt           @map("gross_amount")
+  refundAmount      BigInt           @map("refund_amount")
   /// { [partyTypeId]: { code, nameKo, amount, vatAmount } } — party types snapshot at settlement time
-  deductions     Json
-  deductionTotal BigInt           @map("deduction_total")
-  netAmount      BigInt           @map("net_amount")
-  status         SettlementStatus @default(DRAFT)
-  payoutId       String?          @map("payout_id")
-  createdAt      DateTime         @default(now()) @map("created_at")
-  updatedAt      DateTime         @updatedAt @map("updated_at")
+  deductions        Json
+  deductionTotal    BigInt           @map("deduction_total")
+  netAmount         BigInt           @map("net_amount")
+  /// Σ payable of earlier CARRIED (negative) statements absorbed here
+  carryIn           BigInt           @default(0) @map("carry_in")
+  /// netAmount + carryIn
+  payableAmount     BigInt           @default(0) @map("payable_amount")
+  orderCount        Int              @default(0) @map("order_count")
+  status            SettlementStatus @default(DRAFT)
+  payoutId          String?          @map("payout_id")
+  commerceClosingId String?          @map("commerce_closing_id")
+  /// CARRIED statement → the statement that absorbed its negative balance
+  carriedIntoId     String?          @map("carried_into_id")
+  createdAt         DateTime         @default(now()) @map("created_at")
+  updatedAt         DateTime         @updatedAt @map("updated_at")
 
-  orders Order[]
-  payout Payout? @relation(fields: [payoutId], references: [id])
+  orders          Order[]
+  splits          OrderSplit[]
+  payout          Payout?            @relation(fields: [payoutId], references: [id])
+  commerceClosing CommerceClosing?   @relation(fields: [commerceClosingId], references: [id], onDelete: Restrict)
+  carriedInto     SellerSettlement?  @relation("SettlementCarry", fields: [carriedIntoId], references: [id])
+  carriedFrom     SellerSettlement[] @relation("SettlementCarry")
 
-  @@unique([sellerType, sellerId, month])
+  @@unique([sellerType, sellerId, month, seq])
+  @@index([commerceClosingId])
   @@map("seller_settlements")
+}
+
+/// Monthly commerce closing (쇼핑·여행 월 결산): supplier statements + payouts of month M from order_splits with
+/// month ≤ M not yet settled. Reopen (only while no later month is closed) deletes the month's PENDING payouts and
+/// unpaid statements and rebuilds them; PAID ones stay.
+model CommerceClosing {
+  id           String    @id @default(cuid())
+  /// YYYY-MM (KST)
+  month        String    @unique
+  closedAt     DateTime  @map("closed_at")
+  closedBy     String    @map("closed_by")
+  reopenCount  Int       @default(0) @map("reopen_count")
+  lastReopenAt DateTime? @map("last_reopen_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  payouts    Payout[]
+  statements SellerSettlement[]
+
+  @@map("commerce_closings")
+}
+
+/// Monthly fixed ad fee of a partner (제휴 상점 광고비), recorded by ADMIN. Platform revenue. amount = 공급가액,
+/// VAT on top (tax.vat.bp at issue). One non-VOID invoice per partner and month (partial unique index).
+/// If the partner has fee split rows, the shares are computed from them at issue (snapshot) — informational in
+/// phase 1 (no automatic payouts for ad shares).
+model PartnerAdInvoice {
+  id                String               @id @default(cuid())
+  partnerId         String               @map("partner_id")
+  /// YYYY-MM (ad month)
+  month             String
+  amount            BigInt
+  vatBp             Int                  @map("vat_bp")
+  vatAmount         BigInt               @map("vat_amount")
+  total             BigInt
+  status            PartnerInvoiceStatus @default(ISSUED)
+  feeSplitVersionId String?              @map("fee_split_version_id")
+  /// { versionId, rows, partyTypes, shares: [{ partyTypeId, accountKind, accountId, amount }] } or null (no rows)
+  splitSnapshot     Json?                @map("split_snapshot")
+  paymentMethod     PaymentMethod?       @map("payment_method")
+  paidAt            DateTime?            @map("paid_at")
+  paymentRef        String?              @map("payment_ref")
+  confirmedBy       String?              @map("confirmed_by")
+  memo              String               @default("")
+  voidReason        String?              @map("void_reason")
+  voidedBy          String?              @map("voided_by")
+  voidedAt          DateTime?            @map("voided_at")
+  createdBy         String               @map("created_by")
+  createdAt         DateTime             @default(now()) @map("created_at")
+  updatedAt         DateTime             @updatedAt @map("updated_at")
+
+  partner Partner @relation(fields: [partnerId], references: [id], onDelete: Restrict)
+
+  @@index([partnerId, month])
+  @@index([month, status])
+  @@map("partner_ad_invoices")
 }
 
 /// Monthly closing (월 결산) of real-estate fee shares. One row per closed month; reopening deletes the month's PENDING
@@ -1394,33 +1591,38 @@ model SettlementClosing {
 }
 
 model Payout {
-  id          String       @id @default(cuid())
-  partyTypeId String       @map("party_type_id")
-  accountKind AccountKind  @map("account_kind")
-  accountId   String       @map("account_id")
+  id                String       @id @default(cuid())
+  partyTypeId       String       @map("party_type_id")
+  accountKind       AccountKind  @map("account_kind")
+  accountId         String       @map("account_id")
   /// YYYY-MM (performance month)
-  month       String
+  month             String
   /// 1 for the first payout of (party, account, month); a reopen after some payouts were PAID adds seq 2, 3 …
-  seq         Int          @default(1)
-  /// real-estate monthly closing that created this payout (null: commerce seller settlements)
-  closingId   String?      @map("closing_id")
-  total       BigInt
-  dueDate     DateTime     @map("due_date") @db.Date
-  status      PayoutStatus @default(PENDING)
-  paidAt      DateTime?    @map("paid_at")
-  paidBy      String?      @map("paid_by")
-  bankRef     String?      @map("bank_ref")
-  memo        String?
-  createdAt   DateTime     @default(now()) @map("created_at")
-  updatedAt   DateTime     @updatedAt @map("updated_at")
+  seq               Int          @default(1)
+  /// real-estate monthly closing that created this payout (null: commerce)
+  closingId         String?      @map("closing_id")
+  /// commerce monthly closing that created this payout (null: real estate)
+  commerceClosingId String?      @map("commerce_closing_id")
+  total             BigInt
+  dueDate           DateTime     @map("due_date") @db.Date
+  status            PayoutStatus @default(PENDING)
+  paidAt            DateTime?    @map("paid_at")
+  paidBy            String?      @map("paid_by")
+  bankRef           String?      @map("bank_ref")
+  memo              String?
+  createdAt         DateTime     @default(now()) @map("created_at")
+  updatedAt         DateTime     @updatedAt @map("updated_at")
 
-  partyType   PartyType          @relation(fields: [partyTypeId], references: [id], onDelete: Restrict)
-  closing     SettlementClosing? @relation(fields: [closingId], references: [id], onDelete: Restrict)
-  feeSplits   FeeSplit[]
-  settlements SellerSettlement[]
+  partyType       PartyType          @relation(fields: [partyTypeId], references: [id], onDelete: Restrict)
+  closing         SettlementClosing? @relation(fields: [closingId], references: [id], onDelete: Restrict)
+  commerceClosing CommerceClosing?   @relation(fields: [commerceClosingId], references: [id], onDelete: Restrict)
+  feeSplits       FeeSplit[]
+  orderSplits     OrderSplit[]
+  settlements     SellerSettlement[]
 
   @@unique([partyTypeId, accountKind, accountId, month, seq])
   @@index([month])
+  @@index([commerceClosingId])
   @@map("payouts")
 }
 
@@ -1685,7 +1887,8 @@ model Partner {
   createdAt    DateTime      @default(now()) @map("created_at")
   updatedAt    DateTime      @updatedAt @map("updated_at")
 
-  users User[]
+  users      User[]
+  adInvoices PartnerAdInvoice[]
 
   @@index([status, submittedAt])
   @@map("partners")
@@ -1699,6 +1902,7 @@ model Favorite {
   createdAt  DateTime @default(now()) @map("created_at")
 
   @@unique([userId, targetType, targetId])
+  @@index([userId, createdAt])
   @@map("favorites")
 }
 

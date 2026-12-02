@@ -61,16 +61,18 @@ export async function computeStoreStats(db: Db, storeId: string, p: Period, opts
     sharesNote: "정산 기준일: 대금 집행 완료일(집행 전 건은 계약일). estimated = 예상, confirmed = 지급 대상(대금 집행 완료), paid = 지급 완료",
   };
   if (opts.includeCommerce) {
-    const groups = await db.order.groupBy({
-      by: ["category"],
-      where: { storeId, createdAt: range, paymentStatus: { in: ["CONFIRMED", "PARTIALLY_REFUNDED"] } },
-      _count: { _all: true },
-      _sum: { amount: true, refundAmount: true },
+    // shop / travel orders of customers attributed to the store, by payment date (KST period); amount = paid − refunded
+    const orders = await db.order.findMany({
+      where: { storeId, paidAt: range, paidAmount: { not: null } },
+      select: { category: true, paidAmount: true, refundAmount: true },
     });
     const commerce = { luxury: { count: 0, amount: 0 }, living: { count: 0, amount: 0 }, special: { count: 0, amount: 0 }, travel: { count: 0, amount: 0 } };
-    for (const g of groups) {
-      const net = (g._sum.amount ?? BigInt(0)) - (g._sum.refundAmount ?? BigInt(0));
-      commerce[COMMERCE_KEYS[g.category]] = { count: g._count._all, amount: moneyToApi(net) };
+    for (const o of orders) {
+      const net = (o.paidAmount ?? BigInt(0)) - o.refundAmount;
+      if (net <= BigInt(0)) continue; // fully refunded orders are not sales
+      const c = commerce[COMMERCE_KEYS[o.category]];
+      c.count += 1;
+      c.amount += moneyToApi(net);
     }
     out.commerce = commerce;
   }
