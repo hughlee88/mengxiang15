@@ -5,7 +5,9 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "build:worker": "esbuild worker/index.ts --bundle --platform=node --target=node22 --format=cjs --packages=external --tsconfig=tsconfig.json --define:import.meta.url=__m15_import_meta_url --banner:js=\"const __m15_import_meta_url = require('node:url').pathToFileURL(__filename).href;\" --outfile=dist/worker.js",
     "start": "next start",
+    "worker": "tsx worker/index.ts",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -18,10 +20,13 @@
   },
   "dependencies": {
     "@node-rs/argon2": "2.2.2",
+    "@pdf-lib/fontkit": "1.1.1",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
     "next": "16.4.6",
+    "pdf-lib": "1.17.1",
     "pg": "8.23.1",
+    "qrcode": "1.5.4",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "zod": "4.6.7"
@@ -29,9 +34,11 @@
   "devDependencies": {
     "@types/node": "22.20.7",
     "@types/pg": "8.23.1",
+    "@types/qrcode": "1.5.6",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "dotenv": "18.0.10",
+    "esbuild": "0.28.2",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
     "prisma": "7.10.1",

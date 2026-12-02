@@ -37,6 +37,12 @@ export const SETTING_SCHEMAS = {
   "raw.maxBytes.video": bytes,
   "raw.maxBytes.photo": bytes,
   "raw.maxBytes.document": bytes,
+  /** 같은 방문자가 같은 매장 QR을 다시 스캔해도 이 시간(분) 안에는 한 번만 기록 */
+  "scan.dedupe.minutes": z.number().int().min(0).max(7 * 24 * 60),
+  /** 최소 체류 기간 계산: 최소 개월 × 이 일수 (HANDOFF 3.3, 초기 28) */
+  "inquiry.stay.daysPerMonth": z.number().int().min(1).max(31),
+  /** 알림 채널 켜기/끄기 (예: 알림톡 템플릿 심사 전에는 ["EMAIL"]) */
+  "notify.channels": z.array(z.enum(["EMAIL", "KAKAO"])).max(2),
 } as const;
 
 export type SettingKey = keyof typeof SETTING_SCHEMAS;

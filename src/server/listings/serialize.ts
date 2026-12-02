@@ -76,7 +76,26 @@ function mediaOf(m: Media) {
     sort: m.sort,
     defectLevel: m.defectLevel,
     noteZh: m.noteZh,
+    noteKo: m.noteKo,
+    noteEn: m.noteEn,
   };
+}
+
+/**
+ * Defect note for the customer language: ko → noteKo (fallback noteZh), en → noteEn (fallback noteZh),
+ * zh-CN → noteZh. A Korean note is never shown to zh-CN / en customers.
+ */
+export function defectNoteFor(m: Pick<Media, "noteZh" | "noteKo" | "noteEn">, lang: ApiLang): string | null {
+  if (lang === "ko") return m.noteKo ?? m.noteZh;
+  if (lang === "en") return m.noteEn ?? m.noteZh;
+  return m.noteZh;
+}
+
+function publicMediaOf(m: Media, lang: ApiLang) {
+  const { noteKo: _ko, noteEn: _en, ...rest } = mediaOf(m);
+  void _ko;
+  void _en;
+  return { ...rest, /** defect note in the requested language (see defectNoteFor) */ note: m.category === "defects" ? defectNoteFor(m, lang) : null };
 }
 
 function i18nOf(r: ListingI18n) {
@@ -291,7 +310,7 @@ export function localizePublic(l: ListingFull, requested: ApiLang, textLang: Api
 export function toPublicListing(l: ListingFull, requested: ApiLang) {
   const text = pickPublicText(l.i18n, requested);
   if (!text) return null;
-  const media = l.media.filter((m) => !m.flag && m.processStatus !== "failed").map(mediaOf);
+  const media = l.media.filter((m) => !m.flag && m.processStatus !== "failed").map((m) => publicMediaOf(m, requested));
   const loc = localizePublic(l, requested, text.lang);
   return {
     id: l.id,

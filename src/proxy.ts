@@ -1,25 +1,45 @@
-import { NextResponse, type NextRequest } from "next/server";
+import { after, NextResponse, type NextRequest } from "next/server";
+import { COOKIES, PUBLIC_LIMITS } from "@/server/config";
+import { rateLimit } from "@/server/auth/rate-limit";
+import { isBotUserAgent, isPrefetch } from "@/server/tracking/bots";
+import { isVisitorId, newVisitorId, recordScanSafe } from "@/server/tracking/scan";
 
 /**
- * Proxy (Next 16 replacement for middleware). Deliberately minimal:
- *  - assigns an anonymous visitor id cookie (m15_vid) on page requests, used for QR attribution (W2)
- *  - redirects "/" to the default customer locale "/zh-CN", keeping the query string (QR links are /?s=<store>)
+ * Proxy (Next 16 replacement for middleware; runs in the Node.js runtime). Deliberately small:
+ *  - assigns an anonymous visitor id cookie (m15_vid) on page requests, used for QR attribution
+ *  - QR links are `${APP_ORIGIN}/?s=<store code>`: any page URL with `s` is redirected to the same URL WITHOUT `s`
+ *    (other params kept), and the scan is written AFTER the response via `after()` — the redirect never waits for the DB.
+ *    Bots, prefetches and non-GET requests are not recorded; the store must be ACTIVE (checked in recordScan).
+ *  - redirects "/" to the default customer locale "/zh-CN"
  * Authorization is NOT done here — every API route handler checks session/role/ownership itself.
  * /api is excluded from the matcher: proxy buffers request bodies (10MB default), which would truncate uploads.
  */
-const VISITOR_COOKIE = "m15_vid";
-
 export function proxy(request: NextRequest) {
+  const url = request.nextUrl;
+  const existing = request.cookies.get(COOKIES.visitor)?.value;
+  const visitorId = isVisitorId(existing) ? existing : newVisitorId();
+
   let res: NextResponse;
-  if (request.nextUrl.pathname === "/") {
-    const url = request.nextUrl.clone();
-    url.pathname = "/zh-CN"; // search (?s=S0001 …) is preserved by clone()
-    res = NextResponse.redirect(url, 307);
+  const hasStoreParam = url.searchParams.has("s");
+  if (hasStoreParam || url.pathname === "/") {
+    const next = url.clone();
+    next.searchParams.delete("s");
+    if (next.pathname === "/") next.pathname = "/zh-CN";
+    res = NextResponse.redirect(next, 307);
+    const code = url.searchParams.get("s");
+    const ua = request.headers.get("user-agent");
+    if (code && request.method === "GET" && !isPrefetch(request.headers) && !isBotUserAgent(ua)) {
+      const ip = (request.headers.get("x-forwarded-for")?.split(",")[0] ?? request.headers.get("x-real-ip") ?? "").trim() || null;
+      if (rateLimit(`scan:${ip ?? visitorId}`, PUBLIC_LIMITS.SCAN_PER_IP).ok) {
+        const sessionToken = request.cookies.get(COOKIES.session)?.value ?? null;
+        after(() => recordScanSafe({ code, visitorId, sessionToken, ip, ua }));
+      }
+    }
   } else {
     res = NextResponse.next();
   }
-  if (!request.cookies.get(VISITOR_COOKIE)) {
-    res.cookies.set(VISITOR_COOKIE, "v" + crypto.randomUUID().replace(/-/g, ""), {
+  if (existing !== visitorId) {
+    res.cookies.set(COOKIES.visitor, visitorId, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",

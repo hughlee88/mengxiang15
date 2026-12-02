@@ -9,7 +9,7 @@ import { forbidden } from "../errors";
 import { getSetting } from "../settings";
 import { getStorage } from "../storage";
 import { probeBuffer } from "./probe";
-import { checkMediaSlot, checkSize, checkVideoDuration, isMediaCategory } from "./rules";
+import { checkMediaSlot, checkSize, checkVideoDuration, cleanNote, DEFECT_NOTE_KEYS, isMediaCategory, type DefectNotes } from "./rules";
 import { sniff } from "./sniff";
 import { DEFECT_LEVELS, type DefectLevel } from "@/lib/listing-fields";
 import { getListing } from "../listings/service";
@@ -57,11 +57,11 @@ export async function uploadListingMedia(actor: Actor, listingId: string, form: 
   }
 
   let defectLevel: DefectLevel | null = null;
-  let noteZh: string | null = null;
+  let notes: DefectNotes = { noteZh: null, noteKo: null, noteEn: null };
   if (category === "defects") {
     const lv = form.get("defectLevel");
     defectLevel = isDefectLevel(lv) ? lv : "minor"; // demo default 경미
-    noteZh = String(form.get("noteZh") ?? "").trim().slice(0, 120) || null;
+    notes = { noteZh: cleanNote(form.get("noteZh")), noteKo: cleanNote(form.get("noteKo")), noteEn: cleanNote(form.get("noteEn")) };
   }
 
   const id = "m" + randomBytes(10).toString("hex");
@@ -74,7 +74,7 @@ export async function uploadListingMedia(actor: Actor, listingId: string, form: 
         data: {
           id, listingId, ownerType: "LISTING", ownerId: listingId, category, kind: s.kind, storageKey: key, mime: s.mime,
           sizeBytes: buf.byteLength, durationSec: duration === null ? null : Math.ceil(duration),
-          width: probe?.width ?? null, height: probe?.height ?? null, processStatus: "uploaded", flag, defectLevel, noteZh,
+          width: probe?.width ?? null, height: probe?.height ?? null, processStatus: "uploaded", flag, defectLevel, ...notes,
           sort: (last?.sort ?? -1) + 1, uploadedBy: actor.id,
         },
       });
@@ -96,21 +96,23 @@ async function loadMedia(actor: Actor, listingId: string, mediaId: string) {
   return m;
 }
 
-export async function patchListingMedia(actor: Actor, listingId: string, mediaId: string, body: { defectLevel?: unknown; noteZh?: unknown }, ip: string) {
+export async function patchListingMedia(actor: Actor, listingId: string, mediaId: string, body: { defectLevel?: unknown; noteZh?: unknown; noteKo?: unknown; noteEn?: unknown }, ip: string) {
   const m = await loadMedia(actor, listingId, mediaId);
   if (m.category !== "defects") throw badRequest("NOT_DEFECT", "하자 사진에만 정도·설명을 붙일 수 있습니다.");
-  const data: Partial<Pick<Media, "defectLevel" | "noteZh">> = {};
+  const data: Partial<Pick<Media, "defectLevel" | "noteZh" | "noteKo" | "noteEn">> = {};
   if (body.defectLevel !== undefined) {
     if (!isDefectLevel(body.defectLevel)) throw badRequest("VALIDATION", "하자 정도가 올바르지 않습니다.");
     data.defectLevel = body.defectLevel;
   }
-  if (body.noteZh !== undefined) {
-    if (body.noteZh !== null && typeof body.noteZh !== "string") throw badRequest("VALIDATION", "설명이 올바르지 않습니다.");
-    data.noteZh = (body.noteZh ?? "").trim().slice(0, 120) || null;
+  for (const k of DEFECT_NOTE_KEYS) {
+    const v = body[k];
+    if (v === undefined) continue;
+    if (v !== null && typeof v !== "string") throw badRequest("VALIDATION", "설명이 올바르지 않습니다.");
+    data[k] = cleanNote(v);
   }
   await getDb().$transaction(async (tx) => {
     await tx.media.update({ where: { id: mediaId }, data });
-    await writeAudit(tx, { actor, action: "listing.media.edit", targetType: "listing", targetId: listingId, before: { id: mediaId, defectLevel: m.defectLevel, noteZh: m.noteZh }, after: { id: mediaId, ...data }, ip });
+    await writeAudit(tx, { actor, action: "listing.media.edit", targetType: "listing", targetId: listingId, before: { id: mediaId, defectLevel: m.defectLevel, noteZh: m.noteZh, noteKo: m.noteKo, noteEn: m.noteEn }, after: { id: mediaId, ...data }, ip });
   });
   return getListing(actor, listingId);
 }

@@ -37,3 +37,13 @@ export function checkVideoDuration(durationSec: number | null, maxSeconds: numbe
     maxSeconds,
   });
 }
+
+/** 하자 설명: zh-CN (customers), ko (Korean staff / ko customers), en (optional). Max length per language. */
+export const DEFECT_NOTE_MAX = 120;
+export const DEFECT_NOTE_KEYS = ["noteZh", "noteKo", "noteEn"] as const;
+export type DefectNotes = { noteZh: string | null; noteKo: string | null; noteEn: string | null };
+
+export function cleanNote(v: unknown): string | null {
+  if (v === null || v === undefined) return null;
+  return String(v).trim().slice(0, DEFECT_NOTE_MAX) || null;
+}

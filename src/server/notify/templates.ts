@@ -1,0 +1,171 @@
+/**
+ * Notification templates (HANDOFF 2.4). Codes and texts MUST match docs/alimtalk-templates.md — the Kakao alimtalk
+ * templates are registered in NCP SENS from that file, and SENS rejects a message whose text differs from the approved
+ * template. A unit test checks that every Kakao text below appears verbatim in the doc.
+ * Variables are written `#{name}` (Kakao syntax) and the payload keys are the same Korean names.
+ * Payloads never contain customer personal data (WeChat ID, name, phone) — staff open the link (logged) to see it.
+ */
+export const TEMPLATE_CODES = ["INQ_NEW_V1", "INQ_ASSIGNED_V1", "INQ_REMIND_V1", "CONTRACT_SUBMITTED_V1", "CONTRACT_REJECTED_V1"] as const;
+export type TemplateCode = (typeof TEMPLATE_CODES)[number];
+
+export interface TemplateDef {
+  /** variable names used in the texts (payload keys) */
+  vars: readonly string[];
+  /** Kakao alimtalk body (정보성 메시지) */
+  kakao: string;
+  emailSubject: string;
+  emailText: string;
+}
+
+export const TEMPLATES: Record<TemplateCode, TemplateDef> = {
+  INQ_NEW_V1: {
+    vars: ["물건번호", "문의종류", "접수시각", "응답기한분", "링크"],
+    kakao: `[梦想15分钟] 새 문의 접수 안내
+
+새 문의가 접수되었습니다.
+
+- 물건번호: #{물건번호}
+- 문의 종류: #{문의종류}
+- 접수 시각: #{접수시각}
+
+접수 후 #{응답기한분}분 안에 고객에게 위챗으로 연락해 주세요.
+문의 내용 확인: #{링크}`,
+    emailSubject: "[梦想15分钟] 새 문의 접수 (#{물건번호})",
+    emailText: `새 문의가 접수되었습니다.
+
+물건번호: #{물건번호}
+문의 종류: #{문의종류}
+접수 시각: #{접수시각}
+
+접수 후 #{응답기한분}분 안에 고객에게 위챗으로 연락해 주세요.
+문의 내용 확인: #{링크}
+
+이 메일은 발신 전용입니다.`,
+  },
+  INQ_ASSIGNED_V1: {
+    vars: ["물건번호", "문의종류", "접수시각", "링크"],
+    kakao: `[梦想15分钟] 통역 배정 안내
+
+담당 통역원으로 배정된 문의가 있습니다.
+
+- 물건번호: #{물건번호}
+- 문의 종류: #{문의종류}
+- 접수 시각: #{접수시각}
+
+문의 내용 확인: #{링크}`,
+    emailSubject: "[梦想15分钟] 통역 배정 (#{물건번호})",
+    emailText: `담당 통역원으로 배정된 문의가 있습니다.
+
+물건번호: #{물건번호}
+문의 종류: #{문의종류}
+접수 시각: #{접수시각}
+
+문의 내용 확인: #{링크}
+
+이 메일은 발신 전용입니다.`,
+  },
+  INQ_REMIND_V1: {
+    vars: ["물건번호", "문의종류", "접수시각", "경과분", "링크"],
+    kakao: `[梦想15分钟] 미응답 문의 재알림
+
+접수 후 #{경과분}분이 지나도록 연락 기록이 없는 문의가 있습니다.
+
+- 물건번호: #{물건번호}
+- 문의 종류: #{문의종류}
+- 접수 시각: #{접수시각}
+
+담당자 연락 여부를 확인해 주세요.
+문의 내용 확인: #{링크}`,
+    emailSubject: "[梦想15分钟] 미응답 문의 재알림 (#{물건번호})",
+    emailText: `접수 후 #{경과분}분이 지나도록 연락 기록이 없는 문의가 있습니다.
+
+물건번호: #{물건번호}
+문의 종류: #{문의종류}
+접수 시각: #{접수시각}
+
+담당자 연락 여부를 확인해 주세요.
+문의 내용 확인: #{링크}
+
+이 메일은 발신 전용입니다.`,
+  },
+  CONTRACT_SUBMITTED_V1: {
+    vars: ["물건번호", "중개사무소", "제출시각", "링크"],
+    kakao: `[梦想15分钟] 계약 내용 확인 요청
+
+공인중개사가 계약 내용을 제출했습니다.
+
+- 물건번호: #{물건번호}
+- 중개사무소: #{중개사무소}
+- 제출 시각: #{제출시각}
+
+내용을 확인한 뒤 확인 또는 반려 처리해 주세요.
+계약 내용 확인: #{링크}`,
+    emailSubject: "[梦想15分钟] 계약 내용 확인 요청 (#{물건번호})",
+    emailText: `공인중개사가 계약 내용을 제출했습니다.
+
+물건번호: #{물건번호}
+중개사무소: #{중개사무소}
+제출 시각: #{제출시각}
+
+내용을 확인한 뒤 확인 또는 반려 처리해 주세요.
+계약 내용 확인: #{링크}
+
+이 메일은 발신 전용입니다.`,
+  },
+  CONTRACT_REJECTED_V1: {
+    vars: ["물건번호", "반려사유", "링크"],
+    kakao: `[梦想15分钟] 계약 내용 반려 안내
+
+제출하신 계약 내용이 반려되었습니다.
+
+- 물건번호: #{물건번호}
+- 반려 사유: #{반려사유}
+
+내용을 고친 뒤 다시 제출해 주세요.
+계약 내용 수정: #{링크}`,
+    emailSubject: "[梦想15分钟] 계약 내용 반려 (#{물건번호})",
+    emailText: `제출하신 계약 내용이 반려되었습니다.
+
+물건번호: #{물건번호}
+반려 사유: #{반려사유}
+
+내용을 고친 뒤 다시 제출해 주세요.
+계약 내용 수정: #{링크}
+
+이 메일은 발신 전용입니다.`,
+  },
+};
+
+export function isTemplateCode(v: string): v is TemplateCode {
+  return (TEMPLATE_CODES as readonly string[]).includes(v);
+}
+
+/** Kakao variable values are limited in length; long values (e.g. a rejection reason) are cut. */
+export const VAR_MAX = 200;
+
+export function fill(text: string, vars: Record<string, unknown>): string {
+  return text.replace(/#\{([^}]+)\}/g, (_m, k: string) => {
+    const v = vars[k];
+    if (v === undefined || v === null || v === "") return "-";
+    return String(v).slice(0, VAR_MAX);
+  });
+}
+
+export function missingVars(code: TemplateCode, payload: Record<string, unknown>): string[] {
+  return TEMPLATES[code].vars.filter((v) => payload[v] === undefined || payload[v] === null);
+}
+
+export function render(code: TemplateCode, payload: Record<string, unknown>) {
+  const t = TEMPLATES[code];
+  return { kakaoText: fill(t.kakao, payload), emailSubject: fill(t.emailSubject, payload), emailText: fill(t.emailText, payload) };
+}
+
+/** "2026-12-02 14:05" in Asia/Seoul */
+export function formatKst(d: Date): string {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+      .formatToParts(d)
+      .map((x) => [x.type, x.value]),
+  );
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
+}

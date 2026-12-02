@@ -13,6 +13,7 @@ import { can } from "../rbac/permissions";
 import type { Actor } from "../rbac/ownership";
 import { serializeRawAsset } from "../raw/service";
 import { createContract, type PayeeSnapshot } from "../settlement/contracts";
+import { notifyContractRejected, notifyContractSubmitted } from "../notify/service";
 import {
   confirmSchema, rejectSchema, submissionAdminPatchSchema, submissionCreateSchema, submissionPatchSchema, toDate, validateSubmissionValues,
   type SubmissionValues,
@@ -77,6 +78,12 @@ async function loadInquiryScope(db: DbLike, actor: Actor, inquiryId: string) {
 }
 
 const include = { document: true } as const;
+
+/** CONTRACT_SUBMITTED_V1 → ADMIN users (outbox row in the same transaction) */
+async function notifySubmitted(tx: Tx, inquiryId: string, submissionId: string, listing: { listingNo: string; officeId: string }, at: Date) {
+  const office = await tx.brokerOffice.findUnique({ where: { id: listing.officeId }, select: { name: true } });
+  await notifyContractSubmitted(tx, { inquiryId, submissionId, listingNo: listing.listingNo, officeName: office?.name ?? "", at });
+}
 
 async function loadSubmission(db: DbLike, inquiryId: string) {
   return db.contractSubmission.findUnique({ where: { inquiryId }, include });
@@ -149,6 +156,7 @@ export async function submitContract(db: Db, actor: Actor, inquiryId: string, bo
     });
     await setDocumentStatus(tx, null, v.documentRawAssetId);
     await writeAudit(tx, { actor, action: "contract.submission.create", targetType: "contract_submission", targetId: s.id, after: { ...s, document: undefined, listingNo: listing.listingNo }, ip });
+    await notifySubmitted(tx, inquiryId, s.id, listing, s.updatedAt);
     return s;
   });
   return serializeSubmission((await loadSubmission(db, created.inquiryId))!);
@@ -211,6 +219,8 @@ export async function patchContractSubmission(db: Db, actor: Actor, inquiryId: s
       actor, action: cur.status === "REJECTED" ? "contract.submission.resubmit" : "contract.submission.edit", targetType: "contract_submission", targetId: cur.id,
       before: { ...valuesOf(cur), status: cur.status, rejectReason: cur.rejectReason }, after: { ...next, status: "SUBMITTED" }, ip,
     });
+    // a re-submission after rejection asks ADMIN to review again (plain edits of a pending submission do not re-notify)
+    if (cur.status === "REJECTED") await notifySubmitted(tx, inquiryId, cur.id, listing, new Date());
   });
   return serializeSubmission((await loadSubmission(db, inquiryId))!);
 }
@@ -294,7 +304,7 @@ export async function confirmContractSubmission(db: Db, actor: Actor, inquiryId:
 export async function rejectContractSubmission(db: Db, actor: Actor, inquiryId: string, body: unknown, ip?: string) {
   if (!can(actor.role, "contract:review")) throw forbidden();
   const b = rejectSchema.parse(body);
-  await loadInquiryScope(db, actor, inquiryId);
+  const { listing } = await loadInquiryScope(db, actor, inquiryId);
   const cur = await loadSubmission(db, inquiryId);
   if (!cur) throw notFound("제출된 계약 내용이 없습니다.");
   if (cur.status !== "SUBMITTED") throw new ApiError(409, "SUBMISSION_NOT_PENDING", "검토 대기 중인 계약만 반려할 수 있습니다.", { status: cur.status });
@@ -305,6 +315,7 @@ export async function rejectContractSubmission(db: Db, actor: Actor, inquiryId: 
     });
     if (u.count !== 1) throw new ApiError(409, "STATUS_CHANGED", "다른 사용자가 먼저 처리했습니다. 새로고침 후 다시 시도하세요.");
     await writeAudit(tx, { actor, action: "contract.submission.reject", targetType: "contract_submission", targetId: cur.id, before: { status: cur.status }, after: { status: "REJECTED", reason: b.reason }, ip });
+    await notifyContractRejected(tx, { inquiryId, submissionId: cur.id, listingNo: listing.listingNo, officeId: cur.officeId, submittedBy: cur.submittedBy, reason: b.reason, at: new Date() });
   });
   return serializeSubmission((await loadSubmission(db, inquiryId))!);
 }

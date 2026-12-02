@@ -5,18 +5,30 @@
  */
 import type { Role } from "./permissions";
 
-/** Full per-store stats (ADMIN). Money values are integer won (number at the API boundary). */
+/**
+ * Full per-store stats (ADMIN). Counts only (rent / estate / consult inquiries); store shares come with the settlement
+ * engine in W4 (`shares: null`, `sharesNote: "W4"`). Money values are integer won (number at the API boundary).
+ */
 export interface StoreStatsFull {
   storeId: string;
+  storeCode: string;
+  storeName: string;
+  /** inclusive from / exclusive to (ISO) */
   period: { from: string; to: string };
-  visits: number;
+  /** QR scans recorded (deduped per visitor+store by setting scan.dedupe.minutes) */
+  scans: number;
+  /** distinct visitors who scanned */
+  visitors: number;
+  /** inquiries attributed to the store (RENT / ESTATE / ASK) */
   inquiries: number;
-  consults: number;
+  /** of those, 상담 진행 (consultedAt in period) */
+  consulted: number;
+  /** contracts confirmed by ADMIN in the period */
   contracts: number;
-  incentiveEstimated: number;
-  incentiveConfirmed: number;
-  incentivePaid: number;
-  /** ADMIN only — shop/travel sales via this store, per category */
+  /** estimated / confirmed store shares — W4 settlement engine */
+  shares: null | { estimated: number; confirmed: number; paid: number };
+  sharesNote: string | null;
+  /** ADMIN only — shop/travel sales via this store, per category (HANDOFF 4장 5번) */
   commerce?: {
     luxury: { count: number; amount: number };
     living: { count: number; amount: number };
@@ -26,13 +38,11 @@ export interface StoreStatsFull {
   [k: string]: unknown;
 }
 
-const STORE_VISIBLE_KEYS = [
-  "storeId", "period", "visits", "inquiries", "consults", "contracts",
-  "incentiveEstimated", "incentiveConfirmed", "incentivePaid",
-] as const;
+const STORE_VISIBLE_KEYS = ["storeId", "storeCode", "storeName", "period", "scans", "visitors", "inquiries", "consulted", "contracts", "shares", "sharesNote"] as const;
 
 export type StoreStatsForStore = Pick<StoreStatsFull, (typeof STORE_VISIBLE_KEYS)[number]>;
 
+/** STORE accounts get an allow-listed copy (never `commerce` or any future field); ADMIN gets everything. */
 export function serializeStoreStats(viewerRole: Role, s: StoreStatsFull): StoreStatsFull | StoreStatsForStore {
   if (viewerRole === "ADMIN") return s;
   if (viewerRole === "STORE") {

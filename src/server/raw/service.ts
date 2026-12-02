@@ -16,7 +16,7 @@ import { assertListingAccess, type Actor } from "../rbac/ownership";
 import { can } from "../rbac/permissions";
 import { getSetting } from "../settings";
 import { getStorage } from "../storage";
-import { checkMediaSlot, isMediaCategory } from "../media/rules";
+import { checkMediaSlot, cleanNote, DEFECT_NOTE_KEYS, isMediaCategory, type DefectNotes } from "../media/rules";
 import { DEFECT_LEVELS, type DefectLevel } from "@/lib/listing-fields";
 import { getListing } from "../listings/service";
 import { cleanOriginalName, RAW_ALLOWED, RAW_SNIFF_BYTES, resolveRawKind, sniffRaw, type RawKind } from "./sniff";
@@ -45,7 +45,15 @@ function tooLarge(kind: RawKind, max: number) {
   return new ApiError(413, "FILE_TOO_LARGE", `파일이 너무 큽니다 (${kind === "video" ? "동영상" : kind === "photo" ? "사진" : "서류"} 최대 ${Math.floor(max / MIB)}MB).`, { kind, maxBytes: max });
 }
 
-export function serializeRawAsset(a: RawAsset) {
+/** uploader display names (users.name, else email) for a set of raw assets */
+export async function uploaderNames(ids: string[]): Promise<Map<string, string>> {
+  const uniq = [...new Set(ids)];
+  if (!uniq.length) return new Map();
+  const users = await getDb().user.findMany({ where: { id: { in: uniq } }, select: { id: true, name: true, nickname: true, role: true } });
+  return new Map(users.map((u) => [u.id, u.name || u.nickname || u.role]));
+}
+
+export function serializeRawAsset(a: RawAsset, names?: Map<string, string>) {
   return {
     id: a.id,
     listingId: a.listingId,
@@ -56,6 +64,8 @@ export function serializeRawAsset(a: RawAsset) {
     sizeBytes: Number(a.sizeBytes),
     sha256: a.sha256,
     uploadedBy: a.uploadedBy,
+    /** display name of the uploader (null when not resolved) */
+    uploaderName: names?.get(a.uploadedBy) ?? null,
     status: a.status,
     note: a.note,
     promotedMediaId: a.promotedMediaId,
@@ -212,7 +222,7 @@ export async function uploadRawAsset(actor: Actor, listingId: string, input: Raw
   const dup = await db.rawAsset.findFirst({ where: { listingId, purpose, sha256, status: { not: "discarded" } } });
   if (dup) {
     await storage.delete(key).catch(() => {});
-    return { asset: serializeRawAsset(dup), duplicate: true };
+    return { asset: serializeRawAsset(dup, await uploaderNames([dup.uploadedBy])), duplicate: true };
   }
   try {
     const row = await db.$transaction(async (tx) => {
@@ -225,7 +235,7 @@ export async function uploadRawAsset(actor: Actor, listingId: string, input: Raw
       await writeAudit(tx, { actor, action: purpose === "contract" ? "listing.raw.upload.contract" : "listing.raw.upload", targetType: "listing", targetId: listingId, after: { ...row, listingNo: l.listingNo }, ip });
       return row;
     });
-    return { asset: serializeRawAsset(row), duplicate: false };
+    return { asset: serializeRawAsset(row, await uploaderNames([row.uploadedBy])), duplicate: false };
   } catch (e) {
     await storage.delete(key).catch(() => {});
     throw e;
@@ -282,7 +292,8 @@ export async function listRawAssets(actor: Actor, listingId: string, q: { purpos
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
   });
   const limits = await rawLimits();
-  return { listingId, listingNo: l.listingNo, items: rows.map(serializeRawAsset), limits, accepted: RAW_ALLOWED };
+  const names = await uploaderNames(rows.map((r) => r.uploadedBy));
+  return { listingId, listingNo: l.listingNo, items: rows.map((r) => serializeRawAsset(r, names)), limits, accepted: RAW_ALLOWED };
 }
 
 async function loadAsset(actor: Actor, assetId: string, mode: "read" | "write") {
@@ -339,7 +350,7 @@ const WEB_PHOTO_MIME: readonly string[] = UPLOAD.PHOTO_MIME;
  * media (category limits apply) and marks the raw asset in_use. Videos → 409 VIDEO_NEEDS_PROCESSING (W3 transcoding);
  * documents are never promoted (private).
  */
-export async function promoteRawAsset(actor: Actor, assetId: string, body: { category?: unknown; defectLevel?: unknown; noteZh?: unknown }, ip: string) {
+export async function promoteRawAsset(actor: Actor, assetId: string, body: { category?: unknown; defectLevel?: unknown; noteZh?: unknown; noteKo?: unknown; noteEn?: unknown }, ip: string) {
   if (!can(actor.role, "listing:raw:promote")) throw forbidden();
   const a = await loadAsset(actor, assetId, "write");
   if (a.status === "discarded") throw new ApiError(410, "RAW_DISCARDED", "삭제된 자료입니다.");
@@ -351,12 +362,15 @@ export async function promoteRawAsset(actor: Actor, assetId: string, body: { cat
   const category = body.category;
   if (!isMediaCategory(category)) throw badRequest("CATEGORY_REQUIRED", "사진 분류가 올바르지 않습니다.");
   let defectLevel: DefectLevel | null = null;
-  let noteZh: string | null = null;
+  const notes: DefectNotes = { noteZh: null, noteKo: null, noteEn: null };
   if (category === "defects") {
     if (body.defectLevel !== undefined && !isDefectLevel(body.defectLevel)) throw badRequest("VALIDATION", "하자 정도가 올바르지 않습니다.");
     defectLevel = isDefectLevel(body.defectLevel) ? body.defectLevel : "minor";
-    if (body.noteZh !== undefined && body.noteZh !== null && typeof body.noteZh !== "string") throw badRequest("VALIDATION", "설명이 올바르지 않습니다.");
-    noteZh = typeof body.noteZh === "string" ? body.noteZh.trim().slice(0, 120) || null : null;
+    for (const k of DEFECT_NOTE_KEYS) {
+      const v = body[k];
+      if (v !== undefined && v !== null && typeof v !== "string") throw badRequest("VALIDATION", "설명이 올바르지 않습니다.");
+      notes[k] = typeof v === "string" ? cleanNote(v) : null;
+    }
   }
   const db = getDb();
   checkMediaSlot(a.listing, category, "photo", await db.media.count({ where: { listingId: a.listingId, category } }));
@@ -379,7 +393,7 @@ export async function promoteRawAsset(actor: Actor, assetId: string, body: { cat
         const m = await tx.media.create({
           data: {
             id: mediaId, listingId: a.listingId, ownerType: "LISTING", ownerId: a.listingId, category, kind: "photo", storageKey: mediaKey, mime: a.mime,
-            sizeBytes: Number(a.sizeBytes), processStatus: "uploaded", defectLevel, noteZh, sort: (last?.sort ?? -1) + 1, uploadedBy: actor.id,
+            sizeBytes: Number(a.sizeBytes), processStatus: "uploaded", defectLevel, ...notes, sort: (last?.sort ?? -1) + 1, uploadedBy: actor.id,
           },
         });
         await writeAudit(tx, { actor, action: "listing.raw.promote", targetType: "listing", targetId: a.listingId, before: { rawAssetId: a.id, status: a.status }, after: { rawAssetId: a.id, status: "in_use", media: m }, ip });
@@ -391,5 +405,5 @@ export async function promoteRawAsset(actor: Actor, assetId: string, body: { cat
     throw e;
   }
   const updated = await db.rawAsset.findUniqueOrThrow({ where: { id: a.id } });
-  return { asset: serializeRawAsset(updated), mediaId, listing: await getListing(actor, a.listingId) };
+  return { asset: serializeRawAsset(updated, await uploaderNames([updated.uploadedBy])), mediaId, listing: await getListing(actor, a.listingId) };
 }

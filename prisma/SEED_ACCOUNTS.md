@@ -11,8 +11,9 @@ databases. Never create them on the production server.
 | INTERPRETER | interp1@m15.local | `m15-dev-2026!` | — |
 | INTERPRETER | interp2@m15.local | `m15-dev-2026!` | — |
 | STORE (QR 매장 사장님) | store1@m15.local | `m15-dev-2026!` | store `seed_store_1` (code `S0001`) |
+| STORE (QR 매장 사장님) | store2@m15.local | `m15-dev-2026!` | store `seed_store_2` (code `S0002`) |
 | SELLER (중고 판매자) | seller1@m15.local | `m15-dev-2026!` | owns shop item `seed_shop_1` |
-| CUSTOMER | wechatId `demo_wechat_01` | PIN `2580` | — |
+| CUSTOMER | wechatId `demo_wechat_01` | PIN `2580` | browser visitor id `v00000000000000000000000000000d01` |
 
 Staff log in at `POST /api/auth/login` (email + password); customers at `POST /api/auth/customer/login`
 (wechatId + PIN, wechatId is case-insensitive).
@@ -47,3 +48,21 @@ Seeded data
 
 Re-running the seed resets the seed listings/media and the seed users' passwords, lockouts and status. The seed shop
 item's fee split is only created once (existing versions are immutable and kept).
+
+W2 (QR stores / inquiries / notifications)
+- Stores (photos from `demo/media`, thumbnails via ffmpeg): `seed_store_1` S0001 示例 便利店 (ACTIVE), `seed_store_2` S0002
+  노형 카페 (ACTIVE), `seed_store_3` S0003 연동 마트 (SUSPENDED → never recorded / offered). Codes come from `store_code_seq`
+  on first creation and never change; a new store created in the admin API gets the next number.
+- Staff phones (fake 010-0000-xxxx) on admin / broker1 / interp1 so KAKAO outbox rows are created; broker2 / interp2 have
+  none → their KAKAO rows are SKIPPED (NO_MOBILE_NUMBER). The dev senders only write JSON files to `storage/outbox/`.
+- Scans: the demo customer scanned S0001 (3 days ago), S0002 (1 day ago) and the suspended S0003 → logged in as
+  `demo_wechat_01`, `GET /api/public/inquiries/store-candidates` returns mode `CHOICE` with S0002, S0001. Anonymous
+  visitors `v…a01`–`v…a03` scanned S0001 / S0002 (store dashboards).
+  Try a real scan: open `http://localhost:3000/?s=S0002` (redirects to `/zh-CN`, the scan is recorded after the response).
+- Inquiries (created once; attribution / assignment history is append-only, so re-seeding does not reset them):
+  - `seed_inq_1` RENT R-00001, CONTACTED + consulted, S0001 (AUTO_SINGLE), interp1 — contract-submission playground
+  - `seed_inq_2` RENT R-00002, NEW, created 40 min before seeding, no response → **overdue** (15-minute reminder), S0002 (CUSTOMER_CHOICE)
+  - `seed_inq_3` RENT R-00003, NEW, S0001 (AUTO_SINGLE), assigned to interp2 (interp2 sees only this one)
+  - `seed_inq_4` ASK (자문), CLOSED, no store (NONE)
+  - `seed_inq_5` RENT R-00001 by the member `demo_wechat_01`, 3 people (over the recommended 2 → `overPeople`), CONTACTED, S0002, interp1
+- Run background work once: `npm run worker -- --once` (dev senders) or `POST /api/admin/jobs/run` as admin.

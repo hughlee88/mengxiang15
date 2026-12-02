@@ -237,9 +237,12 @@ d("settlement audit — contract confirm (DB)", () => {
     const snap = c.feeRuleSnapshot as unknown as Snap;
     const ids = new Set(snap.splits.filter((x) => x.dealKind === "LEASE").map((x) => x.partyTypeId));
     for (const id of ids) expect(conf.contract.payees?.parties.some((p) => p.partyTypeId === id)).toBe(true);
-    // re-attribution after confirm
-    const store2 = await db.store.create({ data: { ...(await db.store.findUniqueOrThrow({ where: { id: "seed_store_1" } }) as object), id: `aud_store_${Date.now()}`, code: `AUD${Date.now()}` } as never });
-    await db.inquiry.update({ where: { id: inq }, data: { storeId: store2.id, interpreterId: null } });
+    // re-attribution after confirm: since W2 the DB itself refuses it (inquiries_attribution_guard → IMMUTABLE_ATTRIBUTION);
+    // an interpreter change is still possible and must not change the frozen payees either
+    const { nextStoreCode } = await import("@/server/stores/code");
+    const store2 = await db.store.create({ data: { name: "aud store", code: await nextStoreCode(db) } });
+    expect(await code(db.inquiry.update({ where: { id: inq }, data: { storeId: store2.id } }))).toBe("IMMUTABLE_ATTRIBUTION");
+    await db.inquiry.update({ where: { id: inq }, data: { interpreterId: null } });
     const c2 = await db.contract.findUniqueOrThrow({ where: { id: c.id } });
     expect(JSON.stringify(c2.payeeSnapshot)).toBe(JSON.stringify(c.payeeSnapshot));
     expect(await code(db.$executeRawUnsafe(`UPDATE contracts SET payee_snapshot = '{}'::jsonb WHERE id = '${c.id}'`))).toBe("IMMUTABLE_SNAPSHOT");

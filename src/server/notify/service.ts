@@ -1,0 +1,287 @@
+/**
+ * Notification outbox (HANDOFF 2.4). Business code calls `enqueue()` inside its own transaction; the worker
+ * (worker/index.ts) — or POST /api/admin/jobs/run — calls `sendPendingNotifications()` and `runInquiryReminders()`.
+ * Nothing here is reachable from the browser.
+ */
+import { getDb, Prisma, type Db, type Tx } from "../db";
+import { NOTIFY } from "../config";
+import { getSetting } from "../settings";
+import { appOrigin } from "../origin";
+import { getSenders, type Senders } from "./senders";
+import { formatKst, isTemplateCode, missingVars, render, type TemplateCode } from "./templates";
+
+type DbLike = Db | Tx;
+export type Channel = "EMAIL" | "KAKAO";
+
+export interface Recipient {
+  userId: string;
+  email: string | null;
+  phone: string | null;
+}
+
+/** Korean mobile number → digits ("010-1234-5678" → "01012345678"); null when it is not a mobile number. */
+export function kakaoAddress(phone: string | null | undefined): string | null {
+  const d = (phone ?? "").replace(/\D/g, "");
+  const local = d.startsWith("82") ? "0" + d.slice(2) : d;
+  return /^01[016789][0-9]{7,8}$/.test(local) ? local : null;
+}
+
+export function emailAddress(email: string | null | undefined): string | null {
+  const e = (email ?? "").trim();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) ? e : null;
+}
+
+const userSelect = { id: true, email: true, phone: true } as const;
+const toRecipient = (u: { id: string; email: string | null; phone: string | null }): Recipient => ({ userId: u.id, email: u.email, phone: u.phone });
+
+export async function adminRecipients(db: DbLike): Promise<Recipient[]> {
+  return (await db.user.findMany({ where: { role: "ADMIN", status: "ACTIVE" }, select: userSelect, orderBy: { createdAt: "asc" } })).map(toRecipient);
+}
+
+export async function officeBrokerRecipients(db: DbLike, officeId: string | null | undefined): Promise<Recipient[]> {
+  if (!officeId) return [];
+  return (await db.user.findMany({ where: { role: "BROKER", status: "ACTIVE", officeId }, select: userSelect, orderBy: { createdAt: "asc" } })).map(toRecipient);
+}
+
+export async function userRecipient(db: DbLike, userId: string | null | undefined): Promise<Recipient[]> {
+  if (!userId) return [];
+  const u = await db.user.findFirst({ where: { id: userId, status: "ACTIVE" }, select: userSelect });
+  return u ? [toRecipient(u)] : [];
+}
+
+export function dedupeRecipients(list: Recipient[]): Recipient[] {
+  const seen = new Set<string>();
+  return list.filter((r) => (seen.has(r.userId) ? false : (seen.add(r.userId), true)));
+}
+
+export interface EnqueueInput {
+  template: TemplateCode;
+  recipients: Recipient[];
+  payload: Record<string, string | number>;
+  related: { type: string; id: string };
+  /** distinguishes repeated events of the same object (e.g. a re-submission); default "" */
+  eventKey?: string;
+}
+
+/**
+ * One outbox row per recipient × enabled channel (setting `notify.channels`). A recipient without an address for a
+ * channel gets a SKIPPED row (visible to ADMIN as "no email / no mobile number"). Idempotent via dedupeKey.
+ */
+export async function enqueue(db: DbLike, input: EnqueueInput): Promise<number> {
+  const missing = missingVars(input.template, input.payload);
+  if (missing.length) throw new Error(`notification ${input.template}: missing variables ${missing.join(", ")}`);
+  const channels = await getSetting(db, "notify.channels");
+  const rows: Prisma.NotificationCreateManyInput[] = [];
+  for (const r of dedupeRecipients(input.recipients)) {
+    for (const channel of channels) {
+      const address = channel === "EMAIL" ? emailAddress(r.email) : kakaoAddress(r.phone);
+      rows.push({
+        channel,
+        address: address ?? "",
+        recipientUserId: r.userId,
+        template: input.template,
+        payload: input.payload,
+        status: address ? "PENDING" : "SKIPPED",
+        error: address ? null : channel === "EMAIL" ? "NO_EMAIL" : "NO_MOBILE_NUMBER",
+        relatedType: input.related.type,
+        relatedId: input.related.id,
+        dedupeKey: `${input.template}:${input.related.type}:${input.related.id}:${input.eventKey ?? ""}:${r.userId}:${channel}`,
+      });
+    }
+  }
+  if (!rows.length) return 0;
+  const res = await db.notification.createMany({ data: rows, skipDuplicates: true });
+  return res.count;
+}
+
+export function staffLink(path: string): string {
+  return `${appOrigin()}${path.startsWith("/") ? path : "/" + path}`;
+}
+
+/** Korean label of an inquiry kind (template variable 문의종류) */
+export const INQUIRY_KIND_KO: Record<string, string> = {
+  RENT: "임대 문의",
+  ESTATE: "부동산 문의",
+  SHOP: "쇼핑 문의",
+  TOUR: "관광 문의",
+  TRAVEL: "여행 상품 문의",
+  AD: "제휴 상점 문의",
+  ASK: "자문 문의",
+  REPORT: "신고",
+};
+
+export interface InquiryNotifyInfo {
+  id: string;
+  kind: string;
+  createdAt: Date;
+  listingNo: string | null;
+  officeId: string | null;
+  interpreterId: string | null;
+}
+
+async function inquiryPayload(db: DbLike, inq: InquiryNotifyInfo, now: Date) {
+  return {
+    물건번호: inq.listingNo ?? "없음",
+    문의종류: INQUIRY_KIND_KO[inq.kind] ?? inq.kind,
+    접수시각: formatKst(inq.createdAt),
+    응답기한분: await getSetting(db, "inquiry.reminder.minutes", now),
+    링크: staffLink(`/admin/inquiries/${inq.id}`),
+  };
+}
+
+/** New inquiry → ADMIN users + the listing office's brokers (+ the interpreter if one is already assigned). */
+export async function notifyInquiryCreated(db: DbLike, inq: InquiryNotifyInfo, now = new Date()) {
+  const recipients = [...(await adminRecipients(db)), ...(await officeBrokerRecipients(db, inq.officeId)), ...(await userRecipient(db, inq.interpreterId))];
+  return enqueue(db, { template: "INQ_NEW_V1", recipients, payload: await inquiryPayload(db, inq, now), related: { type: "inquiry", id: inq.id } });
+}
+
+/** Interpreter assignment → that interpreter (one notification per assignment). */
+export async function notifyInquiryAssigned(db: DbLike, inq: InquiryNotifyInfo, assignmentId: string, now = new Date()) {
+  const p = await inquiryPayload(db, inq, now);
+  return enqueue(db, {
+    template: "INQ_ASSIGNED_V1",
+    recipients: await userRecipient(db, inq.interpreterId),
+    payload: { 물건번호: p.물건번호, 문의종류: p.문의종류, 접수시각: p.접수시각, 링크: p.링크 },
+    related: { type: "inquiry", id: inq.id },
+    eventKey: assignmentId,
+  });
+}
+
+/** 계약 내용 제출 / 재제출 → ADMIN users */
+export async function notifyContractSubmitted(db: DbLike, x: { inquiryId: string; submissionId: string; listingNo: string; officeName: string; at: Date }) {
+  return enqueue(db, {
+    template: "CONTRACT_SUBMITTED_V1",
+    recipients: await adminRecipients(db),
+    payload: { 물건번호: x.listingNo, 중개사무소: x.officeName || "-", 제출시각: formatKst(x.at), 링크: staffLink(`/admin/inquiries/${x.inquiryId}/contract`) },
+    related: { type: "contract_submission", id: x.submissionId },
+    eventKey: x.at.toISOString(),
+  });
+}
+
+/** 계약 내용 반려 → the submitting broker + the office's other brokers */
+export async function notifyContractRejected(db: DbLike, x: { inquiryId: string; submissionId: string; listingNo: string; officeId: string; submittedBy: string; reason: string; at: Date }) {
+  const recipients = [...(await userRecipient(db, x.submittedBy)), ...(await officeBrokerRecipients(db, x.officeId))];
+  return enqueue(db, {
+    template: "CONTRACT_REJECTED_V1",
+    recipients,
+    payload: { 물건번호: x.listingNo, 반려사유: x.reason, 링크: staffLink(`/admin/inquiries/${x.inquiryId}/contract`) },
+    related: { type: "contract_submission", id: x.submissionId },
+    eventKey: x.at.toISOString(),
+  });
+}
+
+// ───────────────────────────── delivery ─────────────────────────────
+
+export interface SendResult {
+  claimed: number;
+  sent: number;
+  failed: number;
+  retry: number;
+  /** channels whose provider is not configured (rows wait) */
+  waiting: Channel[];
+}
+
+export function backoffMs(attempts: number): number {
+  return NOTIFY.BACKOFF_BASE_MS * 2 ** Math.max(attempts - 1, 0);
+}
+
+export async function sendPendingNotifications(opts: { db?: Db; senders?: Senders; now?: Date; limit?: number } = {}): Promise<SendResult> {
+  const db = opts.db ?? getDb();
+  const senders = opts.senders ?? getSenders();
+  const now = opts.now ?? new Date();
+  const res: SendResult = { claimed: 0, sent: 0, failed: 0, retry: 0, waiting: [] };
+  const channels = (["EMAIL", "KAKAO"] as const).filter((c) => senders[c].available);
+  res.waiting = (["EMAIL", "KAKAO"] as const).filter((c) => !senders[c].available);
+  if (!channels.length) return res;
+  const rows = await db.notification.findMany({
+    where: {
+      status: "PENDING",
+      channel: { in: [...channels] },
+      nextAttemptAt: { lte: now },
+      OR: [{ lockedAt: null }, { lockedAt: { lt: new Date(now.getTime() - NOTIFY.CLAIM_STALE_MS) } }],
+    },
+    orderBy: [{ nextAttemptAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+    take: Math.min(Math.max(opts.limit ?? NOTIFY.BATCH, 1), 500),
+  });
+  for (const n of rows) {
+    const claim = await db.notification.updateMany({ where: { id: n.id, status: "PENDING", lockedAt: n.lockedAt }, data: { lockedAt: new Date(), attempts: { increment: 1 } } });
+    if (claim.count !== 1) continue;
+    res.claimed++;
+    const attempts = n.attempts + 1;
+    const sender = senders[n.channel];
+    try {
+      if (!isTemplateCode(n.template)) throw new Error(`UNKNOWN_TEMPLATE ${n.template}`);
+      const vars = (n.payload ?? {}) as Record<string, unknown>;
+      const r = render(n.template, vars);
+      const out = await sender.send({
+        id: n.id, channel: n.channel, address: n.address, template: n.template, variables: vars,
+        ...(n.channel === "EMAIL" ? { subject: r.emailSubject, text: r.emailText } : { text: r.kakaoText }),
+      });
+      await db.notification.update({ where: { id: n.id }, data: { status: "SENT", sentAt: new Date(), lockedAt: null, error: null, provider: sender.name, providerMessageId: out.messageId } });
+      res.sent++;
+    } catch (e) {
+      const final = attempts >= NOTIFY.MAX_ATTEMPTS || (e instanceof Error && e.message.startsWith("UNKNOWN_TEMPLATE"));
+      await db.notification.update({
+        where: { id: n.id },
+        data: {
+          status: final ? "FAILED" : "PENDING", lockedAt: null, provider: sender.name,
+          error: (e instanceof Error ? e.message : String(e)).slice(0, 500),
+          nextAttemptAt: new Date(Date.now() + backoffMs(attempts)),
+        },
+      });
+      if (final) res.failed++;
+      else res.retry++;
+      console.error("[notify] send failed", n.id, n.channel, e instanceof Error ? e.message : e);
+    }
+  }
+  return res;
+}
+
+// ───────────────────────────── 15-minute reminder ─────────────────────────────
+
+/**
+ * Inquiries still NEW with no first response, created more than `inquiry.reminder.minutes` ago and not yet reminded.
+ * Shared by the reminder job and the staff list filter `overdue=1`.
+ */
+export function overdueWhere(cutoff: Date): Prisma.InquiryWhereInput {
+  return { status: "NEW", firstResponseAt: null, createdAt: { lte: cutoff } };
+}
+
+export async function reminderCutoff(db: DbLike, now = new Date()): Promise<{ minutes: number; cutoff: Date }> {
+  const minutes = await getSetting(db, "inquiry.reminder.minutes", now);
+  return { minutes, cutoff: new Date(now.getTime() - minutes * 60_000) };
+}
+
+/**
+ * Re-notifies ADMIN users (INQ_REMIND_V1) once per inquiry that is overdue. reminderSentAt is claimed atomically, so
+ * parallel runners never send twice.
+ */
+export async function runInquiryReminders(opts: { db?: Db; now?: Date; limit?: number } = {}): Promise<{ due: number; reminded: number }> {
+  const db = opts.db ?? getDb();
+  const now = opts.now ?? new Date();
+  const { minutes, cutoff } = await reminderCutoff(db, now);
+  const due = await db.inquiry.findMany({
+    where: { ...overdueWhere(cutoff), reminderSentAt: null },
+    orderBy: { createdAt: "asc" },
+    take: Math.min(Math.max(opts.limit ?? 100, 1), 1000),
+    select: { id: true, kind: true, createdAt: true, officeId: true, interpreterId: true, targetType: true, targetId: true },
+  });
+  let reminded = 0;
+  for (const inq of due) {
+    const done = await db.$transaction(async (tx) => {
+      const c = await tx.inquiry.updateMany({ where: { id: inq.id, reminderSentAt: null, firstResponseAt: null, status: "NEW" }, data: { reminderSentAt: now } });
+      if (c.count !== 1) return false;
+      const listingNo = inq.targetType === "listing" && inq.targetId ? ((await tx.listing.findUnique({ where: { id: inq.targetId }, select: { listingNo: true } }))?.listingNo ?? null) : null;
+      const elapsed = Math.max(minutes, Math.floor((now.getTime() - inq.createdAt.getTime()) / 60_000));
+      await enqueue(tx, {
+        template: "INQ_REMIND_V1",
+        recipients: await adminRecipients(tx),
+        payload: { 물건번호: listingNo ?? "없음", 문의종류: INQUIRY_KIND_KO[inq.kind] ?? inq.kind, 접수시각: formatKst(inq.createdAt), 경과분: elapsed, 링크: staffLink(`/admin/inquiries/${inq.id}`) },
+        related: { type: "inquiry", id: inq.id },
+      });
+      return true;
+    });
+    if (done) reminded++;
+  }
+  return { due: due.length, reminded };
+}

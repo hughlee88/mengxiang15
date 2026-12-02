@@ -5,7 +5,7 @@
  * Run: npm run db:seed   (after npm run db:migrate)
  */
 import "dotenv/config";
-import { copyFile, mkdir, stat } from "node:fs/promises";
+import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { hash } from "@node-rs/argon2";
@@ -13,6 +13,8 @@ import { PrismaClient, type Prisma } from "../src/server/db/generated/client";
 import { probeFile } from "../src/server/media/probe";
 import { initProductFeeSplitFromTemplate } from "../src/server/settlement/product-fee-splits";
 import { nextListingNo } from "../src/server/listings/number";
+import { nextStoreCode } from "../src/server/stores/code";
+import { makePhotoThumb } from "../src/server/media/thumb";
 
 if (process.env.NODE_ENV === "production") {
   console.error("Refusing to seed: NODE_ENV=production. The seed is for local development only.");
@@ -29,6 +31,10 @@ const DEV_PIN = "2580";
 
 const OFFICE_ID = "seed_office_1";
 const STORE_ID = "seed_store_1";
+const STORE2_ID = "seed_store_2";
+const STORE3_ID = "seed_store_3";
+/** demo customer's browser (m15_vid cookie format v + 32 hex) */
+const DEMO_VISITOR = "v00000000000000000000000000000d01";
 const SHOP_ITEM_ID = "seed_shop_1";
 const INQUIRY_ID = "seed_inq_1";
 
@@ -97,11 +103,11 @@ const LISTINGS: SeedListing[] = [
   },
 ];
 
-async function upsertStaff(email: string, role: "ADMIN" | "BROKER" | "INTERPRETER" | "STORE" | "SELLER", name: string, links: { officeId?: string; storeId?: string } = {}, passwordHash: string) {
+async function upsertStaff(email: string, role: "ADMIN" | "BROKER" | "INTERPRETER" | "STORE" | "SELLER", name: string, links: { officeId?: string; storeId?: string } = {}, passwordHash: string, phone: string | null = null) {
   return db.user.upsert({
     where: { email },
-    create: { email, role, name, passwordHash, ...links },
-    update: { role, name, passwordHash, status: "ACTIVE", failedAttempts: 0, lockedUntil: null, ...links },
+    create: { email, role, name, passwordHash, phone, ...links },
+    update: { role, name, passwordHash, status: "ACTIVE", failedAttempts: 0, lockedUntil: null, phone, ...links },
   });
 }
 
@@ -116,20 +122,37 @@ async function main() {
   // Office raw values are Korean (official/legal text, as brokers type them); zh-CN translation published below.
   const office = { name: "드림 공인중개사사무소 (예시)", addr: "제주시 노형동 (예시 주소)", tel: "064-000-0000", regNo: "50110-2026-00000", brokerName: "김예시" };
   await db.brokerOffice.upsert({ where: { id: OFFICE_ID }, create: { id: OFFICE_ID, ...office }, update: office });
-  await db.store.upsert({
-    where: { id: STORE_ID },
-    create: { id: STORE_ID, code: "S0001", name: "示例 便利店 (개발용)", addr: "제주시 노형동 (예시)", ownerName: "홍길동", phone: "010-0000-0000", bankName: "예시은행", bankAccount: "000-0000-0000", accountHolder: "홍길동", bizRegNo: "000-00-00000", industry: "편의점", memo: "seed" },
-    update: {},
-  });
+  // QR stores: code (S0001…) comes from store_code_seq on first creation and is kept on re-seed (immutable).
+  const STORES = [
+    { id: STORE_ID, name: "示例 便利店 (개발용)", addr: "제주시 노형동 (예시)", ownerName: "홍길동", phone: "010-0000-0000", bankName: "예시은행", bankAccount: "000-0000-0000", accountHolder: "홍길동", bizRegNo: "000-00-00000", industry: "편의점", memo: "seed", status: "ACTIVE" as const, photo: "a1-1.jpg" },
+    { id: STORE2_ID, name: "노형 카페 (예시)", addr: "제주시 노형동 (예시)", ownerName: "김카페", phone: "010-0000-0002", bankName: "예시은행", bankAccount: "000-0000-0002", accountHolder: "김카페", bizRegNo: "000-00-00002", industry: "카페", memo: "seed", status: "ACTIVE" as const, photo: "a2-1.jpg" },
+    { id: STORE3_ID, name: "연동 마트 (예시·휴업)", addr: "제주시 연동 (예시)", ownerName: "박마트", phone: "010-0000-0003", bankName: "예시은행", bankAccount: "000-0000-0003", accountHolder: "박마트", bizRegNo: "000-00-00003", industry: "마트", memo: "seed: SUSPENDED → 스캔 기록·매장 선택에서 제외", status: "SUSPENDED" as const, photo: "p1-1.jpg" },
+  ];
+  for (const st of STORES) {
+    const { photo, ...data } = st;
+    const ext = path.extname(photo).slice(1);
+    const key = `stores/${st.id}/photo-seed.${ext}`;
+    const dest = path.join(STORAGE, key);
+    await mkdir(path.dirname(dest), { recursive: true });
+    await copyFile(path.join(DEMO_MEDIA, photo), dest);
+    const thumb = await makePhotoThumb(new Uint8Array(await readFile(dest)), ext);
+    const thumbKey = thumb ? `stores/${st.id}/thumb-seed.jpg` : null;
+    if (thumb && thumbKey) await writeFile(path.join(STORAGE, thumbKey), thumb);
+    const exists = await db.store.findUnique({ where: { id: st.id }, select: { id: true } });
+    if (exists) await db.store.update({ where: { id: st.id }, data: { ...data, photoKey: key, photoThumbKey: thumbKey } });
+    else await db.store.create({ data: { ...data, code: await nextStoreCode(db), photoKey: key, photoThumbKey: thumbKey } });
+  }
 
-  const admin = await upsertStaff("admin@m15.local", "ADMIN", "운영자(개발)", {}, pwHash);
+  // phones are fake 010-0000-xxxx numbers so KAKAO outbox rows are created (dev outbox writes files, nothing is sent)
+  const admin = await upsertStaff("admin@m15.local", "ADMIN", "운영자(개발)", {}, pwHash, "010-0000-1001");
   const officeZh = { name: "梦想公认中介事务所（示例）", addr: "济州市 老衡洞（示例地址）", brokerName: "金例示", source: "human" as const, reviewStatus: "published" as const, reviewedBy: admin.id, reviewedAt: new Date(), sourceChangedAt: null };
   await db.officeI18n.upsert({ where: { officeId_lang: { officeId: OFFICE_ID, lang: "zh_CN" } }, create: { officeId: OFFICE_ID, lang: "zh_CN", ...officeZh }, update: officeZh });
-  const broker1 = await upsertStaff("broker1@m15.local", "BROKER", "중개사 대표(개발)", { officeId: OFFICE_ID }, pwHash);
+  const broker1 = await upsertStaff("broker1@m15.local", "BROKER", "중개사 대표(개발)", { officeId: OFFICE_ID }, pwHash, "010-0000-2001");
   await upsertStaff("broker2@m15.local", "BROKER", "중개사 직원(개발)", { officeId: OFFICE_ID }, pwHash);
-  const interp1 = await upsertStaff("interp1@m15.local", "INTERPRETER", "통역원1(개발)", {}, pwHash);
-  await upsertStaff("interp2@m15.local", "INTERPRETER", "통역원2(개발)", {}, pwHash);
+  const interp1 = await upsertStaff("interp1@m15.local", "INTERPRETER", "통역원1(개발)", {}, pwHash, "010-0000-3001");
+  const interp2 = await upsertStaff("interp2@m15.local", "INTERPRETER", "통역원2(개발)", {}, pwHash);
   await upsertStaff("store1@m15.local", "STORE", "매장 사장님(개발)", { storeId: STORE_ID }, pwHash);
+  await upsertStaff("store2@m15.local", "STORE", "카페 사장님(개발)", { storeId: STORE2_ID }, pwHash);
   const customer = await db.user.upsert({
     where: { wechatId: "demo_wechat_01" },
     create: { role: "CUSTOMER", wechatId: "demo_wechat_01", nickname: "小王(dev)", pinHash },
@@ -202,10 +225,75 @@ async function main() {
     consentAt: new Date(now - 7_200_000), consentVersion: "2026-12-v1", firstResponseAt: new Date(now - 7_000_000), reminderSentAt: null,
   };
   await db.inquiry.upsert({ where: { id: INQUIRY_ID }, create: { id: INQUIRY_ID, ...inquiry }, update: inquiry });
+  if (!(await db.inquiryAttributionChange.count({ where: { inquiryId: INQUIRY_ID } })))
+    await db.inquiryAttributionChange.create({ data: { inquiryId: INQUIRY_ID, fromStoreId: null, toStoreId: STORE_ID, method: "AUTO_SINGLE", reason: "제출 시 귀속 (후보 1곳) — seed", at: new Date(now - 7_200_000) } });
+  if (!(await db.inquiryAssignment.count({ where: { inquiryId: INQUIRY_ID } })))
+    await db.inquiryAssignment.create({ data: { inquiryId: INQUIRY_ID, fromInterpreterId: null, toInterpreterId: interp1.id, changedBy: admin.id, note: "seed", at: new Date(now - 7_100_000) } });
+
+  // QR scans: the demo customer's browser scanned S0001 and S0002 (→ the inquiry form asks to choose), and once the
+  // suspended S0003 (ignored). A few anonymous visitors for the store dashboards.
+  const visitors = [DEMO_VISITOR, "v00000000000000000000000000000a01", "v00000000000000000000000000000a02", "v00000000000000000000000000000a03"];
+  for (const v of visitors)
+    await db.visitor.upsert({ where: { id: v }, create: { id: v, userId: v === DEMO_VISITOR ? customer.id : null }, update: { userId: v === DEMO_VISITOR ? customer.id : null } });
+  const scan = (id: string, storeId: string, visitorId: string, minutesAgo: number) => ({
+    id, storeId, visitorId, userId: visitorId === DEMO_VISITOR ? customer.id : null, scannedAt: new Date(now - minutesAgo * 60_000), ua: "seed",
+  });
+  await db.scan.createMany({
+    skipDuplicates: true,
+    data: [
+      scan("seed_scan_1", STORE_ID, DEMO_VISITOR, 3 * 24 * 60), scan("seed_scan_2", STORE2_ID, DEMO_VISITOR, 24 * 60), scan("seed_scan_3", STORE3_ID, DEMO_VISITOR, 60),
+      scan("seed_scan_4", STORE_ID, visitors[1]!, 5 * 60), scan("seed_scan_5", STORE_ID, visitors[2]!, 4 * 60), scan("seed_scan_6", STORE2_ID, visitors[3]!, 2 * 60),
+    ],
+  });
+
+  // More inquiries in various states (created once; attribution / assignment history is append-only, so re-seeding
+  // does not reset them — drop the database to start over).
+  const consent = { consentAt: new Date(now), consentVersion: "2026-12-v1" };
+  const more = [
+    {
+      id: "seed_inq_2", kind: "RENT" as const, targetType: "listing", targetId: "seed_r2", visitorId: visitors[3]!, wechatId: "wx_overdue_02", name: "李先生",
+      checkIn: new Date("2027-01-05"), checkOut: new Date("2027-03-02"), stayDays: 56, stayMonths: 2, people: 1, note: "想看房", status: "NEW" as const,
+      officeId: OFFICE_ID, storeId: STORE2_ID, attributionMethod: "CUSTOMER_CHOICE" as const, candidateStoreIds: [STORE2_ID, STORE_ID], createdAt: new Date(now - 40 * 60_000),
+      history: [{ to: "NEW" as const, minutesAgo: 40 }], assign: null,
+    },
+    {
+      id: "seed_inq_3", kind: "RENT" as const, targetType: "listing", targetId: "seed_r3", visitorId: visitors[1]!, wechatId: "wx_new_03", name: "",
+      checkIn: new Date("2027-01-10"), checkOut: new Date("2027-04-04"), stayDays: 84, stayMonths: 3, people: 2, note: "", status: "NEW" as const,
+      officeId: OFFICE_ID, storeId: STORE_ID, attributionMethod: "AUTO_SINGLE" as const, candidateStoreIds: [STORE_ID], createdAt: new Date(now - 5 * 60_000),
+      history: [{ to: "NEW" as const, minutesAgo: 5 }], assign: interp2.id,
+    },
+    {
+      id: "seed_inq_4", kind: "ASK" as const, targetType: null, targetId: null, visitorId: null, wechatId: "wx_ask_04", name: "王女士",
+      checkIn: null, checkOut: null, stayDays: null, stayMonths: null, people: null, note: "想咨询济州买房流程", status: "CLOSED" as const,
+      officeId: null, storeId: null, attributionMethod: "NONE" as const, candidateStoreIds: [], createdAt: new Date(now - 2 * 24 * 60 * 60_000),
+      firstResponseAt: new Date(now - 2 * 24 * 60 * 60_000 + 10 * 60_000), closedAt: new Date(now - 24 * 60 * 60_000),
+      history: [{ to: "NEW" as const, minutesAgo: 2 * 24 * 60 }, { to: "CONTACTED" as const, minutesAgo: 2 * 24 * 60 - 10 }, { to: "CLOSED" as const, minutesAgo: 24 * 60 }], assign: null,
+    },
+    {
+      id: "seed_inq_5", kind: "RENT" as const, targetType: "listing", targetId: "seed_r1", visitorId: DEMO_VISITOR, userId: customer.id, wechatId: "demo_wechat_01", name: "小王(dev)",
+      checkIn: new Date("2027-02-01"), checkOut: new Date("2027-04-26"), stayDays: 84, stayMonths: 3, people: 3, overPeople: true, note: "三个人可以吗？", status: "CONTACTED" as const,
+      officeId: OFFICE_ID, storeId: STORE2_ID, attributionMethod: "CUSTOMER_CHOICE" as const, candidateStoreIds: [STORE2_ID, STORE_ID], createdAt: new Date(now - 3 * 60 * 60_000),
+      firstResponseAt: new Date(now - 3 * 60 * 60_000 + 8 * 60_000), consultedAt: new Date(now - 2 * 60 * 60_000),
+      history: [{ to: "NEW" as const, minutesAgo: 180 }, { to: "CONTACTED" as const, minutesAgo: 172 }], assign: interp1.id,
+    },
+  ];
+  for (const m of more) {
+    if (await db.inquiry.findUnique({ where: { id: m.id }, select: { id: true } })) continue;
+    const { history, assign, ...data } = m;
+    await db.inquiry.create({ data: { ...data, ...consent, consentAt: data.createdAt, lang: "zh_CN", interpreterId: assign } });
+    let prev: "NEW" | "CONTACTED" | "CLOSED" | null = null;
+    for (const h of history) {
+      await db.inquiryStatusHistory.create({ data: { inquiryId: m.id, from: prev, to: h.to, changedBy: prev ? admin.id : null, note: prev ? "seed" : "고객 제출", at: new Date(now - h.minutesAgo * 60_000) } });
+      prev = h.to;
+    }
+    await db.inquiryAttributionChange.create({ data: { inquiryId: m.id, fromStoreId: null, toStoreId: m.storeId, method: m.attributionMethod, reason: `제출 시 귀속 (후보 ${m.candidateStoreIds.length}곳) — seed`, at: m.createdAt } });
+    if (assign) await db.inquiryAssignment.create({ data: { inquiryId: m.id, fromInterpreterId: null, toInterpreterId: assign, changedBy: admin.id, note: "seed", at: new Date(m.createdAt.getTime() + 60_000) } });
+  }
+
   if (await db.contract.findUnique({ where: { currentForInquiryId: INQUIRY_ID } }))
     console.warn(`note: ${INQUIRY_ID} already has a contract (snapshot is immutable) — confirming a new submission supersedes it with a new contract row`);
 
-  console.log(`Seeded: 7 staff users + 1 customer, office ${OFFICE_ID}, store ${STORE_ID}, shop item ${SHOP_ITEM_ID}, ${LISTINGS.length} listings, inquiry ${INQUIRY_ID}, media → ${STORAGE}`);
+  console.log(`Seeded: 9 staff users + 1 customer, office ${OFFICE_ID}, stores ${STORES.map((x) => x.id).join("/")}, shop item ${SHOP_ITEM_ID}, ${LISTINGS.length} listings, inquiries seed_inq_1..5, media → ${STORAGE}`);
 }
 
 main()

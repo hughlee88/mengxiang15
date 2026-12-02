@@ -68,6 +68,8 @@ export const ACTIONS = [
   // customer self-service
   "me:favorites",
   "me:history",
+  /** run background jobs once (translations, notification outbox, 15-minute reminders) — dev / ops */
+  "jobs:run",
 ] as const;
 
 export type Action = (typeof ACTIONS)[number];

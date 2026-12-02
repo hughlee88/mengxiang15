@@ -1,0 +1,85 @@
+/**
+ * Per-store numbers (HANDOFF 2.3 매장 사장님 화면 / 4장 5번). The STORE owner gets counts for rent / estate / consult
+ * inquiries only — the response goes through serializeStoreStats (allow-list), so shop/travel figures can never leak.
+ * ADMIN additionally gets shop/travel sales of customers who came through the store, per category.
+ */
+import { z } from "zod";
+import { moneyToApi } from "@/lib/money";
+import { ApiError, forbidden, notFound } from "../errors";
+import { getDb, type Db } from "../db";
+import { can } from "../rbac/permissions";
+import type { Actor } from "../rbac/ownership";
+import { serializeStoreStats, type StoreStatsFull } from "../rbac/serializers";
+
+/** inquiry kinds shown on the store dashboard (real estate + consult; never commerce) */
+export const STORE_INQUIRY_KINDS = ["RENT", "ESTATE", "ASK"] as const;
+const MAX_RANGE_DAYS = 400;
+
+const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+export const periodQuery = z.object({ from: ymd.optional(), to: ymd.optional() });
+
+/** KST calendar dates → [from 00:00 KST, (to + 1 day) 00:00 KST). Default: the current month (KST). */
+export function parsePeriod(q: { from?: string; to?: string }, now = new Date()) {
+  const kstToday = new Date(now.getTime() + 9 * 3_600_000).toISOString().slice(0, 10);
+  const from = q.from ?? kstToday.slice(0, 8) + "01";
+  const to = q.to ?? kstToday;
+  const start = new Date(from + "T00:00:00+09:00");
+  const end = new Date(Date.parse(to + "T00:00:00+09:00") + 86_400_000);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) throw new ApiError(400, "BAD_PERIOD", "기간이 올바르지 않습니다.");
+  if (end.getTime() - start.getTime() > MAX_RANGE_DAYS * 86_400_000) throw new ApiError(400, "PERIOD_TOO_LONG", `기간은 최대 ${MAX_RANGE_DAYS}일입니다.`);
+  return { from, to, start, end };
+}
+
+type Period = ReturnType<typeof parsePeriod>;
+
+const COMMERCE_KEYS = { LUXURY: "luxury", LIVING: "living", SPECIAL: "special", TRAVEL: "travel" } as const;
+
+export async function computeStoreStats(db: Db, storeId: string, p: Period, opts: { includeCommerce: boolean }): Promise<StoreStatsFull> {
+  const store = await db.store.findUnique({ where: { id: storeId }, select: { id: true, code: true, name: true } });
+  if (!store) throw notFound();
+  const range = { gte: p.start, lt: p.end };
+  const kinds = { in: [...STORE_INQUIRY_KINDS] };
+  const [scans, visitorGroups, inquiries, consulted, contracts] = await Promise.all([
+    db.scan.count({ where: { storeId, scannedAt: range } }),
+    db.scan.groupBy({ by: ["visitorId"], where: { storeId, scannedAt: range } }),
+    db.inquiry.count({ where: { storeId, kind: kinds, createdAt: range } }),
+    db.inquiry.count({ where: { storeId, kind: kinds, consultedAt: range } }),
+    db.contractSubmission.count({ where: { status: "CONFIRMED", reviewedAt: range, inquiry: { storeId, kind: kinds } } }),
+  ]);
+  const out: StoreStatsFull = {
+    storeId: store.id, storeCode: store.code, storeName: store.name,
+    period: { from: p.start.toISOString(), to: p.end.toISOString() },
+    scans, visitors: visitorGroups.length, inquiries, consulted, contracts,
+    shares: null, sharesNote: "W4",
+  };
+  if (opts.includeCommerce) {
+    const groups = await db.order.groupBy({
+      by: ["category"],
+      where: { storeId, createdAt: range, paymentStatus: { in: ["CONFIRMED", "PARTIALLY_REFUNDED"] } },
+      _count: { _all: true },
+      _sum: { amount: true, refundAmount: true },
+    });
+    const commerce = { luxury: { count: 0, amount: 0 }, living: { count: 0, amount: 0 }, special: { count: 0, amount: 0 }, travel: { count: 0, amount: 0 } };
+    for (const g of groups) {
+      const net = (g._sum.amount ?? BigInt(0)) - (g._sum.refundAmount ?? BigInt(0));
+      commerce[COMMERCE_KEYS[g.category]] = { count: g._count._all, amount: moneyToApi(net) };
+    }
+    out.commerce = commerce;
+  }
+  return out;
+}
+
+/** GET /api/store/dashboard — STORE, own store only */
+export async function storeDashboard(actor: Actor, q: unknown, db: Db = getDb(), now = new Date()) {
+  if (actor.role !== "STORE" || !can(actor.role, "store:read_own") || !actor.storeId) throw forbidden();
+  const p = parsePeriod(periodQuery.parse(q), now);
+  const full = await computeStoreStats(db, actor.storeId, p, { includeCommerce: false });
+  return serializeStoreStats("STORE", full);
+}
+
+/** GET /api/admin/stores/:id/stats — ADMIN (incl. commerce sales by category) */
+export async function adminStoreStats(actor: Actor, storeId: string, q: unknown, db: Db = getDb(), now = new Date()) {
+  if (!can(actor.role, "stats:commerce")) throw forbidden();
+  const p = parsePeriod(periodQuery.parse(q), now);
+  return serializeStoreStats("ADMIN", await computeStoreStats(db, storeId, p, { includeCommerce: true }));
+}

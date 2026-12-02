@@ -37,3 +37,34 @@ export const UPLOAD = {
 } as const;
 
 export const isProd = () => process.env.NODE_ENV === "production";
+
+/** Abuse limits for public tracking / inquiry endpoints (security, not business values). In-memory per instance. */
+export const PUBLIC_LIMITS = {
+  /** inquiry submissions per IP */
+  INQUIRY_PER_IP: { windowMs: 60 * 60_000, max: 20 },
+  /** inquiry submissions per visitor cookie */
+  INQUIRY_PER_VISITOR: { windowMs: 10 * 60_000, max: 5 },
+  /** page-view beacons per visitor (or IP when there is no cookie) */
+  PAGE_VIEW: { windowMs: 60_000, max: 60 },
+  /** QR scans recorded per IP (dedupe per visitor+store is a setting) */
+  SCAN_PER_IP: { windowMs: 60_000, max: 30 },
+} as const;
+
+/** Notification outbox delivery (technical retry policy). */
+export const NOTIFY = {
+  MAX_ATTEMPTS: 5,
+  /** retry delay = BACKOFF_BASE_MS × 2^(attempts-1) */
+  BACKOFF_BASE_MS: 60_000,
+  /** a claimed notification whose worker died is retried after this long */
+  CLAIM_STALE_MS: 10 * 60_000,
+  BATCH: 50,
+} as const;
+
+/** QR images (technical bounds, not business values). */
+export const QR = {
+  PNG_DEFAULT_SIZE: 512,
+  PNG_MIN_SIZE: 128,
+  PNG_MAX_SIZE: 2048,
+  /** max stores in one bulk PDF */
+  BULK_MAX: 200,
+} as const;

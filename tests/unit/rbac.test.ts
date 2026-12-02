@@ -93,8 +93,8 @@ describe("ownership", () => {
 
 describe("store serializer never leaks commerce figures", () => {
   const stats: StoreStatsFull = {
-    storeId: "st1", period: { from: "2026-12-01", to: "2026-12-31" }, visits: 10, inquiries: 3, consults: 2, contracts: 1,
-    incentiveEstimated: 20000, incentiveConfirmed: 10000, incentivePaid: 0,
+    storeId: "st1", storeCode: "S0001", storeName: "n", period: { from: "2026-12-01", to: "2026-12-31" }, scans: 12, visitors: 10, inquiries: 3, consulted: 2, contracts: 1,
+    shares: null, sharesNote: "W4",
     commerce: { luxury: { count: 1, amount: 1800000 }, living: { count: 0, amount: 0 }, special: { count: 0, amount: 0 }, travel: { count: 2, amount: 300000 } },
     shopSalesTotal: 1800000, // a future field must not leak either
   };
@@ -103,7 +103,8 @@ describe("store serializer never leaks commerce figures", () => {
     expect(out).not.toHaveProperty("commerce");
     expect(out).not.toHaveProperty("shopSalesTotal");
     expect(JSON.stringify(out)).not.toMatch(/luxury|travel|1800000/);
-    expect(out.visits).toBe(10);
+    expect(out.visitors).toBe(10);
+    expect(Object.keys(out).sort()).toEqual(["consulted", "contracts", "inquiries", "period", "scans", "shares", "sharesNote", "storeCode", "storeId", "storeName", "visitors"]);
   });
   it("ADMIN gets everything; other roles throw", () => {
     expect(serializeStoreStats("ADMIN", stats)).toHaveProperty("commerce");

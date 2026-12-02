@@ -355,8 +355,9 @@ enum NotificationChannel {
   EMAIL
 }
 
+/// PENDING = waiting in the outbox (sendPendingNotifications); SKIPPED = no address / channel disabled
 enum NotificationStatus {
-  QUEUED
+  PENDING
   SENT
   FAILED
   SKIPPED
@@ -636,7 +637,10 @@ model Media {
   /// set when the upload violates a soft rule (e.g. video > 40s) — needs trim in W3
   flag          String?
   defectLevel   DefectLevel?       @map("defect_level")
+  /// 하자 설명: zh (customers zh-CN; fallback for ko/en), ko (broker/admin Korean), en (optional)
   noteZh        String?            @map("note_zh")
+  noteKo        String?            @map("note_ko")
+  noteEn        String?            @map("note_en")
   sort          Int                @default(0)
   uploadedBy    String             @map("uploaded_by")
   createdAt     DateTime           @default(now()) @map("created_at")
@@ -650,6 +654,8 @@ model Media {
 
 // ───────────────────────────── QR stores / visitors ─────────────────────────────
 
+/// QR 제휴 매장 (ADMIN registers). `code` (S0001…) is issued from the Postgres sequence store_code_seq at creation and is
+/// immutable (DB trigger) — it is printed on the QR cards. bankAccount / bizRegNo are PII-ish: full reads are logged.
 model Store {
   id            String      @id @default(cuid())
   code          String      @unique
@@ -664,7 +670,11 @@ model Store {
   industry      String      @default("")
   memo          String      @default("")
   photoKey      String?     @map("photo_key")
+  /// small JPEG (customer store-choice list); null → the original is served
+  photoThumbKey String?     @map("photo_thumb_key")
+  /// ACTIVE = QR scans are recorded and the store can be chosen; SUSPENDED / CLOSED = inactive
   status        StoreStatus @default(ACTIVE)
+  createdBy     String?     @map("created_by")
   createdAt     DateTime    @default(now()) @map("created_at")
   updatedAt     DateTime    @updatedAt @map("updated_at")
 
@@ -703,6 +713,7 @@ model Scan {
 
   @@index([visitorId, scannedAt])
   @@index([storeId, scannedAt])
+  @@index([userId, scannedAt])
   @@map("scans")
 }
 
@@ -718,11 +729,24 @@ model Inquiry {
   wechatId   String        @map("wechat_id")
   name       String
   phone      String?
+  /// 입주 희망일 (moveIn)
   checkIn    DateTime?     @map("check_in") @db.Date
+  /// checkIn + stayDays (derived)
   checkOut   DateTime?     @map("check_out") @db.Date
+  /// 체류 일수 (customer sent days, or months × setting inquiry.stay.daysPerMonth)
+  stayDays   Int?          @map("stay_days")
+  /// 체류 개월 (when the customer chose months)
+  stayMonths Int?          @map("stay_months")
   people     Int?
+  /// people > listing.maxPeople while the listing allows extra people (UI showed the popup)
+  overPeople Boolean       @default(false) @map("over_people")
+  /// customer's message
   note       String        @default("")
+  /// staff-only memo (ADMIN / BROKER own / INTERPRETER assigned)
+  staffMemo  String        @default("") @map("staff_memo")
   flag       String?
+  /// HMAC of the submitter IP (abuse checks; raw IP is not stored)
+  ipHash     String?       @map("ip_hash")
   lang       Lang          @default(zh_CN)
   status     InquiryStatus @default(NEW)
 
@@ -748,6 +772,8 @@ model Inquiry {
   consentAt       DateTime  @map("consent_at")
   consentVersion  String    @map("consent_version")
   firstResponseAt DateTime? @map("first_response_at")
+  firstResponseBy String?   @map("first_response_by")
+  consultedBy     String?   @map("consulted_by")
   /// 15-minute no-response re-notification
   reminderSentAt  DateTime? @map("reminder_sent_at")
 
@@ -758,6 +784,7 @@ model Inquiry {
   store              Store?                     @relation(fields: [storeId], references: [id])
   statusHistory      InquiryStatusHistory[]
   attributionChanges InquiryAttributionChange[]
+  assignments        InquiryAssignment[]
   /// live contract (see Contract.currentForInquiryId); `contracts` also holds superseded ones
   contract           Contract?                  @relation("InquiryCurrentContract")
   contracts          Contract[]                 @relation("InquiryContracts")
@@ -768,6 +795,8 @@ model Inquiry {
   @@index([officeId])
   @@index([storeId])
   @@index([userId])
+  @@index([targetType, targetId])
+  @@index([firstResponseAt, reminderSentAt, createdAt])
   @@map("inquiries")
 }
 
@@ -786,6 +815,8 @@ model InquiryStatusHistory {
   @@map("inquiry_status_history")
 }
 
+/// 귀속 매장 기록 (정산 근거). The first row of an inquiry records the attribution at submission (AUTO_SINGLE /
+/// CUSTOMER_CHOICE / NONE, fromStoreId null); later rows are ADMIN overrides with a reason. Append-only (DB trigger).
 model InquiryAttributionChange {
   id          String            @id @default(cuid())
   inquiryId   String            @map("inquiry_id")
@@ -796,10 +827,26 @@ model InquiryAttributionChange {
   reason      String
   at          DateTime          @default(now())
 
-  inquiry Inquiry @relation(fields: [inquiryId], references: [id], onDelete: Cascade)
+  inquiry Inquiry @relation(fields: [inquiryId], references: [id], onDelete: Restrict)
 
   @@index([inquiryId, at])
   @@map("inquiry_attribution_changes")
+}
+
+/// 통역원 배정 이력 (ADMIN only). Append-only (DB trigger), like inquiry_attribution_changes.
+model InquiryAssignment {
+  id                String   @id @default(cuid())
+  inquiryId         String   @map("inquiry_id")
+  fromInterpreterId String?  @map("from_interpreter_id")
+  toInterpreterId   String?  @map("to_interpreter_id")
+  changedBy         String   @map("changed_by")
+  note              String?
+  at                DateTime @default(now())
+
+  inquiry Inquiry @relation(fields: [inquiryId], references: [id], onDelete: Restrict)
+
+  @@index([inquiryId, at])
+  @@map("inquiry_assignments")
 }
 
 // ───────────────────────────── settlement ─────────────────────────────
@@ -1443,26 +1490,41 @@ model QaMessage {
   @@map("qa_messages")
 }
 
+/// Notification outbox (src/server/notify). Rows are written in the business transaction; the worker
+/// (sendPendingNotifications) delivers them through the EMAIL / KAKAO adapters. Never sent from the browser.
 model Notification {
-  id              String              @id @default(cuid())
-  channel         NotificationChannel
-  recipient       String
-  recipientUserId String?             @map("recipient_user_id")
-  template        String
-  payload         Json
-  status          NotificationStatus  @default(QUEUED)
-  attempts        Int                 @default(0)
-  relatedType     String?             @map("related_type")
-  relatedId       String?             @map("related_id")
-  sentAt          DateTime?           @map("sent_at")
-  error           String?
-  createdAt       DateTime            @default(now()) @map("created_at")
+  id                String              @id @default(cuid())
+  channel           NotificationChannel
+  /// email address (EMAIL) or phone number (KAKAO); "" when the recipient has none (status SKIPPED)
+  address           String
+  recipientUserId   String?             @map("recipient_user_id")
+  /// template code, e.g. INQ_NEW_V1 (src/server/notify/templates.ts, docs/alimtalk-templates.md)
+  template          String
+  /// template variables (no customer PII)
+  payload           Json
+  status            NotificationStatus  @default(PENDING)
+  attempts          Int                 @default(0)
+  /// earliest next delivery attempt (retry backoff)
+  nextAttemptAt     DateTime            @default(now()) @map("next_attempt_at")
+  /// claim marker of the worker sending it (stale claims are retried)
+  lockedAt          DateTime?           @map("locked_at")
+  /// idempotency key: one row per (template, related object, recipient, channel)
+  dedupeKey         String?             @unique @map("dedupe_key")
+  provider          String?
+  providerMessageId String?             @map("provider_message_id")
+  relatedType       String?             @map("related_type")
+  relatedId         String?             @map("related_id")
+  sentAt            DateTime?           @map("sent_at")
+  error             String?
+  createdAt         DateTime            @default(now()) @map("created_at")
 
-  @@index([status, createdAt])
+  @@index([status, nextAttemptAt])
   @@index([relatedType, relatedId])
+  @@index([recipientUserId, createdAt])
   @@map("notifications")
 }
 
+/// Own page-view log (POST /api/track/pv beacon; bots filtered). storeId = the visitor's most recent QR store.
 model PageView {
   id        BigInt   @id @default(autoincrement())
   visitorId String?  @map("visitor_id")
@@ -1470,10 +1532,13 @@ model PageView {
   path      String
   storeId   String?  @map("store_id")
   lang      Lang?
+  /// same-site referrer path or external host only (no full external URL)
+  referrer  String?
   at        DateTime @default(now())
 
   @@index([at])
   @@index([storeId, at])
+  @@index([visitorId, at])
   @@map("page_views")
 }
 

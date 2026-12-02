@@ -1,0 +1,523 @@
+/**
+ * 문의(의향서) — HANDOFF 2.4 / 2.6 / 3.3 / 4장 2번.
+ *  - public submit (customers, members or not) with stay / people validation and QR store attribution
+ *  - staff list / detail (ADMIN all; BROKER own office; INTERPRETER assigned only — everything else 404)
+ *  - status changes, 상담 진행 toggle, 연락함 (first response), staff memo, interpreter assignment (ADMIN),
+ *    attribution override (ADMIN, reason required, frozen after contract confirmation)
+ * Personal data (wechatId, name, phone) is only in the detail view; every detail read is written to pii_access_logs.
+ */
+import { z } from "zod";
+import { fromDbLang, isApiLang, toDbLang } from "@/lib/lang";
+import { logPiiAccess, writeAudit } from "../audit";
+import { ApiError, forbidden, notFound } from "../errors";
+import { getDb, Prisma, type Db, type Inquiry, type Tx } from "../db";
+import { WECHAT_ID_RE } from "../auth/service";
+import { can } from "../rbac/permissions";
+import { inquiryScope, type Actor } from "../rbac/ownership";
+import { getSetting } from "../settings";
+import { parseListingNo } from "../listings/number";
+import { notifyInquiryAssigned, notifyInquiryCreated, overdueWhere, reminderCutoff } from "../notify/service";
+import { hashIp } from "../tracking/ip";
+import { isVisitorId, storeCandidates, type StoreCandidate } from "../tracking/scan";
+import {
+  allowedTransitions, checkPeople, checkStay, checkTransition, decideAttribution, maskWechat, stayDaysOf, INQUIRY_STATUSES,
+  type InquiryStatusValue,
+} from "./rules";
+
+type DbLike = Db | Tx;
+
+// ───────────────────────────── public: form config ─────────────────────────────
+
+/** GET /api/public/inquiries/store-candidates — what the form needs before submit. */
+export async function getStoreCandidates(who: { visitorId: string | null; userId: string | null }, db: Db = getDb()) {
+  const candidates = await storeCandidates(db, who);
+  return {
+    candidates,
+    /** NONE: no store; AUTO: the single candidate is used; CHOICE: the customer must pick one (no default) */
+    mode: candidates.length === 0 ? "NONE" : candidates.length === 1 ? "AUTO" : "CHOICE",
+    consentVersion: await getSetting(db, "consent.currentVersion"),
+    /** stay rule: stayDays >= listing.terms.minMonths × stayDaysPerMonth */
+    stayDaysPerMonth: await getSetting(db, "inquiry.stay.daysPerMonth"),
+  };
+}
+
+// ───────────────────────────── public: submit ─────────────────────────────
+
+const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "YYYY-MM-DD");
+
+export const submitSchema = z
+  .object({
+    kind: z.enum(["RENT", "ESTATE", "ASK"]),
+    listingId: z.string().min(1).max(40).optional().nullable(),
+    wechatId: z.string().trim().min(1).max(60),
+    name: z.string().trim().max(40).optional().nullable(),
+    phone: z.string().trim().max(30).regex(/^[0-9+\-\s()]*$/).optional().nullable(),
+    moveIn: ymd.optional().nullable(),
+    stayDays: z.number().int().min(1).max(3650).optional().nullable(),
+    stayMonths: z.number().int().min(1).max(120).optional().nullable(),
+    people: z.number().int().min(1).max(50).optional().nullable(),
+    message: z.string().trim().max(1000).optional().nullable(),
+    lang: z.string().max(10).optional().nullable(),
+    /** 개인정보 수집·이용 동의 (required) */
+    consent: z.literal(true),
+    /** version shown on the form (GET store-candidates → consentVersion); a stale form gets 409 CONSENT_VERSION_CHANGED */
+    consentVersion: z.string().max(40).optional().nullable(),
+    /** required when the visitor scanned ≥ 2 stores; must be one of the candidates */
+    chosenStoreId: z.string().max(40).optional().nullable(),
+  })
+  .strict();
+
+const unprocessable = (code: string, message: string, details?: unknown) => new ApiError(422, code, message, details);
+
+/** today in Asia/Seoul as YYYY-MM-DD */
+export function todayKst(now = new Date()): string {
+  return new Date(now.getTime() + 9 * 3_600_000).toISOString().slice(0, 10);
+}
+
+const addDays = (ymdStr: string, days: number) => new Date(Date.parse(ymdStr + "T00:00:00Z") + days * 86_400_000);
+
+/** idempotency window for double taps (same visitor/user, same target, same WeChat ID) */
+const DUPLICATE_WINDOW_MS = 2 * 60_000;
+/** move-in date may be at most this far in the future (sanity bound, not a business rule) */
+const MOVE_IN_MAX_DAYS_AHEAD = 2 * 366;
+
+export interface SubmitCtx {
+  visitorId: string | null;
+  /** logged-in CUSTOMER id (staff sessions are not linked) */
+  userId: string | null;
+  ip: string | null;
+  now?: Date;
+}
+
+export async function submitInquiry(body: unknown, ctx: SubmitCtx, db: Db = getDb()) {
+  const b = submitSchema.parse(body);
+  const now = ctx.now ?? new Date();
+  const wechatId = b.wechatId.trim();
+  if (!WECHAT_ID_RE.test(wechatId)) throw new ApiError(400, "WECHAT_ID_FORMAT", "위챗 ID 형식이 올바르지 않습니다.");
+  if (b.stayDays != null && b.stayMonths != null) throw new ApiError(400, "STAY_AMBIGUOUS", "체류 기간은 일수 또는 개월 중 하나만 보냅니다.");
+
+  const currentConsent = await getSetting(db, "consent.currentVersion", now);
+  if (b.consentVersion && b.consentVersion !== currentConsent)
+    throw new ApiError(409, "CONSENT_VERSION_CHANGED", "개인정보 동의 문구가 바뀌었습니다. 다시 확인해 주세요.", { consentVersion: currentConsent });
+
+  // ── target listing
+  let listing: { id: string; listingNo: string; officeId: string; minMonths: number | null; maxPeople: number | null; extraOk: boolean | null } | null = null;
+  if (b.kind === "RENT" || b.kind === "ESTATE") {
+    if (!b.listingId) throw new ApiError(400, "LISTING_REQUIRED", "매물을 지정해야 합니다.");
+    const l = await db.listing.findUnique({
+      where: { id: b.listingId },
+      select: { id: true, listingNo: true, officeId: true, sec: true, status: true, minMonths: true, maxPeople: true, extraOk: true },
+    });
+    if (!l || l.status !== "approved" || l.sec !== (b.kind === "RENT" ? "rent" : "estate")) throw new ApiError(404, "LISTING_NOT_FOUND", "공개 중인 매물이 아닙니다.");
+    listing = l;
+  } else if (b.listingId) throw new ApiError(400, "LISTING_NOT_ALLOWED", "자문 문의에는 매물을 지정하지 않습니다.");
+  if (b.kind === "ASK" && !b.message?.trim()) throw new ApiError(400, "MESSAGE_REQUIRED", "문의 내용을 입력하세요.");
+
+  // ── rental conditions (HANDOFF 3.3)
+  if (b.kind === "RENT") {
+    if (!b.moveIn) throw new ApiError(400, "MOVE_IN_REQUIRED", "입주 희망일을 입력하세요.");
+    if (b.stayDays == null && b.stayMonths == null) throw new ApiError(400, "STAY_REQUIRED", "체류 기간을 입력하세요.");
+    if (b.people == null) throw new ApiError(400, "PEOPLE_REQUIRED", "인원을 입력하세요.");
+  }
+  if (b.moveIn) {
+    const t = todayKst(now);
+    if (Number.isNaN(Date.parse(b.moveIn + "T00:00:00Z")) || b.moveIn < t || addDays(t, MOVE_IN_MAX_DAYS_AHEAD).toISOString().slice(0, 10) < b.moveIn)
+      throw unprocessable("MOVE_IN_INVALID", "입주 희망일이 올바르지 않습니다.", { today: t });
+  }
+  const daysPerMonth = await getSetting(db, "inquiry.stay.daysPerMonth", now);
+  const stayDays = stayDaysOf(b, daysPerMonth);
+  let overPeople = false;
+  if (listing && b.kind === "RENT") {
+    const st = checkStay(stayDays, listing.minMonths, daysPerMonth);
+    if (!st.ok) throw unprocessable(st.code, "체류 기간이 임대인의 최소 기간보다 짧습니다.", { minMonths: st.minMonths, minDays: st.minDays, stayDays });
+  }
+  if (listing) {
+    const pp = checkPeople(b.people, listing.maxPeople, listing.extraOk);
+    if (!pp.ok) throw unprocessable(pp.code, "이 매물은 권장 인원을 넘는 입주를 허용하지 않습니다.", { maxPeople: pp.maxPeople, people: b.people });
+    overPeople = pp.overPeople;
+  }
+
+  // ── QR store attribution
+  const visitorId = isVisitorId(ctx.visitorId) ? ctx.visitorId : null;
+  const candidates = await storeCandidates(db, { visitorId, userId: ctx.userId });
+  const decision = decideAttribution(candidates.map((c) => c.id), b.chosenStoreId);
+  if (!decision.ok) {
+    // same candidate shape as GET /api/public/inquiries/store-candidates
+    throw unprocessable(decision.code, decision.code === "STORE_CHOICE_REQUIRED" ? "어느 매장을 통해 오셨는지 선택해 주세요." : "선택한 매장이 후보에 없습니다.", { candidates });
+  }
+
+  // ── double-tap idempotency
+  const dupe = await db.inquiry.findFirst({
+    where: {
+      kind: b.kind, targetId: listing?.id ?? null, wechatId, createdAt: { gte: new Date(now.getTime() - DUPLICATE_WINDOW_MS) },
+      OR: [...(visitorId ? [{ visitorId }] : []), ...(ctx.userId ? [{ userId: ctx.userId }] : []), ...(!visitorId && !ctx.userId ? [{ ipHash: hashIp(ctx.ip) ?? "__none__" }] : [])],
+    },
+    orderBy: { createdAt: "desc" },
+  });
+  if (dupe) return { duplicate: true, inquiry: publicInquiryView(dupe, listing?.listingNo ?? null) };
+
+  const lang = isApiLang(b.lang) ? toDbLang(b.lang) : "zh_CN";
+  const created = await db.$transaction(async (tx) => {
+    const inq = await tx.inquiry.create({
+      data: {
+        kind: b.kind, targetType: listing ? "listing" : null, targetId: listing?.id ?? null, visitorId, userId: ctx.userId,
+        wechatId, name: b.name?.trim() ?? "", phone: b.phone?.trim() || null,
+        checkIn: b.moveIn ? new Date(b.moveIn + "T00:00:00Z") : null,
+        checkOut: b.moveIn && stayDays ? addDays(b.moveIn, stayDays) : null,
+        stayDays, stayMonths: b.stayMonths ?? null, people: b.people ?? null, overPeople,
+        note: b.message?.trim() ?? "", lang, status: "NEW", officeId: listing?.officeId ?? null,
+        storeId: decision.storeId, attributionMethod: decision.method, candidateStoreIds: candidates.map((c) => c.id),
+        consentAt: now, consentVersion: currentConsent, ipHash: hashIp(ctx.ip), createdAt: now,
+      },
+    });
+    await tx.inquiryStatusHistory.create({ data: { inquiryId: inq.id, from: null, to: "NEW", changedBy: null, note: "고객 제출", at: now } });
+    await tx.inquiryAttributionChange.create({
+      data: { inquiryId: inq.id, fromStoreId: null, toStoreId: decision.storeId, method: decision.method, changedBy: null, reason: `제출 시 귀속 (후보 ${candidates.length}곳)`, at: now },
+    });
+    await notifyInquiryCreated(tx, { id: inq.id, kind: inq.kind, createdAt: inq.createdAt, listingNo: listing?.listingNo ?? null, officeId: inq.officeId, interpreterId: null }, now);
+    return inq;
+  });
+  return { duplicate: false, inquiry: publicInquiryView(created, listing?.listingNo ?? null) };
+}
+
+/** what the customer gets back (no staff fields) */
+export function publicInquiryView(i: Inquiry, listingNo: string | null) {
+  return {
+    id: i.id,
+    kind: i.kind,
+    status: i.status,
+    listingId: i.targetType === "listing" ? i.targetId : null,
+    listingNo,
+    overPeople: i.overPeople,
+    attribution: { method: i.attributionMethod, storeId: i.storeId },
+    createdAt: i.createdAt.toISOString(),
+  };
+}
+
+// ───────────────────────────── staff: views ─────────────────────────────
+
+const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
+const iso = (d: Date | null) => d?.toISOString() ?? null;
+
+type Related = {
+  listings: Map<string, { id: string; listingNo: string; sec: string; title: string; officeId: string }>;
+  offices: Map<string, { id: string; name: string }>;
+  stores: Map<string, { id: string; code: string; name: string; status: string }>;
+  users: Map<string, { id: string; name: string | null }>;
+  submissions: Map<string, { id: string; status: string; payable: boolean; updatedAt: Date }>;
+};
+
+async function loadRelated(db: DbLike, rows: Inquiry[], extraStoreIds: string[] = [], extraUserIds: string[] = []): Promise<Related> {
+  const listingIds = [...new Set(rows.filter((r) => r.targetType === "listing" && r.targetId).map((r) => r.targetId!))];
+  const officeIds = [...new Set(rows.map((r) => r.officeId).filter((x): x is string => !!x))];
+  const storeIds = [...new Set([...rows.map((r) => r.storeId).filter((x): x is string => !!x), ...extraStoreIds])];
+  const userIds = [...new Set([...rows.map((r) => r.interpreterId).filter((x): x is string => !!x), ...extraUserIds])];
+  const [listings, offices, stores, users, subs] = await Promise.all([
+    listingIds.length ? db.listing.findMany({ where: { id: { in: listingIds } }, select: { id: true, listingNo: true, sec: true, officeId: true, i18n: { where: { lang: "ko" }, select: { title: true } } } }) : [],
+    officeIds.length ? db.brokerOffice.findMany({ where: { id: { in: officeIds } }, select: { id: true, name: true } }) : [],
+    storeIds.length ? db.store.findMany({ where: { id: { in: storeIds } }, select: { id: true, code: true, name: true, status: true } }) : [],
+    userIds.length ? db.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } }) : [],
+    rows.length ? db.contractSubmission.findMany({ where: { inquiryId: { in: rows.map((r) => r.id) } }, select: { id: true, inquiryId: true, status: true, paymentCompletedAt: true, updatedAt: true } }) : [],
+  ]);
+  return {
+    listings: new Map(listings.map((l) => [l.id, { id: l.id, listingNo: l.listingNo, sec: l.sec, title: l.i18n[0]?.title ?? "", officeId: l.officeId }])),
+    offices: new Map(offices.map((o) => [o.id, o])),
+    stores: new Map(stores.map((s) => [s.id, s])),
+    users: new Map(users.map((u) => [u.id, u])),
+    submissions: new Map(subs.map((s) => [s.inquiryId, { id: s.id, status: s.status, payable: s.status === "CONFIRMED" && s.paymentCompletedAt !== null, updatedAt: s.updatedAt }])),
+  };
+}
+
+function itemView(actor: Actor, i: Inquiry, rel: Related, cutoff: Date) {
+  const isAdmin = actor.role === "ADMIN";
+  const l = i.targetType === "listing" && i.targetId ? rel.listings.get(i.targetId) : undefined;
+  const store = i.storeId ? rel.stores.get(i.storeId) : undefined;
+  const interp = i.interpreterId ? rel.users.get(i.interpreterId) : undefined;
+  const sub = rel.submissions.get(i.id);
+  return {
+    id: i.id,
+    kind: i.kind,
+    status: i.status,
+    listing: l ? { id: l.id, listingNo: l.listingNo, sec: l.sec, title: l.title } : null,
+    office: i.officeId ? { id: i.officeId, name: rel.offices.get(i.officeId)?.name ?? "" } : null,
+    /** 귀속 매장 — ADMIN only (null for BROKER / INTERPRETER) */
+    store: isAdmin && store ? { id: store.id, code: store.code, name: store.name, status: store.status } : null,
+    attributionMethod: isAdmin ? i.attributionMethod : null,
+    interpreter: i.interpreterId ? { id: i.interpreterId, name: interp?.name ?? "" } : null,
+    wechatIdMasked: maskWechat(i.wechatId),
+    lang: fromDbLang(i.lang),
+    moveIn: day(i.checkIn),
+    moveOut: day(i.checkOut),
+    stayDays: i.stayDays,
+    stayMonths: i.stayMonths,
+    people: i.people,
+    overPeople: i.overPeople,
+    createdAt: i.createdAt.toISOString(),
+    firstResponseAt: iso(i.firstResponseAt),
+    consultedAt: iso(i.consultedAt),
+    contractedAt: day(i.contractedAt),
+    paidAt: iso(i.paidAt),
+    closedAt: iso(i.closedAt),
+    reminderSentAt: iso(i.reminderSentAt),
+    /** no first response yet and older than inquiry.reminder.minutes → highlight */
+    overdue: i.status === "NEW" && i.firstResponseAt === null && i.createdAt <= cutoff,
+    /** contract submission summary (UI: link to /admin/inquiries/:id/contract) */
+    contractSubmission: sub ? { id: sub.id, status: sub.status, payable: sub.payable, updatedAt: sub.updatedAt.toISOString() } : null,
+    allowedTransitions: allowedTransitions(actor.role, i.status as InquiryStatusValue),
+  };
+}
+
+const listQuery = z.object({
+  status: z.string().max(60).optional(),
+  kind: z.enum(["RENT", "ESTATE", "ASK", "SHOP", "TOUR", "TRAVEL", "AD", "REPORT"]).optional(),
+  overdue: z.enum(["1", "true", "0", "false"]).optional(),
+  listingNo: z.string().max(20).optional(),
+  storeId: z.string().max(40).optional(),
+  interpreterId: z.string().max(40).optional(),
+  officeId: z.string().max(40).optional(),
+  from: z.string().datetime({ offset: true }).or(ymd).optional(),
+  to: z.string().datetime({ offset: true }).or(ymd).optional(),
+  take: z.coerce.number().int().min(1).max(200).optional(),
+  cursor: z.string().max(40).optional(),
+});
+export type ListQuery = z.infer<typeof listQuery>;
+export const parseListQuery = (sp: URLSearchParams) => listQuery.parse(Object.fromEntries(sp));
+
+function assertStaff(actor: Actor) {
+  if (!can(actor.role, "inquiry:read")) throw forbidden();
+}
+
+/** GET /api/inquiries */
+export async function listInquiries(actor: Actor, q: ListQuery, db: Db = getDb(), now = new Date()) {
+  assertStaff(actor);
+  const isAdmin = actor.role === "ADMIN";
+  if (!isAdmin && (q.storeId || q.officeId || q.interpreterId)) throw forbidden("이 필터는 운영자만 쓸 수 있습니다.");
+  const { cutoff } = await reminderCutoff(db, now);
+  const and: Prisma.InquiryWhereInput[] = [inquiryScope(actor) as Prisma.InquiryWhereInput];
+  if (q.status) {
+    const sts = q.status.split(",").map((s) => s.trim()).filter(Boolean);
+    if (sts.some((s) => !INQUIRY_STATUSES.includes(s as InquiryStatusValue))) throw new ApiError(400, "VALIDATION", "상태 값이 올바르지 않습니다.");
+    and.push({ status: { in: sts as InquiryStatusValue[] } });
+  }
+  if (q.kind) and.push({ kind: q.kind });
+  if (q.overdue === "1" || q.overdue === "true") and.push(overdueWhere(cutoff));
+  if (q.storeId) and.push({ storeId: q.storeId });
+  if (q.officeId) and.push({ officeId: q.officeId });
+  if (q.interpreterId) and.push({ interpreterId: q.interpreterId === "none" ? null : q.interpreterId });
+  if (q.from) and.push({ createdAt: { gte: new Date(q.from.length === 10 ? q.from + "T00:00:00+09:00" : q.from) } });
+  if (q.to) and.push({ createdAt: { lt: q.to.length === 10 ? new Date(Date.parse(q.to + "T00:00:00+09:00") + 86_400_000) : new Date(q.to) } });
+  if (q.listingNo) {
+    const raw = q.listingNo.trim();
+    const parsed = parseListingNo(raw);
+    const nos = parsed ? [parsed.listingNo] : /^\d{1,9}$/.test(raw) ? [parseListingNo("R" + raw)!.listingNo, parseListingNo("E" + raw)!.listingNo] : [];
+    const ids = nos.length ? (await db.listing.findMany({ where: { listingNo: { in: nos } }, select: { id: true } })).map((x) => x.id) : [];
+    and.push({ targetType: "listing", targetId: { in: ids } });
+  }
+  const take = q.take ?? 50;
+  const rows = await db.inquiry.findMany({
+    where: { AND: and },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: take + 1,
+    ...(q.cursor ? { cursor: { id: q.cursor }, skip: 1 } : {}),
+  });
+  const page = rows.slice(0, take);
+  const rel = await loadRelated(db, page);
+  return {
+    items: page.map((i) => itemView(actor, i, rel, cutoff)),
+    nextCursor: rows.length > take ? page[page.length - 1]!.id : null,
+    reminderMinutes: Math.round((now.getTime() - cutoff.getTime()) / 60_000),
+  };
+}
+
+/** Loads an inquiry the actor may see — 404 (never 403) for others, so ids are not confirmed. */
+async function loadScoped(db: DbLike, actor: Actor, id: string): Promise<Inquiry> {
+  assertStaff(actor);
+  const i = await db.inquiry.findFirst({ where: { AND: [{ id }, inquiryScope(actor) as Prisma.InquiryWhereInput] } });
+  if (!i) throw notFound();
+  return i;
+}
+
+export const INQUIRY_PII_FIELDS = ["wechatId", "name", "phone"];
+
+async function detailView(db: DbLike, actor: Actor, i: Inquiry, now: Date) {
+  const isAdmin = actor.role === "ADMIN";
+  const { cutoff } = await reminderCutoff(db, now);
+  const [history, attributions, assignments] = await Promise.all([
+    db.inquiryStatusHistory.findMany({ where: { inquiryId: i.id }, orderBy: [{ at: "asc" }, { id: "asc" }] }),
+    isAdmin ? db.inquiryAttributionChange.findMany({ where: { inquiryId: i.id }, orderBy: [{ at: "asc" }, { id: "asc" }] }) : Promise.resolve([]),
+    isAdmin ? db.inquiryAssignment.findMany({ where: { inquiryId: i.id }, orderBy: [{ at: "asc" }, { id: "asc" }] }) : Promise.resolve([]),
+  ]);
+  const extraStores = isAdmin ? [...i.candidateStoreIds, ...attributions.flatMap((a) => [a.fromStoreId, a.toStoreId]).filter((x): x is string => !!x)] : [];
+  const extraUsers = [
+    ...history.map((h) => h.changedBy),
+    ...assignments.flatMap((a) => [a.fromInterpreterId, a.toInterpreterId, a.changedBy]),
+    ...attributions.map((a) => a.changedBy),
+    i.firstResponseBy, i.consultedBy,
+  ].filter((x): x is string => !!x);
+  const rel = await loadRelated(db, [i], extraStores, extraUsers);
+  const name = (uid: string | null) => (uid ? (rel.users.get(uid)?.name ?? "") : null);
+  const storeRef = (sid: string | null) => {
+    const s = sid ? rel.stores.get(sid) : undefined;
+    return s ? { id: s.id, code: s.code, name: s.name, status: s.status } : null;
+  };
+  return {
+    ...itemView(actor, i, rel, cutoff),
+    wechatId: i.wechatId,
+    name: i.name,
+    phone: i.phone,
+    message: i.note,
+    staffMemo: i.staffMemo,
+    consentAt: i.consentAt.toISOString(),
+    consentVersion: i.consentVersion,
+    member: !!i.userId,
+    firstResponseBy: i.firstResponseBy ? { id: i.firstResponseBy, name: name(i.firstResponseBy) } : null,
+    consultedBy: i.consultedBy ? { id: i.consultedBy, name: name(i.consultedBy) } : null,
+    statusHistory: history.map((h) => ({ from: h.from, to: h.to, at: h.at.toISOString(), by: h.changedBy ? { id: h.changedBy, name: name(h.changedBy) } : null, note: h.note })),
+    /** ADMIN only */
+    candidateStores: isAdmin ? i.candidateStoreIds.map((sid) => storeRef(sid) ?? { id: sid, code: "", name: "", status: "" }) : null,
+    attributionHistory: isAdmin
+      ? attributions.map((a) => ({ from: storeRef(a.fromStoreId), to: storeRef(a.toStoreId), method: a.method, reason: a.reason, at: a.at.toISOString(), by: a.changedBy ? { id: a.changedBy, name: name(a.changedBy) } : null }))
+      : null,
+    assignmentHistory: isAdmin
+      ? assignments.map((a) => ({
+          from: a.fromInterpreterId ? { id: a.fromInterpreterId, name: name(a.fromInterpreterId) } : null,
+          to: a.toInterpreterId ? { id: a.toInterpreterId, name: name(a.toInterpreterId) } : null,
+          by: { id: a.changedBy, name: name(a.changedBy) }, note: a.note, at: a.at.toISOString(),
+        }))
+      : null,
+    /** ADMIN: attribution can still be changed (no confirmed contract) */
+    attributionLocked: isAdmin ? rel.submissions.get(i.id)?.status === "CONFIRMED" : null,
+    updatedAt: i.updatedAt.toISOString(),
+  };
+}
+
+/** GET /api/inquiries/:id — logs PII access */
+export async function getInquiry(actor: Actor, id: string, ip: string | null, db: Db = getDb(), purpose = "inquiry.detail") {
+  const i = await loadScoped(db, actor, id);
+  await logPiiAccess(db, { actor, targetType: "inquiry", targetId: id, fields: INQUIRY_PII_FIELDS, purpose, ip });
+  return detailView(db, actor, i, new Date());
+}
+
+// ───────────────────────────── staff: updates ─────────────────────────────
+
+export const patchSchema = z
+  .object({
+    status: z.enum(["NEW", "CONTACTED", "CONTRACTED", "CLOSED"]).optional(),
+    /** 상담 진행 toggle (HANDOFF 2.6): true sets consultedAt (kept if already set), false clears it */
+    consulted: z.boolean().optional(),
+    staffMemo: z.string().max(4000).optional(),
+    /** note stored with the status history row */
+    note: z.string().trim().max(500).optional(),
+  })
+  .strict();
+
+async function hasConfirmedContract(db: DbLike, inquiryId: string) {
+  return !!(await db.contractSubmission.findFirst({ where: { inquiryId, status: "CONFIRMED" }, select: { id: true } }));
+}
+
+/** PATCH /api/inquiries/:id */
+export async function patchInquiry(actor: Actor, id: string, body: unknown, ip: string | null, db: Db = getDb()) {
+  if (!can(actor.role, "inquiry:update")) throw forbidden();
+  const b = patchSchema.parse(body);
+  const now = new Date();
+  await db.$transaction(async (tx) => {
+    const cur = await loadScoped(tx, actor, id);
+    const data: Prisma.InquiryUpdateInput = {};
+    const audit: Record<string, unknown> = {};
+    if (b.status && b.status !== cur.status) {
+      const t = checkTransition(actor.role, cur.status, b.status);
+      if (!t.ok)
+        throw t.code === "INVALID_TRANSITION"
+          ? new ApiError(409, "INVALID_TRANSITION", "이 상태로 바꿀 수 없습니다.", { from: cur.status, to: b.status, allowed: allowedTransitions(actor.role, cur.status) })
+          : forbidden("이 상태 변경 권한이 없습니다.", { from: cur.status, to: b.status });
+      if ((b.status === "CONTACTED" || b.status === "NEW") && (cur.status === "CONTRACTED" || cur.status === "CLOSED") && (await hasConfirmedContract(tx, id)))
+        throw new ApiError(409, "CONTRACT_CONFIRMED", "확인된 계약이 있는 문의입니다. 계약 또는 종료 상태만 쓸 수 있습니다.");
+      data.status = b.status;
+      if (b.status === "CLOSED") data.closedAt = now;
+      if (cur.status === "CLOSED") data.closedAt = null;
+      if (b.status !== "NEW" && b.status !== "CLOSED" && !cur.firstResponseAt) Object.assign(data, { firstResponseAt: now, firstResponseBy: actor.id });
+      await tx.inquiryStatusHistory.create({ data: { inquiryId: id, from: cur.status, to: b.status, changedBy: actor.id, note: b.note ?? null, at: now } });
+      audit.status = { from: cur.status, to: b.status };
+    }
+    if (b.consulted !== undefined) {
+      if (b.consulted && !cur.consultedAt) Object.assign(data, { consultedAt: now, consultedBy: actor.id });
+      if (!b.consulted && cur.consultedAt) Object.assign(data, { consultedAt: null, consultedBy: null });
+      // 상담 진행 implies the customer was contacted
+      if (b.consulted && !cur.firstResponseAt && !data.firstResponseAt) Object.assign(data, { firstResponseAt: now, firstResponseBy: actor.id });
+      audit.consulted = { from: !!cur.consultedAt, to: b.consulted };
+    }
+    if (b.staffMemo !== undefined && b.staffMemo !== cur.staffMemo) {
+      data.staffMemo = b.staffMemo;
+      audit.staffMemo = true;
+    }
+    if (!Object.keys(data).length) return;
+    const u = await tx.inquiry.updateMany({ where: { id, updatedAt: cur.updatedAt }, data: data as Prisma.InquiryUpdateManyMutationInput });
+    if (u.count !== 1) throw new ApiError(409, "STATUS_CHANGED", "다른 사용자가 먼저 처리했습니다. 새로고침 후 다시 시도하세요.");
+    await writeAudit(tx, { actor, action: "inquiry.update", targetType: "inquiry", targetId: id, after: audit, ip });
+  });
+  return getInquiry(actor, id, ip, db, "inquiry.update");
+}
+
+/** POST /api/inquiries/:id/contacted — "연락함": first response (NEW → CONTACTED). Idempotent. */
+export async function markContacted(actor: Actor, id: string, ip: string | null, db: Db = getDb()) {
+  if (!can(actor.role, "inquiry:update")) throw forbidden();
+  const cur = await loadScoped(db, actor, id);
+  if (cur.status === "NEW") return patchInquiry(actor, id, { status: "CONTACTED" }, ip, db);
+  if (!cur.firstResponseAt) {
+    await db.$transaction(async (tx) => {
+      await tx.inquiry.updateMany({ where: { id, firstResponseAt: null }, data: { firstResponseAt: new Date(), firstResponseBy: actor.id } });
+      await writeAudit(tx, { actor, action: "inquiry.contacted", targetType: "inquiry", targetId: id, ip });
+    });
+  }
+  return getInquiry(actor, id, ip, db, "inquiry.update");
+}
+
+const assignSchema = z.object({ interpreterId: z.string().min(1).max(40).nullable(), note: z.string().trim().max(500).optional() }).strict();
+
+/** POST /api/inquiries/:id/assign — ADMIN only. History row + INQ_ASSIGNED_V1 to the new interpreter. */
+export async function assignInterpreter(actor: Actor, id: string, body: unknown, ip: string | null, db: Db = getDb()) {
+  if (!can(actor.role, "inquiry:assign")) throw forbidden();
+  const b = assignSchema.parse(body);
+  await db.$transaction(async (tx) => {
+    const cur = await loadScoped(tx, actor, id);
+    if (b.interpreterId) {
+      const u = await tx.user.findUnique({ where: { id: b.interpreterId }, select: { role: true, status: true } });
+      if (!u || u.role !== "INTERPRETER") throw new ApiError(400, "NOT_INTERPRETER", "통역원 계정이 아닙니다.");
+      if (u.status !== "ACTIVE") throw new ApiError(400, "INTERPRETER_DISABLED", "비활성화된 통역원입니다.");
+    }
+    if ((cur.interpreterId ?? null) === b.interpreterId) return;
+    const u = await tx.inquiry.updateMany({ where: { id, interpreterId: cur.interpreterId }, data: { interpreterId: b.interpreterId } });
+    if (u.count !== 1) throw new ApiError(409, "STATUS_CHANGED", "다른 사용자가 먼저 처리했습니다. 새로고침 후 다시 시도하세요.");
+    const a = await tx.inquiryAssignment.create({ data: { inquiryId: id, fromInterpreterId: cur.interpreterId, toInterpreterId: b.interpreterId, changedBy: actor.id, note: b.note ?? null } });
+    await writeAudit(tx, { actor, action: "inquiry.assign", targetType: "inquiry", targetId: id, before: { interpreterId: cur.interpreterId }, after: { interpreterId: b.interpreterId, note: b.note }, ip });
+    if (b.interpreterId) {
+      const listingNo = cur.targetType === "listing" && cur.targetId ? ((await tx.listing.findUnique({ where: { id: cur.targetId }, select: { listingNo: true } }))?.listingNo ?? null) : null;
+      await notifyInquiryAssigned(tx, { id, kind: cur.kind, createdAt: cur.createdAt, listingNo, officeId: cur.officeId, interpreterId: b.interpreterId }, a.id);
+    }
+  });
+  return getInquiry(actor, id, ip, db, "inquiry.assign");
+}
+
+const attributionSchema = z.object({ storeId: z.string().min(1).max(40).nullable(), reason: z.string().trim().min(2).max(500) }).strict();
+
+/**
+ * POST /api/inquiries/:id/attribution — ADMIN exception (HANDOFF 4장 2번): change the attributed store with a reason.
+ * Refused with 409 PAYEE_FROZEN once the contract was confirmed (payees are frozen in the contract).
+ */
+export async function overrideAttribution(actor: Actor, id: string, body: unknown, ip: string | null, db: Db = getDb()) {
+  if (!can(actor.role, "inquiry:attribution_override")) throw forbidden();
+  const b = attributionSchema.parse(body);
+  await db.$transaction(async (tx) => {
+    const cur = await loadScoped(tx, actor, id);
+    if (await hasConfirmedContract(tx, id)) throw new ApiError(409, "PAYEE_FROZEN", "계약이 확인되어 귀속 매장(지급 대상)이 고정되었습니다.");
+    if (b.storeId && !(await tx.store.findUnique({ where: { id: b.storeId }, select: { id: true } }))) throw new ApiError(400, "STORE_NOT_FOUND", "매장이 없습니다.");
+    if ((cur.storeId ?? null) === b.storeId) throw new ApiError(409, "NO_CHANGE", "이미 그 매장에 귀속되어 있습니다.");
+    const u = await tx.inquiry.updateMany({ where: { id, storeId: cur.storeId }, data: { storeId: b.storeId, attributionMethod: "ADMIN_OVERRIDE" } });
+    if (u.count !== 1) throw new ApiError(409, "STATUS_CHANGED", "다른 사용자가 먼저 처리했습니다. 새로고침 후 다시 시도하세요.");
+    await tx.inquiryAttributionChange.create({ data: { inquiryId: id, fromStoreId: cur.storeId, toStoreId: b.storeId, method: "ADMIN_OVERRIDE", changedBy: actor.id, reason: b.reason } });
+    await writeAudit(tx, { actor, action: "inquiry.attribution.override", targetType: "inquiry", targetId: id, before: { storeId: cur.storeId, method: cur.attributionMethod }, after: { storeId: b.storeId, reason: b.reason }, ip });
+  });
+  return getInquiry(actor, id, ip, db, "inquiry.attribution");
+}
+
+export type { StoreCandidate };
