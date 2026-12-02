@@ -8,11 +8,13 @@ export interface GalleryGroup {
   key: string;
   label: string;
   count: string;
-  items: { id: string; url: string; alt: string }[];
+  /** thumb: 480 px thumbnail shown in the strip (the lightbox loads the full photo) */
+  items: { id: string; url: string; thumb?: string | null; alt: string }[];
 }
 export interface DefectItem {
   id: string;
   url: string;
+  thumb?: string | null;
   level: "severe" | "moderate" | "minor";
   levelLabel: string;
   note: string | null;
@@ -40,9 +42,9 @@ export function Gallery({
               </h3>
               <div className="strip">
                 {g.items.map((m) => (
-                  <button key={m.id} type="button" aria-label={`${s.enlarge}: ${m.alt}`} onClick={() => setOpen(m)}>
+                  <button key={m.id} type="button" aria-label={`${s.enlarge}: ${m.alt}`} onClick={() => setOpen({ url: m.url, alt: m.alt })}>
                     {/* eslint-disable-next-line @next/next/no-img-element -- own /api/media */}
-                    <img src={m.url} alt="" loading="lazy" decoding="async" />
+                    <img src={m.thumb || m.url} alt="" loading="lazy" decoding="async" />
                   </button>
                 ))}
               </div>
@@ -57,7 +59,7 @@ export function Gallery({
             <div className="def" key={d.id}>
               <button type="button" aria-label={`${s.enlarge}: ${d.levelLabel}`} onClick={() => setOpen({ url: d.url, alt: d.note ?? d.levelLabel })}>
                 {/* eslint-disable-next-line @next/next/no-img-element -- own /api/media */}
-                <img src={d.url} alt="" loading="lazy" decoding="async" />
+                <img src={d.thumb || d.url} alt="" loading="lazy" decoding="async" />
               </button>
               <div>
                 <span className={`lv lv-${d.level}`}>{d.levelLabel}</span>

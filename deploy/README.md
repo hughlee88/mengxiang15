@@ -201,7 +201,7 @@ GitHub Pages(데모)는 이 워크플로와 무관하다. Pages는 기존처럼 
 ### 8.2 QR 카드 PDF 글꼴
 - 이미지에 `fonts-wqy-microhei`(중국어 간체 + 한글 TrueType)를 설치한다. 앱은 `/usr/share/fonts/truetype/wqy/wqy-microhei.ttc`를 자동으로 찾는다.
 - 다른 글꼴을 쓰려면 `PDF_CJK_FONT_PATH`(+ .ttc면 `PDF_CJK_FONT_INDEX`). 글꼴이 없으면 PDF가 영문·숫자만 찍히고 로그에 `[qr] no CJK font found`가 남는다.
-- ffmpeg/ffprobe도 이미지에 포함(매장 사진 썸네일, 미디어 검사). 경로를 바꿀 때만 `FFMPEG_PATH`/`FFPROBE_PATH`.
+- ffmpeg/ffprobe, heif-convert도 이미지에 포함(8.5절).
 
 ### 8.3 업로드 크기·시간 (Caddyfile)
 | 경로 | 최대 요청 크기 | 비고 |
@@ -218,12 +218,48 @@ GitHub Pages(데모)는 이 워크플로와 무관하다. Pages는 기존처럼 
 - 조건: **app 포트(3000)를 외부에 열지 않는다.** compose에서 `ports:`는 caddy에만 있다. 앱에 직접 접속할 수 있으면 IP를 위조할 수 있다.
 - 나중에 NCP Load Balancer를 Caddy 앞에 두면 `Caddyfile`의 `(to_app)`에 `trusted_proxies static <LB 서브넷>`을 추가해야 한다.
 
+### 8.5 미디어 처리 사양 (W3: 동영상 변환·HEIC)
+
+**이미지에 들어 있는 도구** (경로는 이미지 기본값, 바꿀 때만 `.env`에 지정)
+| 변수 | 기본값 | 용도 |
+|---|---|---|
+| `FFMPEG_PATH` | `/usr/bin/ffmpeg` | 동영상 변환(libx264 veryfast, 최대 1280×720), 사진 축소·썸네일 |
+| `FFPROBE_PATH` | `/usr/bin/ffprobe` | 길이·해상도 검사 |
+| `HEIF_CONVERT_PATH` | `/usr/bin/heif-convert` | 아이폰 HEIC 사진 → JPEG. Debian bookworm의 ffmpeg 5.1은 HEIC를 못 읽어서 필요(패키지 `libheif-examples`) |
+| `MEDIA_TMP_DIR` | `/var/tmp/m15media` | 작업별 임시 폴더. `TMPDIR`도 같은 곳 |
+
+- 이미지 빌드 중에 세 도구가 있는지 검사한다(없으면 빌드 실패).
+- 확인: `docker compose --env-file .env --env-file release.env exec worker sh -c 'ffmpeg -version | head -1; heif-convert --version 2>&1 | head -1; df -h $MEDIA_TMP_DIR'`
+
+**임시 공간**: 볼륨 `media_tmp_worker`(worker), `media_tmp_app`(app, HEIC·큰 사진 변환)을 서버 디스크에 둔다(메모리 tmpfs 아님).
+- 동영상 1건에 원본(최대 2GiB) + 변환본이 동시에 생긴다. **worker 1개당 서버 디스크 여유 5GiB 이상**을 잡는다. 디스크 경보(80%)에 걸리지 않게 디스크 크기를 정한다.
+- 작업이 강제 종료되면 `m15media-*`, `m15thumb-*`, `m15probe-*` 폴더가 남을 수 있다. 정리(2시간 지난 것만):
+  ```bash
+  docker compose --env-file .env --env-file release.env exec worker \
+    find /var/tmp/m15media -mindepth 1 -maxdepth 1 -mmin +120 -exec rm -rf {} +
+  ```
+  (app도 같은 명령에서 `worker`만 `app`으로 바꿔 실행.) 스택을 내린 상태라면 볼륨을 지워도 된다: `docker volume rm mengxiang15_media_tmp_worker`.
+
+**CPU·메모리 한도** (`.env`, compose의 worker에만 적용)
+| 변수 | 기본 | 설명 |
+|---|---|---|
+| `WORKER_CPUS` | `1.5` | worker가 쓸 수 있는 CPU 상한. 서버 vCPU 수보다 크면 worker가 뜨지 않는다. 2vCPU 서버는 `1.0`, 4vCPU는 `1.5`~`2.5` |
+| `WORKER_MEM_LIMIT` | `1536m` | 넘으면 worker가 재시작되고 그 작업은 다시 시도된다. 스왑 사용 안 함 |
+- 그 밖에 worker는 CPU 우선순위가 app·postgres의 절반(`cpu_shares 512`)이고, ffmpeg는 `nice 10`으로 돈다. 동영상은 한 번에 1건씩 처리한다.
+
+**측정값과 추정** (측정: 4vCPU 2.3GHz, 40초 1080p 원본 → 720p)
+- 실측: 경과 약 9초, CPU 사용 약 21 CPU·초 → 원본 1초당 약 0.5 CPU·초.
+- 추정(같은 CPU, 1080p 원본 기준, 실측 아님): `WORKER_CPUS=1.5`이면 40초 영상 약 14초, 5분 영상 약 2분. `WORKER_CPUS=1.0`(2vCPU 서버)이면 각각 약 21초, 약 3분.
+- 4K·HEVC 원본은 디코딩 비용이 더 크다(측정 필요). 작업 시간 한도는 15분.
+- 메모리는 측정하지 않았다. 첫 배포 후 큰 동영상을 변환하면서 `docker stats`로 worker 최대 사용량을 보고 `WORKER_MEM_LIMIT`을 조정한다.
+- 서버 사양 제안: 동영상 변환이 잦으면 4vCPU / 8GB(`WORKER_CPUS=1.5`), 드물면 2vCPU / 8GB(`WORKER_CPUS=1.0`, 변환이 느려지는 것만 감수). 월 금액은 3장 표에서 공식 요금표로 비교 후 결정.
+
 ## 9. 파일 목록
 
 | 파일 | 역할 |
 |---|---|
-| `../Dockerfile` | 멀티 스테이지 빌드, Node 22, Next.js standalone + `dist/worker.js`, ffmpeg·한중 글꼴 포함, non-root(node) 실행 |
-| `docker-compose.yml` | app / worker(profile worker) / caddy / postgres(profile db) |
+| `../Dockerfile` | 멀티 스테이지 빌드, Node 22, Next.js standalone + `dist/worker.js`, ffmpeg·heif-convert·한중 글꼴 포함, non-root(node) 실행 |
+| `docker-compose.yml` | app / worker(profile worker, CPU·메모리 한도) / caddy / postgres(profile db), 미디어 임시 볼륨 |
 | `Caddyfile` | HTTPS 자동, www → 기본 도메인, 보안 헤더, 업로드 크기·시간, 접속 로그 |
 | `.env.example` | 서버 `.env` 견본 (값은 서버에서만 입력) |
 | `deploy.sh` | 서버에서 배포·롤백·상태 확인 |

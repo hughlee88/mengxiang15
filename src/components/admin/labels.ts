@@ -27,8 +27,34 @@ export const INQ_STATUS_BD: Record<string, string> = { NEW: "pending", CONTACTED
 /** status button wording (target status) */
 export const INQ_TO_KO: Record<string, string> = { NEW: "신규로", CONTACTED: "연락 상태로", CONTRACTED: "계약으로", CLOSED: "종료" };
 export const INQ_KIND_KO: Record<string, string> = {
-  RENT: "임대", ESTATE: "부동산", ASK: "자문", SHOP: "쇼핑", TOUR: "관광지", TRAVEL: "여행 상품", AD: "제휴 상점", REPORT: "토지 보고서",
+  RENT: "임대", ESTATE: "부동산", ASK: "자문", SHOP: "쇼핑", TOUR: "여행 상품", TRAVEL: "여행 상품", AD: "제휴 상점", REPORT: "토지 보고서",
+  LAND_REPORT: "토지 보고서(유료)", SELL_REQUEST: "중고 판매 요청",
 };
+/** inquiry target types (SHOP / TOUR / AD) */
+export const TARGET_TYPE_KO: Record<string, string> = { shop_item: "쇼핑 상품", travel_product: "여행 상품", partner: "제휴 상점", tour: "관광지" };
+export const TARGET_ADMIN_URL: Record<string, string> = { shop_item: "shop-items", travel_product: "travel-products", partner: "partners", tour: "tours" };
+
+/* ───── 콘텐츠 (쇼핑·관광지·여행 상품·제휴 상점) ───── */
+export const CONTENT_SLUGS_ALL = ["shop-items", "tours", "travel-products", "partners"] as const;
+export type ContentSlug = (typeof CONTENT_SLUGS_ALL)[number];
+export const CONTENT_TYPE_KO: Record<string, string> = { "shop-items": "쇼핑 상품", tours: "관광지", "travel-products": "여행 상품", partners: "제휴 상점" };
+export const CONTENT_ENUM_KO: Record<string, string> = { SHOP_ITEM: "쇼핑 상품", TOUR: "관광지", TRAVEL_PRODUCT: "여행 상품", PARTNER: "제휴 상점", LISTING: "매물" };
+/** which content menus a role sees (the server scopes the data independently) */
+export function contentSlugsFor(role: string): ContentSlug[] {
+  if (role === "SELLER") return ["shop-items"];
+  if (role === "AGENCY") return ["tours", "travel-products"];
+  if (role === "ADVERTISER") return ["partners"];
+  return [...CONTENT_SLUGS_ALL];
+}
+export const PROCESS_KO: Record<string, string> = { uploaded: "처리 중", processing: "처리 중", ready: "완료", failed: "실패" };
+export const PROCESS_BD: Record<string, string> = { uploaded: "pending", processing: "pending", ready: "approved", failed: "miss" };
+/** media.flag → Korean ("needs_trim", "failed:<CODE>") */
+export function mediaFlagKo(flag: string | null, durationSec?: number | null): string | null {
+  if (!flag) return null;
+  if (flag === "needs_trim") return `자르기 대기${durationSec ? ` (${durationSec}초)` : ""}`;
+  if (flag.startsWith("failed:")) return `처리 실패: ${flag.slice(7)}`;
+  return flag;
+}
 export const ATTR_METHOD_KO: Record<string, string> = {
   AUTO_SINGLE: "자동 (스캔 매장 1곳)", CUSTOMER_CHOICE: "고객 선택", ADMIN_OVERRIDE: "운영자 변경", NONE: "귀속 없음",
 };

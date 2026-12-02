@@ -30,5 +30,7 @@ export interface Me {
   email: string | null;
   officeId: string | null;
   storeId?: string | null;
+  agencyId?: string | null;
+  partnerId?: string | null;
   permissions: string[];
 }

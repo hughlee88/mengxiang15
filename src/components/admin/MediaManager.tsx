@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { DEFECT_LEVELS, MEDIA_CATEGORIES, mediaCategoriesFor, mediaCategoryLabel, type DefectLevel, type MediaCategory } from "@/lib/listing-fields";
 import { api, ApiErr } from "./api";
 import { ErrorBox } from "./ErrorBox";
+import { ProcessBadges } from "./ContentMedia";
 import type { StaffListing } from "./ListingEditor";
 
 type M = StaffListing["media"][number];
@@ -165,12 +166,12 @@ export function MediaManager({ l, canEdit, onChange }: { l: StaffListing; canEdi
                 {items.map((m, i) => (
                   <div className="th" key={m.id}>
                     {m.kind === "video" ? (
-                      <video src={m.url} poster={m.thumbUrl ?? undefined} muted controls preload="metadata" aria-label={`${label} ${i + 1}`} />
+                      <video src={m.url} poster={m.thumbUrl ?? undefined} muted controls preload="none" aria-label={`${label} ${i + 1}`} />
                     ) : (
                       // eslint-disable-next-line @next/next/no-img-element -- own /api/media
-                      <img src={m.url} alt={`${label} ${i + 1}`} loading="lazy" />
+                      <img src={m.thumbUrl ?? m.url} alt={`${label} ${i + 1}`} loading="lazy" />
                     )}
-                    {m.flag === "needs_trim" && <span className="bd pending">자르기 대기 ({m.durationSec}초)</span>}
+                    <ProcessBadges m={m} />
                     {canEdit && (
                       <div className="ctl">
                         <button className="mini sm" aria-label={`${label} ${i + 1} 앞으로`} disabled={!!busy || i === 0} onClick={() => move(k, i, -1)}>←</button>
@@ -230,7 +231,7 @@ export function MediaManager({ l, canEdit, onChange }: { l: StaffListing; canEdi
           </div>
         );
       })}
-      <p className="fine">동영상은 1개당 최대 40초(설정값), 200MB 이하. 사진은 15MB 이하 JPG·PNG·WebP. 하자 사진은 정도(중·보통·경미)와 설명(중국어·한국어, 영어는 선택)을 함께 입력합니다. 한국어·영어 설명이 없으면 그 언어 화면에도 중국어 설명이 나옵니다. 고객 화면에 &ldquo;제시된 가격은 하자를 반영한 것(as is)&rdquo; 안내가 자동 표시됩니다.</p>
+      <p className="fine">동영상은 서버가 720p로 변환하고 썸네일을 만듭니다 (처리 중 → 완료 / 실패). 완료 전·실패한 영상은 고객 화면에 나오지 않습니다. 1개당 최대 40초(설정값), 200MB 이하. 사진은 15MB 이하 JPG·PNG·WebP. 하자 사진은 정도(중·보통·경미)와 설명(중국어·한국어, 영어는 선택)을 함께 입력합니다. 한국어·영어 설명이 없으면 그 언어 화면에도 중국어 설명이 나옵니다. 고객 화면에 &ldquo;제시된 가격은 하자를 반영한 것(as is)&rdquo; 안내가 자동 표시됩니다.</p>
     </section>
   );
 }

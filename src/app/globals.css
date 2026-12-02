@@ -217,3 +217,25 @@ textarea{padding:10px 12px;resize:vertical}
 .tbl td.nw{white-space:nowrap}
 .tbl td.nw .bd{display:inline-block;margin:0 2px 2px 0}
 .adm .grid2{align-items:start}
+/* 购物 grid · content details (demo .grid/.item/.badge/.cond) */
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px}
+.item{display:block;position:relative;background:var(--bg);text-decoration:none;color:inherit}
+.item .im{position:relative;aspect-ratio:1;background:var(--card);display:grid;place-items:center;color:var(--soft);font-size:13px;overflow:hidden}
+.item .im img{width:100%;height:100%;object-fit:cover;display:block}
+.item .t{padding:6px 10px 12px;font-size:14px;display:grid;gap:2px}.item .t b{font-weight:600;overflow-wrap:anywhere}
+.item.sold .im img{opacity:.55}
+.badge{position:absolute;top:8px;background:var(--accent);color:#fff;font-size:11px;padding:2px 7px;border-radius:10px;pointer-events:none}
+.badge.r{right:8px}.badge.l{left:8px;background:var(--brand)}.badge.so{right:8px;top:auto;bottom:8px;background:#444}
+.cond{font-size:12px;color:var(--brand)}
+.pill.add{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:700}
+.sellrow{display:flex;justify-content:flex-end;padding:4px 14px 0}
+.benefit{margin:0;padding:12px;border-radius:12px;background:var(--warn);color:var(--warnInk);white-space:pre-line;font-size:15px}
+.benefit b{display:block;font-size:17px;margin-bottom:4px}
+.coupon{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px}
+.coupon code{font:700 20px/1.2 ui-monospace,Menlo,Consolas,monospace;letter-spacing:1px;padding:6px 12px;border:2px dashed var(--accent);border-radius:10px;user-select:all}
+.authb{display:inline-block;font-size:12px;padding:2px 8px;border-radius:6px;background:var(--okBg);color:var(--okInk);margin:4px 0}
+.prod{display:grid;grid-template-columns:88px minmax(0,1fr);gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line);text-decoration:none;color:inherit;min-height:44px}
+.prod:last-child{border-bottom:0}
+.prod img,.prod .noph{width:88px;height:88px;border-radius:10px;object-fit:cover;background:var(--card);display:block}
+.prod b{display:block;font-size:15px}
+.pre{white-space:pre-line}

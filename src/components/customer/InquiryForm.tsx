@@ -3,16 +3,23 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import type { Locale } from "@/i18n";
-import type { InquiryStrings, InquiryTerms } from "./inquiry-keys";
+import type { InquiryKind, InquiryStrings, InquiryTerms, TourLimits } from "./inquiry-keys";
 
-type Kind = "RENT" | "ESTATE" | "ASK";
+type Kind = InquiryKind;
 interface Candidate { id: string; code: string; name: string; photoUrl: string | null }
 interface Cfg { candidates: Candidate[]; mode: "NONE" | "AUTO" | "CHOICE"; consentVersion: string; stayDaysPerMonth: number }
-type Field = "wechatId" | "moveIn" | "stay" | "people" | "message" | "store" | "consent";
+type Field = "wechatId" | "moveIn" | "stay" | "people" | "message" | "store" | "consent" | "date" | "sellTitle" | "sellPrice" | "sellDefect";
 
 /** same rule as the server (auth/service WECHAT_ID_RE) — the server re-checks */
 const WECHAT_RE = /^[A-Za-z0-9_\-.+@]{3,40}$/;
 const PEOPLE_OPTIONS = Array.from({ length: 10 }, (_, i) => i + 1);
+/** TOUR: 1 … capacity (or 20 when the product has no maximum) */
+const tourOptions = (t?: TourLimits) => Array.from({ length: Math.max(t?.capacity ?? 20, t?.minPeople ?? 1, 1) }, (_, i) => i + 1);
+
+const SUBMIT_KEY = {
+  RENT: "inq.submit", ESTATE: "inq.submit", ASK: "inq.submitAsk", SHOP: "inq.submitShop", TOUR: "inq.submitTour", AD: "inq.submitAd",
+  LAND_REPORT: "inq.submitReport", SELL_REQUEST: "inq.submitSell",
+} as const satisfies Record<Kind, keyof InquiryStrings>;
 
 const fill = (tpl: string, v: Record<string, string | number>) => tpl.replace(/\{(\w+)\}/g, (m, k: string) => (k in v ? String(v[k]) : m));
 const todayKst = () => new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10);
@@ -34,17 +41,27 @@ async function getData<T>(path: string): Promise<T | null> {
  *  - RENT: move-in date, stay (months or days), people. people > maxPeople → occupancy popup (extraOk false → blocked);
  *    stay days < minMonths × stayDaysPerMonth → blocked
  *  - store choice: shown only when the visitor scanned ≥ 2 stores (mode CHOICE), no default — the customer must pick
+ *  - SHOP / AD / LAND_REPORT: targetId (content) or listingId (land) + optional message
+ *  - TOUR (travel product): date (today or later) + people within minPeople … capacity
+ *  - SELL_REQUEST (我要卖): category, condition, name, price, defect (required for used items), description — no
+ *    photos (the consultant asks for them on WeChat)
  */
 export function InquiryForm({
-  kind, listingId, locale, s, terms, onClose,
+  kind, listingId, targetId, locale, s, terms, tour, onClose, backHref,
 }: {
   kind: Kind;
   listingId?: string;
+  /** SHOP → shop item id · TOUR → travel product id · AD → partner id */
+  targetId?: string;
   locale: Locale;
   s: InquiryStrings;
   terms?: InquiryTerms;
+  /** TOUR: min / max people of the travel product */
+  tour?: TourLimits;
   /** inside a sheet: shows a close button on the success screen */
   onClose?: () => void;
+  /** success screen link (default: the 租房 feed) */
+  backHref?: string;
 }) {
   const [cfg, setCfg] = useState<Cfg | null>(null);
   const [wechatId, setWechatId] = useState("");
@@ -53,8 +70,10 @@ export function InquiryForm({
   const [moveIn, setMoveIn] = useState("");
   const [stayUnit, setStayUnit] = useState<"months" | "days">("months");
   const [stay, setStay] = useState("");
-  const [people, setPeople] = useState("1");
+  const [people, setPeople] = useState(String(kind === "TOUR" && tour?.minPeople ? tour.minPeople : 1));
   const [message, setMessage] = useState("");
+  const [date, setDate] = useState("");
+  const [sell, setSell] = useState({ cat: "living", cond: "USED", title: "", price: "", defect: "", desc: "" });
   const [storeId, setStoreId] = useState<string | null>(null);
   const [consent, setConsent] = useState(false);
   const [consentOpen, setConsentOpen] = useState(false);
@@ -66,9 +85,13 @@ export function InquiryForm({
   const formRef = useRef<HTMLFormElement>(null);
   const popOk = useRef<HTMLButtonElement>(null);
   const rent = kind === "RENT";
+  const isTour = kind === "TOUR";
+  const isSell = kind === "SELL_REQUEST";
+  const minP = tour?.minPeople ?? null;
+  const capP = tour?.capacity ?? null;
 
   async function loadCfg() {
-    const c = await getData<Cfg>("/api/public/inquiries/store-candidates");
+    const c = await getData<Cfg>(`/api/public/inquiries/store-candidates?lang=${locale}`);
     if (c) setCfg(c);
     return c;
   }
@@ -76,7 +99,7 @@ export function InquiryForm({
   useEffect(() => {
     let live = true;
     Promise.all([
-      getData<Cfg>("/api/public/inquiries/store-candidates"),
+      getData<Cfg>(`/api/public/inquiries/store-candidates?lang=${locale}`),
       getData<{ user: { role: string; wechatId: string | null; nickname: string | null; phone: string | null } | null }>("/api/auth/me"),
     ]).then(([c, me]) => {
       if (!live) return;
@@ -92,7 +115,7 @@ export function InquiryForm({
     return () => {
       live = false;
     };
-  }, []);
+  }, [locale]);
 
   useEffect(() => {
     if (pop) popOk.current?.focus();
@@ -146,6 +169,18 @@ export function InquiryForm({
       }
       if (over && !ackOver) return setPop("info");
     }
+    if (isTour) {
+      if (!date) return fail(s["inq.err.DATE_REQUIRED"], "date");
+      if (date < todayKst()) return fail(s["inq.err.DATE_INVALID"], "date");
+      const n = Number(people);
+      if (capP !== null && n > capP) return fail(fill(s["inq.err.PEOPLE_OVER_CAPACITY"], { n: capP }), "people");
+      if (minP !== null && n < minP) return fail(fill(s["inq.err.PEOPLE_UNDER_MIN"], { n: minP }), "people");
+    }
+    if (isSell) {
+      if (!sell.title.trim()) return fail(s["inq.err.SELL_TITLE_REQUIRED"], "sellTitle");
+      if (!/^\d{1,10}$/.test(sell.price.trim()) || Number(sell.price) < 1) return fail(s["inq.err.SELL_PRICE_REQUIRED"], "sellPrice");
+      if (sell.cond === "USED" && !sell.defect.trim()) return fail(s["inq.err.DEFECT_REQUIRED"], "sellDefect");
+    }
     if (kind === "ASK" && !message.trim()) return fail(s["inq.err.MESSAGE_REQUIRED"], "message");
     if (cfg.mode === "CHOICE" && !storeId) return fail(s["inq.err.STORE_CHOICE_REQUIRED"], "store");
     if (!consent) return fail(s["inq.err.CONSENT_REQUIRED"], "consent");
@@ -162,6 +197,16 @@ export function InquiryForm({
       chosenStoreId: cfg.mode === "CHOICE" ? storeId : null,
     };
     if (listingId) body.listingId = listingId;
+    if (targetId) body.targetId = targetId;
+    if (isTour) {
+      body.date = date;
+      body.people = Number(people);
+    }
+    if (isSell)
+      body.sell = {
+        cat: sell.cat, cond: sell.cond, title: sell.title.trim(), price: Number(sell.price.trim()),
+        defect: sell.defect.trim() || null, desc: sell.desc.trim() || null,
+      };
     if (rent) {
       body.moveIn = moveIn;
       body[stayUnit === "months" ? "stayMonths" : "stayDays"] = stayNum;
@@ -223,6 +268,25 @@ export function InquiryForm({
       case "LISTING_NOT_FOUND":
       case "LISTING_REQUIRED":
         return fail(s["inq.err.LISTING_NOT_FOUND"]);
+      case "TARGET_NOT_FOUND":
+      case "TARGET_REQUIRED":
+        return fail(s["inq.err.TARGET_NOT_FOUND"]);
+      case "SOLD_OUT":
+        return fail(s["inq.err.SOLD_OUT"]);
+      case "LAND_ONLY":
+        return fail(s["inq.err.LAND_ONLY"]);
+      case "DATE_REQUIRED":
+        return fail(s["inq.err.DATE_REQUIRED"], "date");
+      case "DATE_INVALID":
+        return fail(s["inq.err.DATE_INVALID"], "date");
+      case "PEOPLE_OVER_CAPACITY":
+        return fail(fill(s["inq.err.PEOPLE_OVER_CAPACITY"], { n: Number(d.capacity ?? capP ?? 0) }), "people");
+      case "PEOPLE_UNDER_MIN":
+        return fail(fill(s["inq.err.PEOPLE_UNDER_MIN"], { n: Number(d.minPeople ?? minP ?? 0) }), "people");
+      case "DEFECT_REQUIRED":
+        return fail(s["inq.err.DEFECT_REQUIRED"], "sellDefect");
+      case "SELL_REQUIRED":
+        return fail(s["inq.err.SELL_TITLE_REQUIRED"], "sellTitle");
       case "RATE_LIMITED":
         return fail(s["err.RATE_LIMITED"]);
       case "BAD_ORIGIN":
@@ -241,7 +305,11 @@ export function InquiryForm({
         <h2>{s["inq.done.title"]}</h2>
         <p>{fill(s["inq.done.body"], { wechat: done.wechat })}</p>
         {done.duplicate && <p className="fine">{s["inq.done.duplicate"]}</p>}
-        <Link className="go alt" href={`/${locale}`}>{s["inq.done.more"]}</Link>
+        {kind === "RENT" || kind === "ESTATE" || !backHref ? (
+          <Link className="go alt" href={backHref ?? `/${locale}`}>{s["inq.done.more"]}</Link>
+        ) : (
+          <Link className="go alt" href={backHref}>{s["inq.done.back"]}</Link>
+        )}
         {onClose && (
           <button type="button" className="go ghost" onClick={onClose}>{s["inq.close"]}</button>
         )}
@@ -306,6 +374,68 @@ export function InquiryForm({
         </>
       )}
 
+      {isTour && (
+        <div className="two">
+          <label>
+            <span>{s["inq.date"]} {req}</span>
+            <input data-field="date" type="date" name="date" value={date} min={todayKst()} onChange={(e) => setDate(e.target.value)} required aria-invalid={inv("date")} />
+          </label>
+          <label>
+            <span>{s["inq.tourPeople"]} {req}</span>
+            <select data-field="people" name="people" value={people} onChange={(e) => setPeople(e.target.value)} aria-invalid={inv("people")} aria-describedby={minP || capP ? "inq-tour-pp" : undefined}>
+              {tourOptions(tour).map((n) => <option key={n} value={n}>{fill(s["inq.peopleValue"], { n })}</option>)}
+            </select>
+          </label>
+          {(minP || capP) && (
+            <span id="inq-tour-pp" className={(minP && Number(people) < minP) || (capP && Number(people) > capP) ? "fine bad" : "fine"} style={{ gridColumn: "1 / -1" }}>
+              {minP && capP ? fill(s["travel.peopleRange"], { min: minP, max: capP }) : minP ? fill(s["travel.peopleMin"], { n: minP }) : fill(s["travel.peopleMax"], { n: capP! })}
+            </span>
+          )}
+        </div>
+      )}
+
+      {isSell && (
+        <>
+          <p className="fine" style={{ margin: 0 }}>{s["sell.intro"]}</p>
+          <div className="two">
+            <label>
+              {s["sell.cat"]}
+              <select name="sellCat" value={sell.cat} onChange={(e) => setSell({ ...sell, cat: e.target.value })}>
+                <option value="living">{s["shop.cat.living"]}</option>
+                <option value="luxury">{s["shop.cat.luxury"]}</option>
+              </select>
+            </label>
+            <label>
+              {s["sell.cond"]}
+              <select name="sellCond" value={sell.cond} onChange={(e) => setSell({ ...sell, cond: e.target.value })}>
+                <option value="USED">{s["shop.cond.USED"]}</option>
+                <option value="NEW">{s["shop.cond.NEW"]}</option>
+              </select>
+            </label>
+          </div>
+          {sell.cat === "luxury" && <p className="fine" style={{ margin: 0 }}>{s["sell.luxuryNote"]}</p>}
+          <label>
+            <span>{s["sell.itemTitle"]} {req}</span>
+            <input data-field="sellTitle" name="sellTitle" maxLength={40} value={sell.title} onChange={(e) => setSell({ ...sell, title: e.target.value })} aria-invalid={inv("sellTitle")} />
+          </label>
+          <label>
+            <span>{s["sell.price"]} {req}</span>
+            <input
+              data-field="sellPrice" name="sellPrice" inputMode="numeric" pattern="\d*" maxLength={10} placeholder="30000" value={sell.price}
+              onChange={(e) => setSell({ ...sell, price: e.target.value.replace(/\D/g, "").slice(0, 10) })} aria-invalid={inv("sellPrice")}
+            />
+          </label>
+          <label>
+            <span>{s["sell.defect"]} {sell.cond === "USED" && req}</span>
+            <textarea data-field="sellDefect" name="sellDefect" rows={2} maxLength={200} placeholder={s["sell.defectPh"]} value={sell.defect} onChange={(e) => setSell({ ...sell, defect: e.target.value })} aria-invalid={inv("sellDefect")} />
+          </label>
+          <label>
+            {s["sell.desc"]}
+            <textarea name="sellDesc" rows={3} maxLength={300} placeholder={s["sell.descPh"]} value={sell.desc} onChange={(e) => setSell({ ...sell, desc: e.target.value })} />
+          </label>
+        </>
+      )}
+
       <label>
         <span>{kind === "ASK" ? <>{s["inq.messageAsk"]} {req}</> : s["inq.message"]}</span>
         <textarea
@@ -352,7 +482,7 @@ export function InquiryForm({
 
       {err && <p className="msg-err" role="alert" style={{ margin: 0 }}>{err.text}</p>}
       <button type="submit" className="go" disabled={busy || !cfg}>
-        {!cfg ? s["inq.loading"] : busy ? s["inq.submitting"] : kind === "ASK" ? s["inq.submitAsk"] : s["inq.submit"]}
+        {!cfg ? s["inq.loading"] : busy ? s["inq.submitting"] : s[SUBMIT_KEY[kind]]}
       </button>
 
       {pop && (

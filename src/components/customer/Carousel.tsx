@@ -6,6 +6,8 @@ export interface CarouselItem {
   id: string;
   kind: "photo" | "video";
   url: string;
+  /** small version (480 px photo thumbnail). Slides other than the first show it until they are swiped to. */
+  thumb?: string | null;
   poster: string | null;
   alt: string;
   /** visible category label for photo slides ("建筑外观") */
@@ -14,11 +16,14 @@ export interface CarouselItem {
 
 /**
  * Swipeable 4:5 media carousel (CSS scroll-snap) with position dots. Videos have controls and preload only
- * metadata — nothing autoplays on the detail page.
+ * metadata (first slide) or nothing — nothing autoplays on the detail page.
+ * China-access rule: only the first (visible) slide loads the full photo; the others load their thumbnail and switch
+ * to the full photo once the customer swipes to them, so a 6-photo item costs 1 full photo + 5 thumbnails at first.
  */
 export function Carousel({ items, slideLabel }: { items: CarouselItem[]; slideLabel: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [i, setI] = useState(0);
+  const [seen, setSeen] = useState<ReadonlySet<number>>(() => new Set([0]));
   if (!items.length) return null;
   return (
     <div>
@@ -32,6 +37,7 @@ export function Carousel({ items, slideLabel }: { items: CarouselItem[]; slideLa
           const n = Math.round(c.scrollLeft / Math.max(c.clientWidth, 1));
           if (n !== i) {
             setI(n);
+            if (!seen.has(n)) setSeen((s) => new Set(s).add(n));
             c.querySelectorAll("video").forEach((v, k) => k !== n && v.pause());
           }
         }}
@@ -42,7 +48,7 @@ export function Carousel({ items, slideLabel }: { items: CarouselItem[]; slideLa
           ) : (
             <figure key={m.id}>
               {/* eslint-disable-next-line @next/next/no-img-element -- own /api/media */}
-              <img src={m.url} alt={m.alt} loading={k === 0 ? "eager" : "lazy"} decoding="async" />
+              <img src={seen.has(k) || !m.thumb ? m.url : m.thumb} alt={m.alt} loading={k === 0 ? "eager" : "lazy"} decoding="async" />
               {m.caption && <figcaption className="chip" aria-hidden="true">{m.caption}</figcaption>}
             </figure>
           ),

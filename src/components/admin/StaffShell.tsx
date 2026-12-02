@@ -3,7 +3,7 @@
 import { createContext, use, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { api, type Me } from "./api";
-import { ROLE_KO } from "./labels";
+import { CONTENT_TYPE_KO, ROLE_KO, contentSlugsFor } from "./labels";
 
 const MeContext = createContext<Me | null>(null);
 export function useMe(): Me {
@@ -12,11 +12,18 @@ export function useMe(): Me {
   return me;
 }
 
-const STAFF_AREA_ROLES = ["ADMIN", "BROKER", "INTERPRETER", "STORE"];
+const STAFF_AREA_ROLES = ["ADMIN", "BROKER", "INTERPRETER", "STORE", "SELLER", "AGENCY", "ADVERTISER"];
 /** QR 매장 사장님 accounts only ever see their own store page */
 const STORE_HOME = "/admin/store";
+/** 판매자·여행사·광고주 only see their own content menus (no 매물·자료·상담) */
+const SUPPLIER_ROLES = ["SELLER", "AGENCY", "ADVERTISER"];
 
-export type ShellPage = "listings" | "editor" | "upload" | "contract" | "inquiries" | "stores" | "store";
+/** first content page of a role ("/admin/content/shop-items" …) */
+export function contentHome(role: string) {
+  return `/admin/content/${contentSlugsFor(role)[0] ?? "shop-items"}`;
+}
+
+export type ShellPage = "listings" | "editor" | "upload" | "contract" | "inquiries" | "stores" | "store" | "content" | "approvals" | "agencies";
 
 /** Staff area chrome: loads /api/auth/me, redirects to /admin/login when signed out, menus by permission. */
 export function StaffShell({ current, need, children }: { current: ShellPage; need?: string; children: ReactNode }) {
@@ -26,6 +33,7 @@ export function StaffShell({ current, need, children }: { current: ShellPage; ne
       .then((d) => {
         if (!d.user) window.location.replace("/admin/login");
         else if (d.user.role === "STORE" && current !== "store") window.location.replace(STORE_HOME);
+        else if (SUPPLIER_ROLES.includes(d.user.role) && current !== "content") window.location.replace(contentHome(d.user.role));
         else setMe(d.user);
       })
       .catch(() => setMe(null));
@@ -59,11 +67,22 @@ export function StaffShell({ current, need, children }: { current: ShellPage; ne
           {p.has("listing:raw") && (
             <Link href="/admin/upload" aria-current={current === "upload" ? "page" : undefined}>자료 올리기</Link>
           )}
+          {p.has("content:read") && (
+            <Link href={contentHome(me.role)} aria-current={current === "content" ? "page" : undefined}>
+              {SUPPLIER_ROLES.includes(me.role) ? contentSlugsFor(me.role).map((x) => CONTENT_TYPE_KO[x]).join("·") : "콘텐츠"}
+            </Link>
+          )}
+          {p.has("content:approve") && (
+            <Link href="/admin/approvals" aria-current={current === "approvals" ? "page" : undefined}>승인 대기</Link>
+          )}
           {p.has("inquiry:read") && (
             <Link href="/admin/inquiries" aria-current={current === "inquiries" || current === "contract" ? "page" : undefined}>상담 관리</Link>
           )}
           {p.has("store:manage") && (
             <Link href="/admin/stores" aria-current={current === "stores" ? "page" : undefined}>QR 매장</Link>
+          )}
+          {p.has("agency:manage") && (
+            <Link href="/admin/agencies" aria-current={current === "agencies" ? "page" : undefined}>여행사</Link>
           )}
           {p.has("store:read_own") && (
             <Link href={STORE_HOME} aria-current={current === "store" ? "page" : undefined}>내 매장</Link>
@@ -75,7 +94,7 @@ export function StaffShell({ current, need, children }: { current: ShellPage; ne
         <button className="mini" onClick={logout}>로그아웃</button>
       </header>
       <main className="amain" id="main">
-        {allowed ? children : <div className="empty" role="alert">이 계정은 이 화면을 쓸 수 없습니다. <Link href={me.role === "STORE" ? STORE_HOME : "/admin"}>처음 화면으로</Link></div>}
+        {allowed ? children : <div className="empty" role="alert">이 계정은 이 화면을 쓸 수 없습니다. <Link href={me.role === "STORE" ? STORE_HOME : SUPPLIER_ROLES.includes(me.role) ? contentHome(me.role) : "/admin"}>처음 화면으로</Link></div>}
       </main>
     </MeContext>
   );

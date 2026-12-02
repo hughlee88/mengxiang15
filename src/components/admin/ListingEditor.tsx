@@ -120,10 +120,11 @@ function EditorBody({ l, onChange }: { l: StaffListing; onChange: (l: StaffListi
     setOk(null);
     const patch: Record<string, unknown> = {};
     try {
-      if (can("area") && l.sec === "rent" && vals.area !== init.area) patch.area = vals.area || null;
+      if (can("area") && vals.area !== init.area) patch.area = vals.area || null;
       if (can("legal")) {
         const p: Record<string, unknown> = {};
-        for (const f of LEGAL_FIELDS) if (vals.legal[f.key] !== init.legal[f.key]) p[f.key] = toApi(f.type === "s" || f.type === "d" ? "t" : f.type, f.ko, vals.legal[f.key]!);
+        // land: ★ building-only items are never sent (server: FIELD_NOT_FOR_LAND)
+        for (const f of LEGAL_FIELDS.filter((x) => building || !x.buildingOnly)) if (vals.legal[f.key] !== init.legal[f.key]) p[f.key] = toApi(f.type === "s" || f.type === "d" ? "t" : f.type, f.ko, vals.legal[f.key]!);
         if (Object.keys(p).length) patch.legal = p;
       }
       if (can("terms")) {
@@ -236,7 +237,16 @@ function EditorBody({ l, onChange }: { l: StaffListing; onChange: (l: StaffListi
               </select>
             </label>
           ) : (
-            <label>유형<input value={kindLabel} disabled /></label>
+            <>
+              <label>유형<input value={kindLabel} disabled /></label>
+              <label htmlFor="f-area">
+                지역(동) · 房产 탭 필터 (선택)
+                <select id="f-area" value={vals.area} disabled={!can("area")} onChange={(e) => setVals((s) => ({ ...s, area: e.target.value }))}>
+                  <option value="">선택 안 함</option>
+                  {(Object.keys(RENT_AREAS) as RentArea[]).map((a) => <option key={a} value={a}>{RENT_AREAS[a].ko}</option>)}
+                </select>
+              </label>
+            </>
           )}
         </div>
       </section>

@@ -6,7 +6,7 @@ import type { listInquiries } from "@/server/inquiries/service";
 import { api } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import {
-  CONTRACT_SUB_BD, CONTRACT_SUB_KO, INQ_KIND_KO, INQ_STATUS_BD, INQ_STATUS_KO, elapsedKo, fmtDateTime, minutesSince, stayKo,
+  CONTRACT_SUB_BD, CONTRACT_SUB_KO, INQ_KIND_KO, TARGET_TYPE_KO, INQ_STATUS_BD, INQ_STATUS_KO, elapsedKo, fmtDateTime, minutesSince, stayKo,
 } from "./labels";
 import { useMe } from "./StaffShell";
 
@@ -15,7 +15,7 @@ export type InquiryItem = ListResp["items"][number];
 interface Opt { id: string; label: string }
 
 const STATUSES = ["NEW", "CONTACTED", "CONTRACTED", "CLOSED"] as const;
-const KINDS = ["RENT", "ESTATE", "ASK"] as const;
+const KINDS = ["RENT", "ESTATE", "ASK", "LAND_REPORT", "SHOP", "SELL_REQUEST", "TOUR", "AD"] as const;
 const REFRESH_MS = 60_000;
 
 /** "접수 후 42분 · 미응답" when overdue; first-response info otherwise */
@@ -184,7 +184,7 @@ export function InquiryList() {
               <thead>
                 <tr>
                   <th scope="col">접수 시각</th>
-                  <th scope="col">물건 번호 / 제목</th>
+                  <th scope="col">대상 (물건 번호·상품)</th>
                   <th scope="col">종류</th>
                   <th scope="col">상태</th>
                   <th scope="col">인원 / 기간</th>
@@ -206,6 +206,11 @@ export function InquiryList() {
                           <span className="lnocol" translate="no">{i.listing.listingNo}</span>
                           <div className="fine">{i.listing.title || "(제목 없음)"}</div>
                         </>
+                      ) : i.target ? (
+                        <>
+                          <span className="bd">{TARGET_TYPE_KO[i.target.type] ?? i.target.type}</span>
+                          <div className="fine">{i.target.title || "(제목 없음)"}</div>
+                        </>
                       ) : (
                         <span className="fine">—</span>
                       )}
@@ -219,7 +224,7 @@ export function InquiryList() {
                     <td>
                       {i.people ? `${i.people}명` : ""}
                       {i.overPeople && <span className="bd miss">권장 초과</span>}
-                      <div className="fine">{stayKo(i)}{i.moveIn ? ` · ${i.moveIn}~` : ""}</div>
+                      <div className="fine">{i.kind === "TOUR" ? (i.moveIn ? `여행일 ${i.moveIn}` : "") : `${stayKo(i)}${i.moveIn ? ` · ${i.moveIn}~` : ""}`}</div>
                     </td>
                     {isAdmin && <td>{i.store ? <><span translate="no">{i.store.code}</span> <span className="fine">{i.store.name}</span></> : <span className="fine">없음</span>}</td>}
                     <td>{i.interpreter ? i.interpreter.name || "통역원" : <span className="fine">미배정</span>}</td>

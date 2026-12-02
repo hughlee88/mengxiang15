@@ -51,6 +51,21 @@ jobs:
       - name: Install
         run: npm ci
 
+      # Media tests (tests/unit/media-*.test.ts) skip without these tools.
+      # heif-enc/heif-convert come from libheif-examples; on libheif >= 1.16
+      # (ubuntu-24.04) the HEVC codecs are plugin packages, added when present.
+      - name: Media tools (ffmpeg, libheif)
+        run: |
+          sudo apt-get update -q
+          plugins=""
+          for p in libheif-plugin-libde265 libheif-plugin-x265; do
+            if apt-cache show "$p" >/dev/null 2>&1; then plugins="$plugins $p"; fi
+          done
+          # shellcheck disable=SC2086
+          sudo apt-get install -y -q --no-install-recommends ffmpeg libheif-examples $plugins
+          ffmpeg -version | head -1
+          command -v heif-convert heif-enc
+
       - name: Prisma generate + migrate (if schema exists)
         run: |
           if [ -f prisma/schema.prisma ] || [ -d prisma/schema ]; then

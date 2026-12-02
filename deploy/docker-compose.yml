@@ -44,6 +44,10 @@ services:
     <<: *app-common
     command: ["node", "server.js"]
     expose: ["3000"]          # internal network only — never publish (see header)
+    volumes:
+      # MEDIA_TMP_DIR (image default /var/tmp/m15media): HEIC/large photo
+      # conversion on raw promotion. Disk-backed, not RAM.
+      - media_tmp_app:/var/tmp/m15media
     stop_grace_period: 30s
     healthcheck:
       # Requires a GET ${HEALTHCHECK_PATH} route that returns 200 (ask backend: /api/health).
@@ -54,17 +58,33 @@ services:
       start_period: 30s
 
   # Background worker (src/server/jobs.ts): translation jobs, 15-minute inquiry
-  # reminders, notification outbox (email / AlimTalk), ffmpeg media work.
+  # reminders, notification outbox (email / AlimTalk), media pipeline
+  # (video transcode libx264 veryfast at nice 10, photo downscale, HEIC).
   # Same image as app, bundled entrypoint dist/worker.js. Profile "worker" is
   # on by default (COMPOSE_PROFILES=db,worker in .env). Safe to scale >1:
   # jobs claim rows atomically. No port, no healthcheck (no HTTP server).
+  #
+  # Resource limits keep the app responsive while a video is transcoding
+  # (ffmpeg otherwise uses every core). Sizing: deploy/README.md "미디어 처리 사양".
+  #   WORKER_CPUS       CPU cap (default 1.5). Must be <= the server's vCPUs;
+  #                     2 vCPU server -> 1.0, 4 vCPU -> 1.5~2.5
+  #   WORKER_MEM_LIMIT  memory cap (default 1536m); OOM-kill only aborts the
+  #                     current job, which is retried
+  # cpu_shares 512 (default 1024): under contention app/postgres win.
   worker:
     <<: *app-common
     profiles: ["worker"]
     command: ["node", "dist/worker.js"]
     stop_grace_period: 60s   # SIGTERM finishes the current tick, then exits
-    tmpfs:
-      - /tmp/media:size=2g,uid=1000,gid=1000
+    cpus: ${WORKER_CPUS:-1.5}
+    mem_limit: ${WORKER_MEM_LIMIT:-1536m}
+    memswap_limit: ${WORKER_MEM_LIMIT:-1536m}   # no swap: fail fast instead of thrashing
+    cpu_shares: 512
+    volumes:
+      # MEDIA_TMP_DIR: raw video copy (<= 2 GiB) + transcode output per job.
+      # Disk-backed named volume (a 2 GiB tmpfs would not fit input + output
+      # and would eat RAM). Needs ~5 GiB free host disk per concurrent job.
+      - media_tmp_worker:/var/tmp/m15media
 
   caddy:
     image: caddy:2-alpine
@@ -132,6 +152,10 @@ networks:
 
 volumes:
   pgdata:
+  # Scratch space only (safe to delete while the stack is down). Leftover
+  # m15media-*/m15thumb-*/m15probe-* dirs from killed jobs: see deploy/README.md.
+  media_tmp_app:
+  media_tmp_worker:
   caddy_data:
   caddy_config:
   caddy_logs:

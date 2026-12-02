@@ -134,7 +134,7 @@ export async function ListingDetail({ locale, id }: { locale: Locale; id: string
   const videos = [...by("main"), ...by("extra")];
   const cats = mediaCategoriesFor(l).filter((k) => !["main", "extra", "defects"].includes(k) && (l.sec === "rent" || !k.startsWith("map")));
   const carousel: CarouselItem[] = (videos.length ? videos : cats.flatMap(by)).map((m) => ({
-    id: m.id, kind: m.kind as "photo" | "video", url: m.url, poster: m.thumbUrl ?? firstPhoto, alt: `${title} · ${mediaLabel(l, m.category as MediaCategory, locale)}`,
+    id: m.id, kind: m.kind as "photo" | "video", url: m.url, thumb: m.kind === "photo" ? m.thumbUrl : null, poster: m.thumbUrl ?? firstPhoto, alt: `${title} · ${mediaLabel(l, m.category as MediaCategory, locale)}`,
     caption: m.kind === "photo" ? mediaLabel(l, m.category as MediaCategory, locale) : undefined,
   }));
   const groups: GalleryGroup[] = videos.length
@@ -143,12 +143,12 @@ export async function ListingDetail({ locale, id }: { locale: Locale; id: string
         .filter((x) => x.ms.length)
         .map(({ k, ms }) => ({
           key: k, label: mediaLabel(l, k, locale), count: tr("detail.photoCount", { n: ms.length }),
-          items: ms.map((m, i) => ({ id: m.id, url: m.url, alt: `${mediaLabel(l, k, locale)} ${i + 1}` })),
+          items: ms.map((m, i) => ({ id: m.id, url: m.url, thumb: m.thumbUrl, alt: `${mediaLabel(l, k, locale)} ${i + 1}` })),
         }))
     : [];
   const defects: DefectItem[] = by("defects").map((m) => {
     const level = (m.defectLevel ?? "minor") as DefectLevel;
-    return { id: m.id, url: m.url, level, levelLabel: tr(`detail.defectLevel.${level}`), note: m.note };
+    return { id: m.id, url: m.url, thumb: m.thumbUrl, level, levelLabel: tr(`detail.defectLevel.${level}`), note: m.note };
   });
 
   const T = l.terms;
@@ -203,7 +203,16 @@ export async function ListingDetail({ locale, id }: { locale: Locale; id: string
               <img key={m!.id} src={m!.url} alt={mediaLabel(l, m!.category as MediaCategory, locale)} loading="lazy" style={{ width: "100%", borderRadius: 10, marginBottom: 8 }} />
             ))}
             <Kv rows={estRows} />
-            {l.ptype === "land" && <div className="warn" style={{ margin: "12px 0 0" }}>{tr("detail.landReport")}</div>}
+            {l.ptype === "land" && (
+              <div className="warn" style={{ margin: "12px 0 0", display: "grid", gap: 8 }}>
+                <span>{tr("detail.landReport")}</span>
+                <IntentButton
+                  variant="inline" anchor="report" className="go alt" kind="LAND_REPORT" listingId={l.id} locale={locale} backHref={`/${locale}/estate`}
+                  s={{ cta: tr("detail.landReportBtn"), hint: tr("inq.landReportHint"), title: tr("inq.title.LAND_REPORT"), close: tr("inq.close") }}
+                  form={pick(locale, INQUIRY_KEYS)}
+                />
+              </div>
+            )}
           </section>
         )}
 
@@ -243,6 +252,7 @@ export async function ListingDetail({ locale, id }: { locale: Locale; id: string
         kind={l.sec === "rent" ? "RENT" : "ESTATE"}
         listingId={l.id}
         locale={locale}
+        backHref={l.sec === "rent" ? `/${locale}` : `/${locale}/estate`}
         terms={{
           minMonths: T.minMonths ?? null,
           maxPeople: T.maxPeople ?? null,

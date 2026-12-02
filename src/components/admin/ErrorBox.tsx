@@ -20,6 +20,15 @@ export function ErrorBox({ error }: { error: unknown }) {
         <ul>{(d.fields as string[]).map((f) => <li key={f}>{fieldLabel(f)}</li>)}</ul>
       </>
     );
+  } else if (error.code === "FIELD_NOT_FOR_LAND" && d && !Array.isArray(d) && Array.isArray(d.fields)) {
+    extra = (
+      <>
+        <div>토지 매물에 입력할 수 없는 건축물 항목:</div>
+        <ul>{(d.fields as string[]).map((f) => <li key={f}>{fieldLabel(f)}</li>)}</ul>
+      </>
+    );
+  } else if (error.code === "CONTENT_INCOMPLETE" && d && !Array.isArray(d) && Array.isArray(d.missing)) {
+    return <MissingList items={d.missing as { key: string; label: string }[]} title="공개(승인)할 수 없습니다 · 미입력 항목" />;
   } else if (error.code === "LEGAL_INCOMPLETE" && d && !Array.isArray(d) && Array.isArray(d.missing)) {
     return <MissingList items={d.missing as { key: string; label: string }[]} title="승인할 수 없습니다 · 미입력 법정 표시 항목" />;
   } else if (error.code === "TRANSLATION_INCOMPLETE" && d && !Array.isArray(d) && Array.isArray(d.missing)) {

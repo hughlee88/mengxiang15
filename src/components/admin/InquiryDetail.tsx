@@ -8,7 +8,7 @@ import { ErrorBox } from "./ErrorBox";
 import { CopyNo } from "./CopyNo";
 import { ResponseNote } from "./InquiryList";
 import {
-  ATTR_METHOD_KO, CONTRACT_SUB_BD, CONTRACT_SUB_KO, INQ_KIND_KO, INQ_STATUS_BD, INQ_STATUS_KO, INQ_TO_KO, LANG_KO, STORE_STATUS_KO,
+  ATTR_METHOD_KO, CONTRACT_SUB_BD, CONTRACT_SUB_KO, INQ_KIND_KO, TARGET_ADMIN_URL, TARGET_TYPE_KO, INQ_STATUS_BD, INQ_STATUS_KO, INQ_TO_KO, LANG_KO, STORE_STATUS_KO,
   fmtDateTime, stayKo,
 } from "./labels";
 import { useMe } from "./StaffShell";
@@ -39,6 +39,29 @@ function CopyText({ value, label }: { value: string; label: string }) {
       <button type="button" className="mini sm" onClick={copy} aria-label={`${label} ${value} 복사`}>복사</button>
       <span className="fine" role="status" aria-live="polite">{msg}</span>
     </span>
+  );
+}
+
+const SELL_CAT_KO: Record<string, string> = { living: "생활용품", luxury: "명품" };
+const COND_KO: Record<string, string> = { NEW: "새 상품", USED: "중고" };
+
+/** 중고 판매 요청 (SELL_REQUEST) item fields — photos come later on WeChat */
+function SellDetails({ x }: { x: Record<string, unknown> }) {
+  const str = (v: unknown) => (typeof v === "string" && v.trim() ? v : null);
+  return (
+    <>
+      <dt>판매 상품</dt>
+      <dd>
+        <b>{str(x.title) ?? "(이름 없음)"}</b>
+        <div className="fine">{SELL_CAT_KO[String(x.cat)] ?? String(x.cat ?? "")} · {COND_KO[String(x.cond)] ?? String(x.cond ?? "")} · 희망가 {typeof x.price === "number" ? `${x.price.toLocaleString("ko-KR")}원` : "—"}</div>
+      </dd>
+      <dt>하자 설명</dt>
+      <dd style={{ whiteSpace: "pre-wrap" }}>{str(x.defect) ?? <span className="fine">없음</span>}</dd>
+      <dt>상품 설명</dt>
+      <dd style={{ whiteSpace: "pre-wrap" }}>{str(x.desc) ?? <span className="fine">없음</span>}</dd>
+      <dt>사진</dt>
+      <dd className="fine">고객이 위챗으로 보냅니다 (양식에서 받지 않음)</dd>
+    </>
   );
 }
 
@@ -147,6 +170,16 @@ export function InquiryDetail({ id }: { id: string }) {
               <Link href={`/admin/listings/${d.listing.id}`}>{d.listing.title || "(제목 없음)"}</Link>
             </div>
           )}
+          {d.target && (
+            <div className="acts-row">
+              <span className="bd">{TARGET_TYPE_KO[d.target.type] ?? d.target.type}</span>
+              {me.permissions.includes("content:read") && TARGET_ADMIN_URL[d.target.type] ? (
+                <Link href={`/admin/content/${TARGET_ADMIN_URL[d.target.type]}/${d.target.id}`}>{d.target.title || "(제목 없음)"}</Link>
+              ) : (
+                <span>{d.target.title || "(제목 없음)"}</span>
+              )}
+            </div>
+          )}
           <div className="fine" style={{ marginTop: 4 }}>
             접수 {fmtDateTime(d.createdAt)} · {d.member ? "회원" : "비회원"} · 고객 언어 {LANG_KO[d.lang] ?? d.lang}
             {d.office ? ` · ${d.office.name}` : ""}
@@ -169,12 +202,28 @@ export function InquiryDetail({ id }: { id: string }) {
             <dd>{d.name || <span className="fine">미입력</span>}</dd>
             <dt>연락처</dt>
             <dd>{d.phone ? <a href={`tel:${d.phone}`}>{d.phone}</a> : <span className="fine">미입력</span>}</dd>
-            <dt>입주 희망일</dt>
-            <dd>{d.moveIn ? `${d.moveIn}${d.moveOut ? ` ~ ${d.moveOut}` : ""}` : "—"}</dd>
-            <dt>체류 기간</dt>
-            <dd>{stayKo(d) || "—"}</dd>
+            {d.kind === "TOUR" ? (
+              <>
+                <dt>여행 날짜</dt>
+                <dd>{d.moveIn ?? (typeof d.details?.date === "string" ? d.details.date : "—")}</dd>
+              </>
+            ) : d.kind === "RENT" || d.kind === "ESTATE" ? (
+              <>
+                <dt>입주 희망일</dt>
+                <dd>{d.moveIn ? `${d.moveIn}${d.moveOut ? ` ~ ${d.moveOut}` : ""}` : "—"}</dd>
+                <dt>체류 기간</dt>
+                <dd>{stayKo(d) || "—"}</dd>
+              </>
+            ) : null}
             <dt>인원</dt>
             <dd>{d.people ? `${d.people}명` : "—"} {d.overPeople && <span className="bd miss">권장 인원 초과 · 추가 요금 안내 확인함</span>}</dd>
+            {d.kind === "SELL_REQUEST" && d.details && <SellDetails x={d.details} />}
+            {d.kind === "LAND_REPORT" && (
+              <>
+                <dt>요청</dt>
+                <dd>개발가능성 법규 검토서·투자가치 의견서 (유료) — 비용·기간을 위챗으로 안내한 뒤 진행</dd>
+              </>
+            )}
             <dt>남긴 말</dt>
             <dd style={{ whiteSpace: "pre-wrap" }}>{d.message || <span className="fine">없음</span>}</dd>
             <dt>개인정보 동의</dt>

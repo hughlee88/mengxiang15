@@ -95,15 +95,35 @@ ENV NODE_ENV=production \
     PORT=3000 \
     HOSTNAME=0.0.0.0
 
-# ffmpeg/ffprobe: store photo thumbnails, media probing (video transcoding W3).
+# ffmpeg/ffprobe: video transcoding (worker), photo downscale/thumbnails, probing.
+#   Debian bookworm ships ffmpeg 5.1, which cannot decode HEIF stills ->
+# libheif-examples: provides /usr/bin/heif-convert (HEIC/HEIF -> JPEG,
+#   src/server/media/transcode.ts). In bookworm (libheif 1.15) the HEVC decoder
+#   is linked into libheif1 directly. From libheif 1.16 (trixie+) decoders are
+#   separate plugin packages pulled in only as Recommends, so install
+#   libheif-plugin-libde265 explicitly when the distro has it.
 # fonts-wqy-microhei: CJK (Simplified Chinese + Hangul) TrueType font for the
 #   QR card PDF; default path /usr/share/fonts/truetype/wqy/wqy-microhei.ttc
 #   (src/server/qr/font.ts). Without it the PDF falls back to ASCII text.
 # tini: proper signal handling (graceful shutdown on SIGTERM).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg ca-certificates openssl tini fonts-wqy-microhei \
+ && heif_plugin="$(apt-cache show libheif-plugin-libde265 >/dev/null 2>&1 && echo libheif-plugin-libde265 || true)" \
+ && apt-get install -y --no-install-recommends \
+      ffmpeg libheif-examples $heif_plugin ca-certificates openssl tini fonts-wqy-microhei \
  && rm -rf /var/lib/apt/lists/* \
- && test -f /usr/share/fonts/truetype/wqy/wqy-microhei.ttc
+ && test -f /usr/share/fonts/truetype/wqy/wqy-microhei.ttc \
+ && command -v ffmpeg && command -v ffprobe && command -v heif-convert
+
+# Media tool paths (overridable in .env). MEDIA_TMP_DIR holds per-job work dirs
+# (raw upload copy up to 2 GiB + transcode output); compose mounts a
+# disk-backed volume here. TMPDIR points os.tmpdir() (probe/thumb helpers) at
+# the same place. Docker copies this dir's ownership (node) into a new empty
+# named volume on first mount, so the non-root user can write to it.
+ENV FFMPEG_PATH=/usr/bin/ffmpeg \
+    FFPROBE_PATH=/usr/bin/ffprobe \
+    HEIF_CONVERT_PATH=/usr/bin/heif-convert \
+    MEDIA_TMP_DIR=/var/tmp/m15media \
+    TMPDIR=/var/tmp/m15media
 
 # Full production node_modules first (worker, prisma CLI), then the traced
 # standalone output on top (server.js + its node_modules subset).
@@ -117,8 +137,10 @@ ENV APP_VERSION=${GIT_SHA}
 LABEL org.opencontainers.image.revision=${GIT_SHA} \
       org.opencontainers.image.title="mengxiang15"
 
-# Writable dirs for the non-root user (Next cache, temp files for ffmpeg)
-RUN mkdir -p /app/.next/cache /tmp/media && chown -R node:node /app/.next/cache /tmp/media
+# Writable dirs for the non-root user (Next cache, media work dir)
+RUN mkdir -p /app/.next/cache /var/tmp/m15media \
+ && chown -R node:node /app/.next/cache /var/tmp/m15media \
+ && chmod 0700 /var/tmp/m15media
 
 USER node
 EXPOSE 3000

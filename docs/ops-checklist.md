@@ -19,6 +19,11 @@
 - [ ] 관리자 설정 `notify.channels`: 템플릿 승인 전 `["EMAIL"]` → 승인 후 `["EMAIL","KAKAO"]`로 변경
 - [ ] QR 카드 PDF 1장 출력 → 중국어·한글이 깨지지 않음 (worker·app 로그에 `[qr] no CJK font found` 없음)
 - [ ] 원본 동영상(1GB 이상) 업로드 1회 성공, 2GiB 초과 파일은 안내 메시지와 함께 거부
+- [ ] 이미지에 미디어 도구 있음: worker에서 `ffmpeg -version`, `heif-convert --version` 실행 성공 (`deploy/README.md` 8.5)
+- [ ] 아이폰 HEIC 사진 1장 올리기 → JPEG로 변환·썸네일 표시 (로그에 `heif-convert is not installed` 없음)
+- [ ] 원본 동영상 1건 변환 완료(720p 재생 확인). 변환 중에도 사이트가 느려지지 않음. 소요 시간 기록: 원본 ____초 / 변환 ____초
+- [ ] `WORKER_CPUS`가 서버 vCPU 수보다 작음 (2vCPU → 1.0, 4vCPU → 1.5), 변환 중 `docker stats`로 worker 메모리 최대치 확인 → `WORKER_MEM_LIMIT` 여유 있음. 기록: 최대 ______MiB
+- [ ] 서버 디스크 여유가 worker 1개당 5GiB 이상 (`df -h`, 미디어 임시 볼륨 `media_tmp_worker`가 같은 디스크 사용)
 - [ ] app 포트 3000이 외부에서 안 열림 (`curl -m5 http://<서버IP>:3000` 실패해야 정상)
 
 ## 2. HTTPS·도메인
@@ -43,7 +48,7 @@
 - [ ] `DEPLOY_ENABLED=true`, main 반영 → 자동 배포 성공 1회
 - [ ] **롤백 연습 1회**: Actions → Deploy → `rollback` → 이전 버전으로 돌아감 → 다시 최신으로 `redeploy`
 - [ ] 헬스체크 주소(`/api/health`)가 DB 연결까지 확인하는지
-- [ ] 서버 디스크 여유 확인 (`df -h`), 오래된 이미지 정리 방법 숙지 (`docker image ls`, `docker image rm`)
+- [ ] 서버 디스크 여유 확인 (`df -h`), 오래된 이미지 정리 방법 숙지 (`docker image ls`, `docker image rm`), 남은 미디어 임시 폴더 정리 방법 숙지 (`deploy/README.md` 8.5)
 
 ## 5. 모니터링·가동 감시
 - [ ] 외부 가동 감시(uptime) 1개 이상 설정: `https://mengxiang15.com/api/health` 를 1~5분 간격 확인, 장애 시 운영자 메일/카톡
