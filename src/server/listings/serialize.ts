@@ -1,24 +1,39 @@
 import { missingLegal, type LegalValues } from "@/lib/legal";
 import { fallbackOrder, fromDbLang, type ApiLang } from "@/lib/lang";
 import { moneyToApi } from "@/lib/money";
-import { estFieldsFor, LEGAL_FIELDS } from "@/lib/listing-fields";
+import { estFieldsFor, LEGAL_FIELDS, SIBLING_UNIT_FLAG } from "@/lib/listing-fields";
 import {
-  cleanFields, hasHangul, localizeValue, missingFieldTranslations, missingOfficeTranslations, OFFICE_TEXT_KEYS,
+  cleanFields, cleanFieldSources, hasHangul, staleFieldTranslations, localizeValue, missingFieldTranslations, missingOfficeTranslations, OFFICE_TEXT_KEYS,
   SHOW_ORIGINAL_KEYS, translatableFields, type MissingTranslation, type OfficeText,
 } from "@/lib/translatable";
-import type { BrokerOffice, Listing, ListingI18n, Media, OfficeI18n } from "../db";
+import type { BrokerOffice, Listing, ListingI18n, Media, OfficeI18n, Property } from "../db";
+import { propertyDisplay } from "@/lib/property-key";
 import { isPublicMedia } from "../media/rules";
 import { editableGroups } from "../rbac/fields";
 import type { Role } from "../rbac/permissions";
 
 export type OfficeWithI18n = BrokerOffice & { i18n: OfficeI18n[] };
-export type ListingFull = Listing & { office: OfficeWithI18n; i18n: ListingI18n[]; media: Media[] };
+export type ListingFull = Listing & {
+  office: OfficeWithI18n;
+  i18n: ListingI18n[];
+  media: Media[];
+  /** staff only (never in customer responses) */
+  property?: Property | null;
+  importedFrom?: { listingNo: string } | null;
+};
 
 export const listingInclude = {
   office: { include: { i18n: true } },
   i18n: true,
   media: { orderBy: [{ category: "asc" as const }, { sort: "asc" as const }] },
+  property: true,
+  importedFrom: { select: { listingNo: true } },
 };
+
+/** broker must (re)confirm legal particulars: imported (or ADMIN-edited during the import review) and not confirmed since */
+export function legalUnconfirmed(l: Pick<Listing, "legalImportedAt" | "legalConfirmedAt">): boolean {
+  return l.legalImportedAt !== null && l.legalConfirmedAt === null;
+}
 
 function dateOnly(d: Date | null): string | null {
   return d ? d.toISOString().slice(0, 10) : null;
@@ -107,6 +122,8 @@ function i18nOf(r: ListingI18n) {
     tags: r.tags,
     /** zh-CN/en: translations of free-text legal/est values ({} for ko) */
     fields: cleanFields(r.fields),
+    /** zh-CN/en: Korean value each field translation was made from (per-field staleness; see translationMissing) */
+    fieldSources: cleanFieldSources(r.fieldSources),
     source: r.source,
     reviewStatus: r.reviewStatus,
     reviewedBy: r.reviewedBy,
@@ -155,9 +172,24 @@ function textSourceOf(l: Listing) {
  * What a zh-CN/en row would still lack to be published: listing free-text values (key "addr", "est.nearby")
  * without a translation in `fields`, plus office fields ("office.name") without a published office translation.
  */
-export function translationMissingFor(l: Listing & { office: OfficeWithI18n }, lang: ApiLang, fields: Record<string, string>): MissingTranslation[] {
+export function translationMissingFor(
+  l: Listing & { office: OfficeWithI18n },
+  lang: ApiLang,
+  fields: Record<string, string>,
+  fieldSources: Record<string, string> = {},
+): MissingTranslation[] {
   if (lang === "ko") return [];
-  return [...missingFieldTranslations(textSourceOf(l), fields), ...missingOfficeTranslations(officeTextOf(l.office), publishedOfficeText(l.office, lang))];
+  const src = textSourceOf(l);
+  return [
+    ...missingFieldTranslations(src, fields),
+    // per-field staleness: the Korean value changed since this field was translated (import from another listing, later edit)
+    ...staleFieldTranslations(src, fields, fieldSources),
+    ...missingOfficeTranslations(officeTextOf(l.office), publishedOfficeText(l.office, lang)),
+  ];
+}
+
+function rowMissing(l: ListingFull, lang: ApiLang, r: ListingI18n | undefined) {
+  return translationMissingFor(l, lang, cleanFields(r?.fields), cleanFieldSources(r?.fieldSources));
 }
 
 /** Staff (ADMIN/BROKER/INTERPRETER) view. */
@@ -184,15 +216,40 @@ export function toStaffListing(l: ListingFull, viewerRole: Role) {
     translatableFields: translatableFields(textSourceOf(l)),
     /** what blocks publishing each translation (same check as PUT …/i18n/:lang → 422 TRANSLATION_INCOMPLETE) */
     translationMissing: {
-      "zh-CN": translationMissingFor(l, "zh-CN", cleanFields(l.i18n.find((r) => r.lang === "zh_CN")?.fields)),
-      en: translationMissingFor(l, "en", cleanFields(l.i18n.find((r) => r.lang === "en")?.fields)),
+      "zh-CN": rowMissing(l, "zh-CN", l.i18n.find((r) => r.lang === "zh_CN")),
+      en: rowMissing(l, "en", l.i18n.find((r) => r.lang === "en")),
     },
     /** office name/addr/brokerName translations (edit via GET/PUT /api/offices/:id/i18n/:lang) */
     officeI18n,
     media: l.media.map((m) => ({ ...mediaOf(m), processStatus: m.processStatus, flag: m.flag, sizeBytes: m.sizeBytes, createdAt: m.createdAt.toISOString() })),
     missingLegal: missingFor(l),
     /** UI hint only; the server enforces field permissions independently */
-    editableGroups: editableGroups(viewerRole),
+    editableGroups: editableGroups(viewerRole).concat(
+      viewerRole === "ADMIN" && l.importReview === "REQUIRED" ? (["legal", "terms", "est"] as const).filter((g) => !editableGroups(viewerRole).includes(g)) : [],
+    ),
+    /** 호실 (staff only) */
+    property: l.property
+      ? { id: l.property.id, propertyNo: l.property.propertyNo, display: propertyDisplay(l.property), sido: l.property.sido, sigungu: l.property.sigungu, addrBase: l.property.addrBase, buildingName: l.property.buildingName, dong: l.property.dong, ho: l.property.ho, buildingKey: l.property.buildingKey, masterListingId: l.property.masterListingId, isMaster: l.property.masterListingId === l.id }
+      : null,
+    /** 이전 자료 불러오기 provenance + platform review (null when never imported) */
+    importInfo: l.importedAt
+      ? {
+          sourceListingId: l.importedFromId,
+          sourceListingNo: l.importedFrom?.listingNo ?? null,
+          scope: l.importScope as "unit" | "building" | null,
+          importedAt: l.importedAt.toISOString(),
+          importedBy: l.importedBy,
+          review: { status: l.importReview, by: l.importReviewedBy, at: l.importReviewedAt?.toISOString() ?? null, note: l.importReviewNote },
+          importedParts: (l.importedParts as Record<string, unknown> | null) ?? null,
+          /** other-unit interior media waiting for ADMIN confirmation (hidden from customers) */
+          siblingMediaPending: l.media.filter((m) => m.flag === SIBLING_UNIT_FLAG).length,
+        }
+      : null,
+    /** NONE | REQUIRED | DONE — approve / unhide blocked while REQUIRED */
+    importReview: l.importReview,
+    /** submit (and approve) blocked with 409 LEGAL_NOT_CONFIRMED while required */
+    legalConfirmation: { required: legalUnconfirmed(l), importedAt: l.legalImportedAt?.toISOString() ?? null, confirmedAt: l.legalConfirmedAt?.toISOString() ?? null },
+    firstApprovedAt: l.firstApprovedAt?.toISOString() ?? null,
     createdBy: l.createdBy,
     updatedBy: l.updatedBy,
     submittedAt: l.submittedAt?.toISOString() ?? null,

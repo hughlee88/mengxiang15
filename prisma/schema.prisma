@@ -55,6 +55,12 @@ enum PropertyType {
   land
 }
 
+enum ImportReviewStatus {
+  NONE
+  REQUIRED
+  DONE
+}
+
 enum ListingStatus {
   draft
   pending
@@ -562,7 +568,34 @@ model Listing {
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
 
+  /// physical unit (호실) this listing advertises — reuse of media / fixed data across re-listings (2026-12-04)
+  propertyId       String?            @map("property_id")
+  /// "이전 자료 불러오기" provenance: last import source, when, by whom, scope "unit" (same unit) | "building" (other unit)
+  importedFromId   String?            @map("imported_from_id")
+  importedAt       DateTime?          @map("imported_at")
+  importedBy       String?            @map("imported_by")
+  importScope      String?            @map("import_scope")
+  /// last import that copied legal (and est) values; submit is blocked (409 LEGAL_NOT_CONFIRMED) until the broker
+  /// confirms (legalConfirmedAt set by POST …/confirm-legal or any broker save of legal fields)
+  legalImportedAt  DateTime?          @map("legal_imported_at")
+  legalConfirmedAt DateTime?          @map("legal_confirmed_at")
+  /// first approval (never cleared by withdraw / reject — approvedAt is). Listings approved at least once are visible
+  /// to every broker office in the unit's history and may be imported from (owner decision 2026-12-04).
+  firstApprovedAt  DateTime?          @map("first_approved_at")
+  /// parts copied by the last import ({media, legalFixed, legalExtra, interiorMedia, terms, text, translations})
+  importedParts    Json?              @map("imported_parts")
+  /// platform review of imported data: any import → REQUIRED; approve/unhide blocked (409 IMPORT_REVIEW_REQUIRED)
+  /// until ADMIN completes it (DONE). A broker re-import / edit of imported parts after DONE → REQUIRED again.
+  importReview     ImportReviewStatus @default(NONE) @map("import_review")
+  importReviewedBy String?            @map("import_reviewed_by")
+  importReviewedAt DateTime?          @map("import_reviewed_at")
+  importReviewNote String?            @map("import_review_note")
+
   office              BrokerOffice         @relation(fields: [officeId], references: [id])
+  property            Property?            @relation("PropertyListings", fields: [propertyId], references: [id], onDelete: SetNull)
+  importedFrom        Listing?             @relation("ListingImport", fields: [importedFromId], references: [id], onDelete: SetNull)
+  importedInto        Listing[]            @relation("ListingImport")
+  masterOf            Property[]           @relation("PropertyMaster")
   i18n                ListingI18n[]
   media               Media[]
   rawAssets           RawAsset[]
@@ -570,7 +603,37 @@ model Listing {
 
   @@index([sec, status])
   @@index([officeId])
+  @@index([propertyId])
   @@map("listings")
+}
+
+/// One row per physical unit (호실), e.g. "노형동 925-1 모드니하우스 201호". Shared by all broker offices.
+/// Keys: src/lib/property-key.ts. propertyNo (P-00001) from property_no_seq; propertyNo / normalizedKey / buildingKey
+/// are immutable (DB trigger).
+model Property {
+  id              String   @id @default(cuid())
+  propertyNo      String   @unique @default(dbgenerated("('P-'::text || lpad((nextval('property_no_seq'::regclass))::text, 5, '0'::text))")) @map("property_no")
+  sido            String?
+  sigungu         String?
+  /// 지번 또는 도로명 (without building name / unit), Korean
+  addrBase        String   @map("addr_base")
+  buildingName    String   @default("") @map("building_name")
+  dong            String?
+  ho              String?
+  /// addr | building | dong | ho (normalized) — the unit
+  normalizedKey   String   @unique @map("normalized_key")
+  /// addr | building | dong (normalized) — the building; other units of it are suggested when the unit has no history
+  buildingKey     String   @map("building_key")
+  /// the unit's own record: latest approved listing (set on approve / unhide). Suggested first for re-listing.
+  masterListingId String?  @map("master_listing_id")
+  createdBy       String   @map("created_by")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  listings      Listing[] @relation("PropertyListings")
+  masterListing Listing?  @relation("PropertyMaster", fields: [masterListingId], references: [id], onDelete: SetNull)
+
+  @@index([buildingKey])
+  @@map("properties")
 }
 
 model ListingI18n {
@@ -593,6 +656,10 @@ model ListingI18n {
   /// machine translation that could not be written into the row because a human-edited / reviewed / published
   /// translation exists: {title, desc, tags, fields, provider, createdAt}. Never public. Cleared when ADMIN/INTERPRETER saves.
   machineSuggestion Json?             @map("machine_suggestion")
+  /// zh-CN/en: Korean value each `fields` translation was made from ({"addr": "제주시 …"}). A key whose current Korean
+  /// value differs is stale → counted as missing (TRANSLATION_INCOMPLETE) until re-translated or confirmed. null/absent
+  /// key = unknown (legacy) → not checked per field.
+  fieldSources      Json?             @map("field_sources")
   updatedBy         String?           @map("updated_by")
   createdAt         DateTime          @default(now()) @map("created_at")
   updatedAt         DateTime          @updatedAt @map("updated_at")
@@ -605,27 +672,27 @@ model ListingI18n {
 
 /// Generic translated text for non-listing content (shop items, tours, travel products, partners).
 model ContentI18n {
-  id           String            @id @default(cuid())
-  ownerType    MediaOwnerType    @map("owner_type")
-  ownerId      String            @map("owner_id")
-  lang         Lang
-  title        String            @default("")
-  desc         String            @default("")
-  tags         String[]          @default([])
+  id                String            @id @default(cuid())
+  ownerType         MediaOwnerType    @map("owner_type")
+  ownerId           String            @map("owner_id")
+  lang              Lang
+  title             String            @default("")
+  desc              String            @default("")
+  tags              String[]          @default([])
   /// free-text values per content type (src/lib/content-fields.ts CONTENT_EXTRA_KEYS), e.g. {"defect": "…"}.
   /// ko = Korean original; zh-CN / en = translations, all non-empty ko keys must be translated before publishing.
-  extra        Json?
-  source       TranslationSource @default(original)
-  reviewStatus ReviewStatus      @default(draft) @map("review_status")
-  reviewedBy   String?           @map("reviewed_by")
-  reviewedAt   DateTime?         @map("reviewed_at")
+  extra             Json?
+  source            TranslationSource @default(original)
+  reviewStatus      ReviewStatus      @default(draft) @map("review_status")
+  reviewedBy        String?           @map("reviewed_by")
+  reviewedAt        DateTime?         @map("reviewed_at")
   /// Korean original changed after this row was reviewed/published (row stays published; staff UI shows "stale")
-  sourceChangedAt   DateTime?    @map("source_changed_at")
+  sourceChangedAt   DateTime?         @map("source_changed_at")
   /// machine translation kept aside because the row is human-edited / reviewed / published. Never public.
-  machineSuggestion Json?        @map("machine_suggestion")
-  updatedBy         String?      @map("updated_by")
-  createdAt    DateTime          @default(now()) @map("created_at")
-  updatedAt    DateTime          @updatedAt @map("updated_at")
+  machineSuggestion Json?             @map("machine_suggestion")
+  updatedBy         String?           @map("updated_by")
+  createdAt         DateTime          @default(now()) @map("created_at")
+  updatedAt         DateTime          @updatedAt @map("updated_at")
 
   @@unique([ownerType, ownerId, lang])
   @@map("content_i18n")
@@ -1642,29 +1709,29 @@ model FeatureFlag {
 /// stripped) under private/sell/ — the original upload is never kept. Unlinked rows are deleted by the worker.
 /// Visible to ADMIN only (GET /api/inquiries/:id/sell-photos/:photoId, PII-logged).
 model SellRequestPhoto {
-  id          String    @id
+  id         String    @id
   /// sha256(token) hex — the token itself is never stored
-  tokenHash   String    @unique @map("token_hash")
+  tokenHash  String    @unique @map("token_hash")
   /// m15_vid cookie of the uploader (the token only works with the same cookie)
-  visitorId   String    @map("visitor_id")
+  visitorId  String    @map("visitor_id")
   /// HMAC of the uploader IP (abuse checks)
-  ipHash      String?   @map("ip_hash")
-  inquiryId   String?   @map("inquiry_id")
+  ipHash     String?   @map("ip_hash")
+  inquiryId  String?   @map("inquiry_id")
   /// order within the inquiry (0-based, order of photoTokens[])
-  sort        Int?
-  storageKey  String    @map("storage_key")
-  thumbKey    String    @map("thumb_key")
+  sort       Int?
+  storageKey String    @map("storage_key")
+  thumbKey   String    @map("thumb_key")
   /// served type (always image/jpeg)
-  mime        String
+  mime       String
   /// sniffed type of the upload (image/jpeg | image/png | image/webp | image/heic | image/heif)
-  sourceMime  String    @map("source_mime")
-  sizeBytes   Int       @map("size_bytes")
-  width       Int
-  height      Int
+  sourceMime String    @map("source_mime")
+  sizeBytes  Int       @map("size_bytes")
+  width      Int
+  height     Int
   /// token may be used until then; unlinked rows are deleted after the retention period
-  expiresAt   DateTime  @map("expires_at")
-  linkedAt    DateTime? @map("linked_at")
-  createdAt   DateTime  @default(now()) @map("created_at")
+  expiresAt  DateTime  @map("expires_at")
+  linkedAt   DateTime? @map("linked_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
 
   inquiry Inquiry? @relation(fields: [inquiryId], references: [id], onDelete: Restrict)
 

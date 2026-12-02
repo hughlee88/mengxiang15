@@ -203,3 +203,23 @@ export function defaultLegalFor(sec: ListingSec, ptype?: PropertyType | null): {
     ptype === "land" ? "LAND" : ptype === "apt" ? "APT" : ptype === "house" ? "HOUSE" : ptype === "officetel" ? "OFFICETEL" : ptype === "shop" ? "SHOP" : "MULTI_HOUSEHOLD";
   return { objType, dealType: sec === "rent" ? "MONTHLY" : "SALE" };
 }
+
+// ───────────── 이전 자료 불러오기 (import from an earlier listing, 2026-12-04) ─────────────
+
+/** legal items that describe the unit itself (copied from an earlier listing of the SAME unit) */
+export const UNIT_FIXED_LEGAL_KEYS: readonly LegalKey[] = ["addr", "areaM2", "objType", "floorsTotal", "floor", "approvalDate", "direction", "rooms", "baths", "parking", "mgmtItems"];
+/** legal items shared by units of one building (copied from ANOTHER unit of the same building); addr / floor / direction are not */
+export const BUILDING_FIXED_LEGAL_KEYS: readonly LegalKey[] = ["objType", "floorsTotal", "approvalDate", "parking", "mgmtItems", "rooms", "baths", "areaM2"];
+/** unit-specific items a building-scope import copies only on request (parts.legalExtra) */
+export const BUILDING_EXTRA_LEGAL_KEYS = ["floor", "direction"] as const satisfies readonly LegalKey[];
+/** deal terms — never copied (they change with every listing) */
+export const VARIABLE_LEGAL_KEYS: readonly LegalKey[] = ["dealType", "deposit", "rent", "sale", "mgmtFee", "moveIn"];
+/** est (부동산 추가 항목) keys copied by a building-scope import (location / zoning); unit scope copies all */
+export const BUILDING_EST_KEYS: readonly string[] = ["km", "min", "zoning", "lot", "landArea"];
+
+/** media categories shared by the units of a building (building-scope import copies these by default) */
+export const BUILDING_COMMON_MEDIA: readonly MediaCategory[] = ["exterior", "entrance", "mapWide", "mapDetail"];
+/** never copied from another unit */
+export const NEVER_FROM_OTHER_UNIT_MEDIA: readonly MediaCategory[] = ["defects"];
+/** media flag of interior media copied from another unit: hidden from customers until ADMIN confirms it */
+export const SIBLING_UNIT_FLAG = "sibling_unit";

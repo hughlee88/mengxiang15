@@ -26,6 +26,14 @@ export const ACTIONS = [
   "listing:raw",
   /** copy a raw photo into listing media (ADMIN) */
   "listing:raw:promote",
+  /** 이전 자료 불러오기: copy media / fixed data of an earlier listing of the same unit or building (BROKER own office, ADMIN) */
+  "listing:import",
+  /** confirm imported legal particulars (BROKER only — brokers are legally responsible for them) */
+  "listing:confirm_legal",
+  /** review imported data: complete the review, confirm other-unit interior media (ADMIN) */
+  "listing:import_review",
+  /** properties (호실) search / history (BROKER, ADMIN) */
+  "property:read",
   // offices & users
   "office:read",
   "office:manage",
@@ -90,7 +98,7 @@ export type Action = (typeof ACTIONS)[number];
 const ALL = ACTIONS.filter(
   (a) =>
     // ADMIN does not create listings, edit an office as "own" (legal items are broker-only) nor submit contracts (brokers do)
-    a !== "listing:create" && a !== "office:update_own" && a !== "contract:submit" && !a.startsWith("me:") && !a.endsWith("_own"),
+    a !== "listing:create" && a !== "listing:confirm_legal" && a !== "office:update_own" && a !== "contract:submit" && !a.startsWith("me:") && !a.endsWith("_own"),
 );
 
 export const ROLE_PERMISSIONS: Record<Role, readonly Action[]> = {
@@ -98,7 +106,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Action[]> = {
   BROKER: [
     "listing:read", "listing:create", "listing:update", "listing:delete", "listing:submit", "listing:withdraw",
     "listing:media", "listing:i18n:original", "listing:raw", "office:read", "office:update_own", "inquiry:read", "inquiry:update",
-    "contract:read", "contract:submit",
+    "contract:read", "contract:submit", "listing:import", "listing:confirm_legal", "property:read",
   ],
   INTERPRETER: ["listing:read", "listing:i18n:translate", "office:i18n:translate", "inquiry:read", "inquiry:update", "content:read", "content:i18n:translate"],
   STORE: ["store:read_own"],

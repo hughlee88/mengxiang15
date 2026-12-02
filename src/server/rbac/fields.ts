@@ -7,10 +7,12 @@
 import type { ApiLang } from "@/lib/lang";
 import type { Role } from "./permissions";
 
-export type ListingFieldGroup = "area" | "legal" | "terms" | "est" | "media" | "i18n:original" | "i18n:translation" | "i18n:review";
+export type ListingFieldGroup = "area" | "property" | "legal" | "terms" | "est" | "media" | "i18n:original" | "i18n:translation" | "i18n:review";
 
 export const FIELD_GROUP_ROLES: Record<ListingFieldGroup, readonly Role[]> = {
   area: ["ADMIN", "BROKER"],
+  /** 호실 (properties) link — internal, no re-approval */
+  property: ["ADMIN", "BROKER"],
   legal: ["BROKER"],
   terms: ["BROKER"],
   est: ["BROKER"],
@@ -38,14 +40,23 @@ export function i18nGroupFor(lang: ApiLang): ListingFieldGroup {
  * Given a PATCH body (top-level keys area/legal/terms/est), return the dotted field paths the role may NOT edit.
  * Unknown top-level keys are reported as forbidden too (defence against mass assignment).
  */
-export function forbiddenListingFields(role: Role, patch: Record<string, unknown>): string[] {
+/**
+ * Groups an ADMIN may additionally edit while the listing's imported data awaits the platform review
+ * (listings.importReview = REQUIRED, owner decision 2026-12-04). Audit-logged with before/after.
+ */
+export const IMPORT_REVIEW_ADMIN_GROUPS: readonly ListingFieldGroup[] = ["legal", "terms", "est"];
+
+export function forbiddenListingFields(role: Role, patch: Record<string, unknown>, ctx: { importReviewRequired?: boolean } = {}): string[] {
   const out: string[] = [];
+  const may = (g: ListingFieldGroup) => canEditGroup(role, g) || (role === "ADMIN" && !!ctx.importReviewRequired && IMPORT_REVIEW_ADMIN_GROUPS.includes(g));
   for (const [k, v] of Object.entries(patch)) {
     if (v === undefined) continue;
     if (k === "area") {
       if (!canEditGroup(role, "area")) out.push("area");
+    } else if (k === "property" || k === "propertyId") {
+      if (!canEditGroup(role, "property")) out.push(k);
     } else if (k === "legal" || k === "terms" || k === "est") {
-      if (!canEditGroup(role, k)) {
+      if (!may(k)) {
         const sub = v && typeof v === "object" ? Object.keys(v as object) : [];
         if (sub.length) out.push(...sub.map((s) => `${k}.${s}`));
         else out.push(k);

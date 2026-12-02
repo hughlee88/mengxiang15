@@ -8,6 +8,11 @@
  *  hide     approved         → hidden    ADMIN
  *  unhide   hidden           → approved  ADMIN — legal re-checked
  *
+ * Imports (이전 자료 불러오기, src/server/listings/import.ts):
+ *  - submit / approve: 409 LEGAL_NOT_CONFIRMED while imported (or ADMIN-edited) legal particulars await the broker's
+ *    confirmation (POST …/confirm-legal or a broker save of legal fields)
+ *  - approve / unhide: 409 IMPORT_REVIEW_REQUIRED until ADMIN completes the import review
+ *
  * Edits: a BROKER change to legal/terms/est on a pending/approved/hidden listing sends it to `pending`
  * (the published content must be re-approved). Shared fields (area, Korean intro, media) do not change status.
  */
@@ -25,15 +30,19 @@ interface Rule {
   permission: Action;
   requiresLegal?: boolean;
   requiresReason?: boolean;
+  /** broker must have confirmed imported legal particulars */
+  requiresLegalConfirmed?: boolean;
+  /** ADMIN must have completed the import review */
+  requiresImportReview?: boolean;
 }
 
 export const TRANSITIONS: Record<TransitionAction, Rule> = {
-  submit: { from: ["draft"], to: "pending", permission: "listing:submit" },
+  submit: { from: ["draft"], to: "pending", permission: "listing:submit", requiresLegalConfirmed: true },
   withdraw: { from: ["pending", "approved", "hidden"], to: "draft", permission: "listing:withdraw" },
-  approve: { from: ["pending"], to: "approved", permission: "listing:approve", requiresLegal: true },
+  approve: { from: ["pending"], to: "approved", permission: "listing:approve", requiresLegal: true, requiresLegalConfirmed: true, requiresImportReview: true },
   reject: { from: ["pending"], to: "draft", permission: "listing:reject", requiresReason: true },
   hide: { from: ["approved"], to: "hidden", permission: "listing:hide" },
-  unhide: { from: ["hidden"], to: "approved", permission: "listing:unhide", requiresLegal: true },
+  unhide: { from: ["hidden"], to: "approved", permission: "listing:unhide", requiresLegal: true, requiresImportReview: true },
 };
 
 /** Pure check. Throws ApiError; returns the target status. Ownership is checked separately. */
@@ -41,7 +50,7 @@ export function planTransition(
   role: Role,
   action: TransitionAction,
   from: ListingStatus,
-  ctx: { missing: MissingItem[]; reason?: string | null },
+  ctx: { missing: MissingItem[]; reason?: string | null; legalUnconfirmed?: boolean; importReviewRequired?: boolean },
 ): ListingStatus {
   const rule = TRANSITIONS[action];
   if (!rule) throw new ApiError(400, "UNKNOWN_ACTION", "알 수 없는 동작입니다.");
@@ -51,6 +60,10 @@ export function planTransition(
   if (rule.requiresReason && !ctx.reason?.trim()) throw new ApiError(400, "REASON_REQUIRED", "반려 사유를 입력하세요.");
   if (rule.requiresLegal && ctx.missing.length)
     throw new ApiError(422, "LEGAL_INCOMPLETE", "공개 불가 · 미입력 항목: " + ctx.missing.map((m) => m.label).join(", "), { missing: ctx.missing });
+  if (rule.requiresLegalConfirmed && ctx.legalUnconfirmed)
+    throw new ApiError(409, "LEGAL_NOT_CONFIRMED", "불러온(또는 운영자가 고친) 법정 표시 항목을 공인중개사가 확인해야 합니다.");
+  if (rule.requiresImportReview && ctx.importReviewRequired)
+    throw new ApiError(409, "IMPORT_REVIEW_REQUIRED", "불러온 자료를 운영자가 검토 완료해야 공개할 수 있습니다.");
   return rule.to;
 }
 

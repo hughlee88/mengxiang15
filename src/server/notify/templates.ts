@@ -5,7 +5,7 @@
  * Variables are written `#{name}` (Kakao syntax) and the payload keys are the same Korean names.
  * Payloads never contain customer personal data (WeChat ID, name, phone) — staff open the link (logged) to see it.
  */
-export const TEMPLATE_CODES = ["INQ_NEW_V1", "INQ_ASSIGNED_V1", "INQ_REMIND_V1", "CONTRACT_SUBMITTED_V1", "CONTRACT_REJECTED_V1", "INQ_COMMERCE_V1"] as const;
+export const TEMPLATE_CODES = ["INQ_NEW_V1", "INQ_ASSIGNED_V1", "INQ_REMIND_V1", "CONTRACT_SUBMITTED_V1", "CONTRACT_REJECTED_V1", "INQ_COMMERCE_V1", "LISTING_IMPORT_REVIEW_V1"] as const;
 export type TemplateCode = (typeof TEMPLATE_CODES)[number];
 
 export interface TemplateDef {
@@ -155,6 +155,34 @@ export const TEMPLATES: Record<TemplateCode, TemplateDef> = {
 
 내용을 고친 뒤 다시 제출해 주세요.
 계약 내용 수정: #{링크}
+
+이 메일은 발신 전용입니다.`,
+  },
+  LISTING_IMPORT_REVIEW_V1: {
+    vars: ["물건번호", "중개사무소", "원본물건번호", "불러온범위", "요청시각", "링크"],
+    kakao: `[梦想15分钟] 불러온 자료 검토 요청
+
+이전 매물 자료를 불러온 매물이 승인 요청되었습니다.
+
+- 물건번호: #{물건번호}
+- 중개사무소: #{중개사무소}
+- 불러온 물건번호: #{원본물건번호}
+- 불러온 범위: #{불러온범위}
+- 요청 시각: #{요청시각}
+
+불러온 자료를 검토하고 검토 완료를 누른 뒤 승인해 주세요.
+매물 확인: #{링크}`,
+    emailSubject: "[梦想15分钟] 불러온 자료 검토 요청 (#{물건번호})",
+    emailText: `이전 매물 자료를 불러온 매물이 승인 요청되었습니다.
+
+물건번호: #{물건번호}
+중개사무소: #{중개사무소}
+불러온 물건번호: #{원본물건번호}
+불러온 범위: #{불러온범위}
+요청 시각: #{요청시각}
+
+불러온 자료를 검토하고 검토 완료를 누른 뒤 승인해 주세요.
+매물 확인: #{링크}
 
 이 메일은 발신 전용입니다.`,
   },

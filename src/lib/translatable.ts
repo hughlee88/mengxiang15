@@ -116,13 +116,44 @@ export interface MissingTranslation {
   key: string;
   label: string;
   source: string;
+  /** "stale": a translation exists but was made from another Korean value (`translatedFrom`) — re-translate or confirm */
+  reason?: "missing" | "stale";
+  translatedFrom?: string;
 }
 
 /** Listing fields that need a translation but have none in `fields`. */
 export function missingFieldTranslations(l: ListingTextSource, fields: Record<string, string>): MissingTranslation[] {
   return translatableFields(l)
     .filter((f) => f.needsTranslation && !fields[f.key]?.trim())
-    .map((f) => ({ key: f.key, label: f.label, source: f.source }));
+    .map((f) => ({ key: f.key, label: f.label, source: f.source, reason: "missing" as const }));
+}
+
+/**
+ * listing_i18n.field_sources: the Korean value each `fields` translation was made from. Known keys, string values only.
+ */
+export function cleanFieldSources(v: unknown): Record<string, string> {
+  const o: Record<string, string> = {};
+  if (!v || typeof v !== "object" || Array.isArray(v)) return o;
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) if (TRANSLATABLE_KEYS.includes(k) && typeof x === "string") o[k] = x;
+  return o;
+}
+
+/**
+ * Translated fields whose Korean source changed since the translation was made (per-field staleness). Keys without a
+ * recorded source (legacy rows) are not checked. Counted as missing for publishing (422 TRANSLATION_INCOMPLETE).
+ */
+export function staleFieldTranslations(l: ListingTextSource, fields: Record<string, string>, sources: Record<string, string>): MissingTranslation[] {
+  return translatableFields(l)
+    .filter((f) => f.needsTranslation && fields[f.key]?.trim() && sources[f.key] !== undefined && sources[f.key] !== f.source)
+    .map((f) => ({ key: f.key, label: f.label, source: f.source, reason: "stale" as const, translatedFrom: sources[f.key] }));
+}
+
+/** Sources to record for `keys` = the listing's current Korean values (keys without a value are omitted). */
+export function fieldSourcesFor(l: ListingTextSource, keys: Iterable<string>): Record<string, string> {
+  const snap = textSourceSnapshot(l);
+  const o: Record<string, string> = {};
+  for (const k of keys) if (snap[k] !== undefined) o[k] = snap[k];
+  return o;
 }
 
 const OFFICE_LABEL: Record<OfficeTextKey, string> = { name: "중개사무소 명칭", addr: "사무소 소재지", brokerName: "개업공인중개사 성명" };

@@ -186,6 +186,23 @@ export async function notifyContractSubmitted(db: DbLike, x: { inquiryId: string
   });
 }
 
+/** 불러온 자료로 채운 매물의 승인 요청 → ADMIN users (import review needed before approval) */
+export async function notifyListingImportReview(
+  db: DbLike,
+  x: { listingId: string; listingNo: string; officeName: string; sourceListingNo: string; scope: "unit" | "building"; at: Date },
+) {
+  return enqueue(db, {
+    template: "LISTING_IMPORT_REVIEW_V1",
+    recipients: await adminRecipients(db),
+    payload: {
+      물건번호: x.listingNo, 중개사무소: x.officeName || "-", 원본물건번호: x.sourceListingNo || "-",
+      불러온범위: x.scope === "building" ? "같은 건물 다른 호실" : "같은 호실", 요청시각: formatKst(x.at), 링크: staffLink(`/admin/listings/${x.listingId}`),
+    },
+    related: { type: "listing", id: x.listingId },
+    eventKey: x.at.toISOString(),
+  });
+}
+
 /** 계약 내용 반려 → the submitting broker + the office's other brokers */
 export async function notifyContractRejected(db: DbLike, x: { inquiryId: string; submissionId: string; listingNo: string; officeId: string; submittedBy: string; reason: string; at: Date }) {
   const recipients = [...(await userRecipient(db, x.submittedBy)), ...(await officeBrokerRecipients(db, x.officeId))];

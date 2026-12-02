@@ -12,6 +12,8 @@ import { hash } from "@node-rs/argon2";
 import { PrismaClient, type Prisma } from "../src/server/db/generated/client";
 import { probeFile } from "../src/server/media/probe";
 import { nextListingNo } from "../src/server/listings/number";
+import { cleanPropertyInput, propertyKeys } from "../src/lib/property-key";
+import { fieldSourcesFor } from "../src/lib/translatable";
 import { nextStoreCode } from "../src/server/stores/code";
 import { makePhotoThumb } from "../src/server/media/thumb";
 import { seedContent } from "./seed-content";
@@ -36,6 +38,18 @@ const STORE3_ID = "seed_store_3";
 /** demo customer's browser (m15_vid cookie format v + 32 hex) */
 const DEMO_VISITOR = "v00000000000000000000000000000d01";
 const INQUIRY_ID = "seed_inq_1";
+const OFFICE2_ID = "seed_office_2";
+
+/**
+ * 호실 (properties) of the seed listings (2026-12-04 이전 자료 불러오기). Sample addresses. seed_r1's unit also has an
+ * older hidden listing of another office (seed_r1_prev) to demonstrate the unit history / import.
+ */
+const SEED_PROPERTIES: Record<string, { sigungu: string; addrBase: string; buildingName: string; dong?: string; ho: string }> = {
+  seed_prop_r1: { sigungu: "제주시", addrBase: "노형동 900-1", buildingName: "모드니하우스(예시)", ho: "601" },
+  seed_prop_r2: { sigungu: "제주시", addrBase: "노형동 900-2", buildingName: "노형원룸(예시)", ho: "301" },
+  seed_prop_r3: { sigungu: "제주시", addrBase: "연동 200-1", buildingName: "연동투룸(예시)", ho: "901" },
+  seed_prop_r4: { sigungu: "제주시", addrBase: "도두동 300-1", buildingName: "도두원룸(예시)", ho: "501" },
+};
 
 type Cat = "main" | "room" | "living" | "view" | "items" | "defects" | "exterior" | "mapWide" | "mapDetail";
 type SeedMedia = { cat: Cat; file: string; lv?: "severe" | "moderate" | "minor"; note?: string };
@@ -46,7 +60,13 @@ interface SeedListing {
   sec?: "rent" | "estate";
   ptype?: "apt" | "house" | "officetel" | "shop" | "land";
   est?: Record<string, string | number>;
-  status: "approved" | "pending";
+  status: "approved" | "pending" | "hidden";
+  /** default OFFICE_ID */
+  office?: string;
+  /** 호실 (properties) — key of SEED_PROPERTIES */
+  property?: string;
+  /** days before now of the (first) approval; default: minutes ago */
+  approvedDaysAgo?: number;
   area: "nohyeong" | "yeon" | "other" | null;
   /** broker's Korean original (listing_i18n ko row, source=original — stays draft; public ko uses it directly) */
   ko: { title: string; desc: string; tags: string[] };
@@ -61,7 +81,7 @@ interface SeedListing {
 // zh-CN translations live in listing_i18n.fields and are published with the zh-CN text.
 const LISTINGS: SeedListing[] = [
   {
-    id: "seed_r1", status: "approved", area: "nohyeong",
+    id: "seed_r1", property: "seed_prop_r1", status: "approved", area: "nohyeong",
     ko: { title: "노형동 풀옵션 원룸(분리형)", desc: "조용한 분리형 원룸입니다. 침실과 거실이 분리되어 있고 주방에서 요리할 수 있습니다. 1층에 편의점이 있고 드림타워까지 걸어서 약 8분입니다.", tags: ["드림타워 도보 8분", "취사 가능", "세탁기"] },
     zh: { title: "老衡洞 精装一居室", desc: "安静的精装一居室，卧室和客厅分开，厨房可做饭。楼下有便利店，步行到梦想大厦约 8 分钟。", tags: ["步行8分钟到梦想大厦", "可做饭", "洗衣机"] },
     zhFields: { addr: "济州市 老衡洞（示例）", mgmtItems: "水费、网络", floor: "6楼", moveIn: "12月1日起", parking: "1辆" },
@@ -72,7 +92,7 @@ const LISTINGS: SeedListing[] = [
     ],
   },
   {
-    id: "seed_r2", status: "approved", area: "nohyeong",
+    id: "seed_r2", property: "seed_prop_r2", status: "approved", area: "nohyeong",
     ko: { title: "노형동 조용한 원룸", desc: "혼자 살기 좋은 원룸으로 욕실이 따로 있고 드림타워와 가장 가깝습니다. 주변에 식당과 마트가 많습니다.", tags: ["드림타워 도보 6분", "개별 욕실"] },
     zh: { title: "老衡洞 安静单间", desc: "一个人住刚刚好的单间，独立卫浴，离梦想大厦最近。附近餐厅和超市多。", tags: ["步行6分钟到梦想大厦", "独立卫浴"] },
     zhFields: { addr: "济州市 老衡洞（示例）", mgmtItems: "水费", floor: "3楼", moveIn: "随时", parking: "无" },
@@ -80,7 +100,7 @@ const LISTINGS: SeedListing[] = [
     media: [{ cat: "main", file: "r2.mp4" }, { cat: "room", file: "r2-1.jpg" }, { cat: "living", file: "r2-2.jpg" }, { cat: "view", file: "r2-3.jpg" }, { cat: "items", file: "r2-2.jpg" }],
   },
   {
-    id: "seed_r3", status: "approved", area: "yeon",
+    id: "seed_r3", property: "seed_prop_r3", status: "approved", area: "yeon",
     ko: { title: "연동 투룸 아파트", desc: "친구나 가족이 함께 살기 좋은 투룸입니다. 방 2개와 거실, 엘리베이터가 있습니다. 연동 상권에 식당이 많습니다.", tags: ["2~3인 적합", "엘리베이터", "취사 가능"] },
     zh: { title: "莲洞 两居室公寓", desc: "朋友或家人一起住的两居室，两间卧室加客厅，带电梯。莲洞商圈餐厅多。", tags: ["适合2–3人", "有电梯", "可做饭"] },
     zhFields: { addr: "济州市 莲洞（示例）", mgmtItems: "水费、网络、公共电费", floor: "9楼", moveIn: "12月10日起", parking: "1辆" },
@@ -88,7 +108,7 @@ const LISTINGS: SeedListing[] = [
     media: [{ cat: "main", file: "r3.mp4" }, { cat: "room", file: "r3-1.jpg" }, { cat: "living", file: "r3-2.jpg" }, { cat: "view", file: "r3-3.jpg" }, { cat: "items", file: "r3-2.jpg" }],
   },
   {
-    id: "seed_r4", status: "approved", area: "other",
+    id: "seed_r4", property: "seed_prop_r4", status: "approved", area: "other",
     ko: { title: "도두동 햇살 좋은 원룸", desc: "남향 원룸으로 낮에 햇빛이 잘 듭니다. 건물 앞에 버스 정류장이 있어 공항과 시내 가기 편합니다.", tags: ["남향", "버스 정류장 근처"] },
     zh: { title: "道头洞 阳光单间", desc: "朝南单间，白天阳光好。公交站在楼下，去机场和市区都方便。", tags: ["朝南", "近公交"] },
     zhFields: { addr: "济州市 道头洞（示例）", mgmtItems: "水费、网络", floor: "5楼", moveIn: "随时", parking: "无" },
@@ -122,6 +142,15 @@ const LISTINGS: SeedListing[] = [
     est: { lot: "예시 123-4 (1필지)", zoning: "자연녹지지역 (예시)", km: 12, min: 20 },
     legal: { addr: "제주시 (예시 지번)", areaM2: "1650", objType: "LAND", dealType: "SALE", sale: BigInt(800_000_000) },
     media: [{ cat: "main", file: "l1.mp4" }, { cat: "exterior", file: "l1-1.jpg" }, { cat: "mapWide", file: "map-wide.jpg" }, { cat: "mapDetail", file: "map-detail.jpg" }],
+  },
+  {
+    // earlier listing of seed_r1's unit by ANOTHER office, approved last year and now hidden (unit history / import demo)
+    id: "seed_r1_prev", office: OFFICE2_ID, property: "seed_prop_r1", status: "hidden", approvedDaysAgo: 400, area: "nohyeong",
+    ko: { title: "노형동 풀옵션 원룸(분리형)", desc: "조용한 분리형 원룸입니다. 침실과 거실이 분리되어 있고 주방에서 요리할 수 있습니다. 1층에 편의점이 있고 드림타워까지 걸어서 약 8분입니다.", tags: ["드림타워 도보 8분", "취사 가능", "세탁기"] },
+    zh: { title: "老衡洞 精装一居室", desc: "安静的精装一居室，卧室和客厅分开，厨房可做饭。楼下有便利店，步行到梦想大厦约 8 分钟。", tags: ["步行8分钟到梦想大厦", "可做饭", "洗衣机"] },
+    zhFields: { addr: "济州市 老衡洞（示例）", mgmtItems: "水费、网络", floor: "6楼", moveIn: "随时", parking: "1辆" },
+    legal: { addr: "제주시 노형동 (예시)", areaM2: "33", objType: "MULTI_HOUSEHOLD", dealType: "MONTHLY", deposit: BigInt(1000000), rent: BigInt(800000), mgmtFee: BigInt(70000), mgmtItems: "수도, 인터넷", floorsTotal: 8, floor: "6층", approvalDate: new Date("2016-05-20"), direction: "S", rooms: 1, baths: 1, moveIn: "즉시 입주", parking: "1대", minMonths: 1, maxPeople: 2, extraOk: true, extraFee: BigInt(150000), penalty: BigInt(300000) },
+    media: [{ cat: "main", file: "r1.mp4" }, { cat: "room", file: "r1-1.jpg" }, { cat: "living", file: "r1-2.jpg" }, { cat: "defects", file: "r1-3.jpg", lv: "minor", note: "窗框有轻微划痕" }],
   },
 ];
 
@@ -170,6 +199,10 @@ async function main() {
   const officeZh = { name: "梦想公认中介事务所（示例）", addr: "济州市 老衡洞（示例地址）", brokerName: "金例示", source: "human" as const, reviewStatus: "published" as const, reviewedBy: admin.id, reviewedAt: new Date(), sourceChangedAt: null };
   await db.officeI18n.upsert({ where: { officeId_lang: { officeId: OFFICE_ID, lang: "zh_CN" } }, create: { officeId: OFFICE_ID, lang: "zh_CN", ...officeZh }, update: officeZh });
   const broker1 = await upsertStaff("broker1@m15.local", "BROKER", "중개사 대표(개발)", { officeId: OFFICE_ID }, pwHash, "010-0000-2001");
+  // second office (unit-history demo: seed_r1_prev). No zh-CN office translation (its listing is hidden).
+  const office2 = { name: "한라 공인중개사사무소 (예시)", addr: "제주시 연동 (예시 주소)", tel: "064-000-0002", regNo: "50110-2026-00002", brokerName: "박예시" };
+  await db.brokerOffice.upsert({ where: { id: OFFICE2_ID }, create: { id: OFFICE2_ID, ...office2 }, update: office2 });
+  await upsertStaff("broker3@m15.local", "BROKER", "다른 사무소 중개사(개발)", { officeId: OFFICE2_ID }, pwHash, "010-0000-2003");
   await upsertStaff("broker2@m15.local", "BROKER", "중개사 직원(개발)", { officeId: OFFICE_ID }, pwHash);
   const interp1 = await upsertStaff("interp1@m15.local", "INTERPRETER", "통역원1(개발)", {}, pwHash, "010-0000-3001");
   const interp2 = await upsertStaff("interp2@m15.local", "INTERPRETER", "통역원2(개발)", {}, pwHash);
@@ -194,14 +227,24 @@ async function main() {
   // contract submissions reference listings (RESTRICT); raw assets cascade with the listing (files under storage/raw are left)
   await db.contractSubmission.deleteMany({ where: { listingId: { in: seedIds } } });
   await db.listing.deleteMany({ where: { id: { in: seedIds } } });
+  for (const [id, p] of Object.entries(SEED_PROPERTIES)) {
+    const clean = cleanPropertyInput(p);
+    const keys = propertyKeys(clean);
+    const exists = await db.property.findUnique({ where: { id }, select: { id: true } });
+    if (exists) await db.property.update({ where: { id }, data: { sido: clean.sido, sigungu: clean.sigungu, addrBase: clean.addrBase, buildingName: clean.buildingName, dong: clean.dong, ho: clean.ho } });
+    else await db.property.create({ data: { id, ...clean, normalizedKey: keys.normalizedKey, buildingKey: keys.buildingKey, createdBy: broker1.id } });
+  }
   const now = Date.now();
   for (const [i, s] of LISTINGS.entries()) {
-    const approved = s.status === "approved";
+    const approved = s.status === "approved" || s.status === "hidden";
+    const approvedAt = s.approvedDaysAgo ? new Date(now - s.approvedDaysAgo * 86_400_000) : new Date(now - i * 60_000);
     await db.listing.create({
       data: {
         ...s.legal, id: s.id, listingNo: prevNo.get(s.id) ?? (await nextListingNo(db, s.sec ?? "rent")), sec: s.sec ?? "rent", ptype: s.ptype ?? null, est: s.est ?? undefined,
-        area: s.area, officeId: OFFICE_ID, status: s.status, createdBy: broker1.id, updatedBy: broker1.id,
-        submittedAt: new Date(now - 86_400_000), approvedAt: approved ? new Date(now - i * 60_000) : null, approvedBy: approved ? admin.id : null,
+        area: s.area, officeId: s.office ?? OFFICE_ID, status: s.status, createdBy: broker1.id, updatedBy: broker1.id, propertyId: s.property ?? null,
+        submittedAt: new Date((s.approvedDaysAgo ? approvedAt.getTime() : now) - 86_400_000), approvedAt: approved ? approvedAt : null, approvedBy: approved ? admin.id : null,
+        firstApprovedAt: approved ? approvedAt : null, hiddenAt: s.status === "hidden" ? new Date(now - 30 * 86_400_000) : null,
+        createdAt: s.approvedDaysAgo ? new Date(approvedAt.getTime() - 2 * 86_400_000) : undefined,
       },
     });
     // ko = broker's original (source=original, stays draft — public ko shows it once the listing is approved)
@@ -209,6 +252,8 @@ async function main() {
     await db.listingI18n.create({
       data: {
         listingId: s.id, lang: "zh_CN", ...s.zh, fields: s.zhFields, source: "human",
+        // the translations were made from these Korean values (per-field staleness)
+        fieldSources: fieldSourcesFor({ sec: s.sec ?? "rent", ptype: s.ptype ?? null, legal: s.legal as never, est: s.est ?? {} }, Object.keys(s.zhFields)),
         reviewStatus: approved ? "published" : "draft", reviewedBy: approved ? admin.id : null, reviewedAt: approved ? new Date() : null,
       },
     });
@@ -234,6 +279,9 @@ async function main() {
       });
     }
   }
+
+  // the latest approved listing is the unit's own record (re-listing suggests it first)
+  for (const l of LISTINGS) if (l.property && l.status === "approved") await db.property.update({ where: { id: l.property }, data: { masterListingId: l.id } });
 
   // One inquiry on seed_r1, attributed to seed_store_1 (single QR scan → AUTO_SINGLE), interpreter assigned, consult
   // started. Used to exercise the contract-submission flow (POST /api/inquiries/seed_inq_1/contract-submission).

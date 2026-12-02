@@ -1,6 +1,7 @@
 import { defaultLegalFor, LEGAL_FIELDS, type ListingStatus } from "@/lib/listing-fields";
 import { fallbackOrder, toDbLang, type ApiLang } from "@/lib/lang";
-import { cleanFields, snapshotsDiffer, textSourceSnapshot } from "@/lib/translatable";
+import { cleanFields, cleanFieldSources, snapshotsDiffer, textSourceSnapshot } from "@/lib/translatable";
+import { SIBLING_UNIT_FLAG } from "@/lib/listing-fields";
 import { writeAudit } from "../audit";
 import { ApiError, forbidden, notFound } from "../errors";
 import { getDb, Prisma, type Tx } from "../db";
@@ -8,13 +9,16 @@ import { canEditGroup, forbiddenListingFields, i18nGroupFor, type ListingFieldGr
 import { assertListingAccess, listingScope, type Actor } from "../rbac/ownership";
 import { can } from "../rbac/permissions";
 import { getSetting } from "../settings";
-import { getStorage } from "../storage";
 import { mediaFileKeys } from "../media/keys";
-import { legalOf, listingInclude, missingFor, toPublicListing, toPublicListingCard, toStaffListing, toStaffListingRow, translationMissingFor, type ListingFull } from "./serialize";
+import { deleteUnreferencedKeys } from "../media/refs";
+import { legalOf, legalUnconfirmed, listingInclude, missingFor, toPublicListing, toPublicListingCard, toStaffListing, toStaffListingRow, translationMissingFor, type ListingFull } from "./serialize";
 import { planTransition, statusAfterEdit, type TransitionAction } from "./status";
 import { nextListingNo, parseListingNo } from "./number";
 import { enqueueTranslation, scheduleTranslationRun } from "../translate/jobs";
 import { i18nPutSchema, listingCreateSchema, listingPatchSchema, parseEst, type ListingPatch } from "./validate";
+import { importReviewAfterBrokerEdit } from "./import";
+import { findOrCreateProperty, propertySuggestions } from "../properties/service";
+import { notifyListingImportReview } from "../notify/service";
 import type { z } from "zod";
 
 async function load(id: string): Promise<ListingFull | null> {
@@ -25,6 +29,7 @@ async function load(id: string): Promise<ListingFull | null> {
 function patchToData(patch: ListingPatch, current: { ptype: ListingFull["ptype"]; sec: ListingFull["sec"]; est: unknown }) {
   const data: Prisma.ListingUncheckedUpdateInput = {};
   const groups: ListingFieldGroup[] = [];
+  if (patch.property !== undefined || patch.propertyId !== undefined) groups.push("property");
   if (patch.area !== undefined) {
     // rent: required tab filter (老衡洞 / 莲洞 / 其他); estate: optional filter of the 房产 tab
     data.area = patch.area;
@@ -54,6 +59,19 @@ function patchToData(patch: ListingPatch, current: { ptype: ListingFull["ptype"]
     groups.push("est");
   }
   return { data, groups };
+}
+
+/** property / propertyId of a patch → listings.property_id (find-or-create by normalized address). undefined = untouched. */
+async function resolvePropertyId(tx: Tx, actorId: string, patch: ListingPatch): Promise<string | null | undefined> {
+  if (patch.property !== undefined && patch.propertyId !== undefined) throw new ApiError(400, "VALIDATION", "property와 propertyId 중 하나만 보내세요.");
+  if (patch.propertyId !== undefined) {
+    if (patch.propertyId === null) return null;
+    const p = await tx.property.findUnique({ where: { id: patch.propertyId }, select: { id: true } });
+    if (!p) throw new ApiError(404, "PROPERTY_NOT_FOUND", "호실을 찾을 수 없습니다.");
+    return p.id;
+  }
+  if (patch.property !== undefined) return patch.property === null ? null : (await findOrCreateProperty(tx, actorId, patch.property)).id;
+  return undefined;
 }
 
 /**
@@ -130,7 +148,12 @@ export async function listListings(actor: Actor, q: { sec?: "rent" | "estate"; s
 export async function getListing(actor: Actor, id: string) {
   const l = await load(id);
   assertListingAccess(actor, l, "read");
-  return toStaffListing(l!, actor.role);
+  return withSuggestions(actor, l!);
+}
+
+/** staff detail + propertySuggestions (earlier listings of this unit / building to import from; BROKER / ADMIN) */
+async function withSuggestions(actor: Actor, l: ListingFull) {
+  return { ...toStaffListing(l, actor.role), propertySuggestions: await propertySuggestions(actor, l) };
 }
 
 /** GET /api/listings/by-no/:listingNo — same access rules as getListing (404 when not visible). */
@@ -139,7 +162,7 @@ export async function getListingByNo(actor: Actor, listingNo: string) {
   if (parsed) {
     const l = await getDb().listing.findUnique({ where: { listingNo: parsed.listingNo }, include: listingInclude });
     assertListingAccess(actor, l, "read");
-    return toStaffListing(l!, actor.role);
+    return withSuggestions(actor, l!);
   }
   // 숫자만 입력한 경우(예: "9", "00009"): 임대(R)·부동산(E) 중 이 사용자가 볼 수 있는 것을 찾는다.
   const digits = /^\s*0*(\d{1,9})\s*$/.exec(listingNo ?? "");
@@ -162,7 +185,7 @@ export async function getListingByNo(actor: Actor, listingNo: string) {
       candidates: visible.map((x) => x.listingNo),
     });
   }
-  return toStaffListing(visible[0]!, actor.role);
+  return withSuggestions(actor, visible[0]!);
 }
 
 export async function createListing(actor: Actor, body: unknown, ip: string) {
@@ -185,6 +208,8 @@ export async function createListing(actor: Actor, body: unknown, ip: string) {
         if (n >= max) throw new ApiError(409, "RENT_LIMIT", `임대 매물은 최대 ${max}건까지 등록할 수 있습니다.`, { max, count: n });
       }
       const { data } = patchToData(patch, { ptype, sec, est: {} });
+      const propertyId = await resolvePropertyId(tx, actor.id, patch);
+      if (propertyId !== undefined) data.propertyId = propertyId;
       const defaults = defaultLegalFor(sec, ptype);
       const listingNo = await nextListingNo(tx, sec);
       const l = await tx.listing.create({
@@ -193,6 +218,7 @@ export async function createListing(actor: Actor, body: unknown, ip: string) {
           dealType: defaults.dealType,
           area: sec === "rent" ? "nohyeong" : null,
           ...(data as Prisma.ListingUncheckedCreateInput),
+          ...(patch.legal && Object.keys(patch.legal).length ? { legalConfirmedAt: new Date() } : {}),
           listingNo,
           sec,
           ptype,
@@ -217,11 +243,13 @@ export async function updateListing(actor: Actor, id: string, body: unknown, ip:
   const l = await load(id);
   assertListingAccess(actor, l, "write");
   const raw = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
-  const denied = forbiddenListingFields(actor.role, raw);
+  // ADMIN may also edit legal / terms / est while imported data awaits the platform review (owner decision 2026-12-04)
+  const reviewEdit = actor.role === "ADMIN" && l!.importReview === "REQUIRED";
+  const denied = forbiddenListingFields(actor.role, raw, { importReviewRequired: reviewEdit });
   if (denied.length) throw forbidden("이 항목은 수정할 수 없습니다.", { fields: denied });
   const patch = listingPatchSchema.parse(raw);
   const { data, groups } = patchToData(patch, l!);
-  if (!groups.length) return toStaffListing(l!, actor.role);
+  if (!groups.length) return getListing(actor, id);
   const nextStatus = statusAfterEdit(actor.role, l!.status, groups);
   if (nextStatus !== l!.status) {
     data.status = nextStatus;
@@ -229,9 +257,17 @@ export async function updateListing(actor: Actor, id: string, body: unknown, ip:
     data.approvedAt = null;
     data.approvedBy = null;
   }
+  const now = new Date();
+  const legalTouched = groups.includes("legal") || groups.includes("est");
+  if (actor.role === "BROKER" && groups.includes("legal")) data.legalConfirmedAt = now; // any broker save of legal fields = confirmation
+  // ADMIN changed legal particulars during the import review → the broker (legally responsible) confirms again
+  if (actor.role === "ADMIN" && legalTouched) Object.assign(data, { legalImportedAt: now, legalConfirmedAt: null });
+  for (const g of groups) if (g === "legal" || g === "est" || g === "terms") Object.assign(data, importReviewAfterBrokerEdit(actor, l!, g));
   data.updatedBy = actor.id;
   const db = getDb();
   const queued = await db.$transaction(async (tx) => {
+    const propertyId = await resolvePropertyId(tx, actor.id, patch);
+    if (propertyId !== undefined) data.propertyId = propertyId;
     const updated = await tx.listing.update({ where: { id }, data });
     let queued = 0;
     if (snapshotsDiffer(sourceSnapshotOf(l!), sourceSnapshotOf(updated))) {
@@ -240,7 +276,7 @@ export async function updateListing(actor: Actor, id: string, body: unknown, ip:
     }
     await writeAudit(tx, {
       actor,
-      action: nextStatus !== l!.status ? "listing.edit.reapproval" : "listing.edit",
+      action: reviewEdit && (legalTouched || groups.includes("terms")) ? "listing.edit.import_review" : nextStatus !== l!.status ? "listing.edit.reapproval" : "listing.edit",
       targetType: "listing",
       targetId: id,
       before: pick(l!, data),
@@ -265,10 +301,9 @@ export async function deleteListing(actor: Actor, id: string, ip: string) {
     await tx.listing.delete({ where: { id } });
     await writeAudit(tx, { actor, action: "listing.delete", targetType: "listing", targetId: id, before: { ...l!, media: l!.media.map((m) => m.storageKey), rawAssets: raw }, ip });
   });
-  const storage = getStorage();
-  // served file, thumbnail and kept original upload (raw/… originals are removed below with their raw_assets rows)
-  for (const m of l!.media) for (const k of mediaFileKeys(m)) await storage.delete(k).catch(() => {});
-  for (const r of raw) await storage.delete(r.storageKey).catch(() => {});
+  // served file, thumbnail and kept original upload, and the raw originals (rows are gone now). Objects still referenced
+  // by media of another listing (이전 자료 불러오기 shares files) are kept.
+  await deleteUnreferencedKeys([...l!.media.flatMap((m) => mediaFileKeys(m)), ...raw.map((r) => r.storageKey)]);
   return { id, deleted: true };
 }
 
@@ -276,11 +311,14 @@ export async function transitionListing(actor: Actor, id: string, action: Transi
   const l = await load(id);
   // read access first (404 for other offices), then write ownership for brokers
   assertListingAccess(actor, l, actor.role === "ADMIN" ? "read" : "write");
-  const to = planTransition(actor.role, action, l!.status, { missing: missingFor(l!), reason });
+  const to = planTransition(actor.role, action, l!.status, {
+    missing: missingFor(l!), reason, legalUnconfirmed: legalUnconfirmed(l!), importReviewRequired: l!.importReview === "REQUIRED",
+  });
   const now = new Date();
   const data: Prisma.ListingUncheckedUpdateInput = { status: to, updatedBy: actor.id };
+  const publish = action === "approve" || action === "unhide";
   if (action === "submit") Object.assign(data, { submittedAt: now, rejectReason: null });
-  if (action === "approve" || action === "unhide") Object.assign(data, { approvedAt: now, approvedBy: actor.id, hiddenAt: null, rejectReason: null });
+  if (publish) Object.assign(data, { approvedAt: now, approvedBy: actor.id, hiddenAt: null, rejectReason: null, ...(l!.firstApprovedAt ? {} : { firstApprovedAt: now }) });
   if (action === "reject") Object.assign(data, { rejectReason: reason!.trim(), approvedAt: null, approvedBy: null });
   if (action === "hide") Object.assign(data, { hiddenAt: now });
   if (action === "withdraw") Object.assign(data, { approvedAt: null, approvedBy: null });
@@ -290,6 +328,16 @@ export async function transitionListing(actor: Actor, id: string, action: Transi
     const r = await tx.listing.updateMany({ where: { id, status: l!.status }, data: data as Prisma.ListingUncheckedUpdateManyInput });
     if (r.count !== 1) throw new ApiError(409, "STATUS_CHANGED", "다른 사용자가 상태를 먼저 바꿨습니다. 새로고침 후 다시 시도하세요.");
     await writeAudit(tx, { actor, action: `listing.${action}`, targetType: "listing", targetId: id, before: { status: l!.status }, after: { status: to, reason: reason ?? null }, ip });
+    if (publish) {
+      // the published listing becomes the unit's own record for future re-listing; reviewed imports lose their import flags
+      if (l!.propertyId) await tx.property.update({ where: { id: l!.propertyId }, data: { masterListingId: id } });
+      await tx.media.updateMany({ where: { listingId: id, flag: SIBLING_UNIT_FLAG }, data: { flag: null } });
+    }
+    if (action === "submit" && l!.importReview === "REQUIRED")
+      await notifyListingImportReview(tx, {
+        listingId: id, listingNo: l!.listingNo, officeName: l!.office.name, sourceListingNo: l!.importedFrom?.listingNo ?? "",
+        scope: l!.importScope === "building" ? "building" : "unit", at: now,
+      });
   });
   return getListing(actor, id);
 }
@@ -311,6 +359,18 @@ export async function putListingI18n(actor: Actor, id: string, lang: ApiLang, bo
     throw new ApiError(400, "FIELDS_NOT_ALLOWED", "한국어 원문에는 번역 항목(fields)이 없습니다. 법정 표시 항목은 매물 정보에서 수정하세요.");
   const prevFields = cleanFields(existing?.fields);
   const fields = lang === "ko" ? {} : input.fields !== undefined ? cleanFields(input.fields) : prevFields;
+  if (lang === "ko" && input.confirmFields?.length) throw new ApiError(400, "FIELDS_NOT_ALLOWED", "한국어 원문에는 번역 항목이 없습니다.");
+  // per-field sources: a changed (or new) translation, or one the translator confirms, now corresponds to the current
+  // Korean value; unchanged ones keep the value they were made from (→ still stale if the Korean changed)
+  const currentSnap = sourceSnapshotOf(l!);
+  const prevSources = cleanFieldSources(existing?.fieldSources);
+  const confirm = new Set(input.confirmFields ?? []);
+  const fieldSources: Record<string, string> = {};
+  for (const [k, v] of Object.entries(fields)) {
+    const refresh = prevFields[k] !== v || confirm.has(k) || prevSources[k] === undefined;
+    const src = refresh ? currentSnap[k] : prevSources[k];
+    if (src !== undefined) fieldSources[k] = src;
+  }
   const textChanged =
     !existing || existing.title !== input.title || existing.desc !== input.desc || existing.tags.join("\u0000") !== input.tags.join("\u0000");
   const contentChanged = textChanged || JSON.stringify(Object.entries(prevFields).sort()) !== JSON.stringify(Object.entries(fields).sort());
@@ -322,7 +382,7 @@ export async function putListingI18n(actor: Actor, id: string, lang: ApiLang, bo
   if (reviewStatus === "published" && !input.title.trim()) throw new ApiError(400, "TITLE_REQUIRED", "제목 없이 공개할 수 없습니다.");
   if (reviewStatus === "published" && lang !== "ko") {
     // every Korean free-text value (listing legal/est + office name/addr/brokerName) needs a translation first
-    const missing = translationMissingFor(l!, lang, fields);
+    const missing = translationMissingFor(l!, lang, fields, fieldSources);
     if (missing.length)
       throw new ApiError(422, "TRANSLATION_INCOMPLETE", "번역되지 않은 항목이 있어 공개할 수 없습니다: " + missing.map((m) => m.label).join(", "), { lang, missing });
   }
@@ -332,6 +392,7 @@ export async function putListingI18n(actor: Actor, id: string, lang: ApiLang, bo
     desc: input.desc,
     tags: input.tags,
     fields,
+    ...(lang !== "ko" ? { fieldSources } : {}),
     source,
     reviewStatus,
     updatedBy: actor.id,
@@ -347,6 +408,10 @@ export async function putListingI18n(actor: Actor, id: string, lang: ApiLang, bo
       update: data,
     });
     if (lang === "ko" && existing && textChanged) await markTranslationsStale(tx, id);
+    if (lang === "ko" && textChanged) {
+      const back = importReviewAfterBrokerEdit(actor, l!, "text");
+      if (back.importReview) await tx.listing.update({ where: { id }, data: back });
+    }
     await writeAudit(tx, { actor, action: "listing.i18n", targetType: "listing", targetId: id, before: existing, after: row, ip });
     // Korean original saved → machine drafts for zh-CN / en (autoTranslate flag)
     return lang === "ko" && textChanged ? enqueueTranslation(tx, "listing", id) : 0;

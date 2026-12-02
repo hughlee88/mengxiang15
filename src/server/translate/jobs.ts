@@ -5,7 +5,7 @@
  */
 import { after } from "next/server";
 import { fromDbLang, toDbLang } from "@/lib/lang";
-import { cleanFields, hasHangul, type OfficeText } from "@/lib/translatable";
+import { cleanFields, cleanFieldSources, fieldSourcesFor, hasHangul, type OfficeText } from "@/lib/translatable";
 import { CONTENT_TYPES, type ContentType } from "@/lib/content-fields";
 import { cleanExtra } from "../content/i18n";
 import { getDb, Prisma, type Db, type Tx } from "../db";
@@ -152,7 +152,8 @@ async function translateListing(db: Db, listingId: string, lang: MtTargetLang, d
   const l = await db.listing.findUnique({ where: { id: listingId }, include: { i18n: true } });
   if (!l) throw new TargetMissing(`listing ${listingId}`);
   const ko = l.i18n.find((r) => r.lang === "ko") ?? null;
-  const src = listingMtSource(ko, { sec: l.sec, ptype: l.ptype, legal: legalOf(l), est: (l.est as Record<string, unknown> | null) ?? {} });
+  const textSource = { sec: l.sec, ptype: l.ptype, legal: legalOf(l), est: (l.est as Record<string, unknown> | null) ?? {} };
+  const src = listingMtSource(ko, textSource);
   if (isEmptyListingSource(src)) return;
   const flat = flattenListingSource(src);
   const out = flat.rebuild(await translator.translate({ texts: flat.texts, from: "ko", to: lang }));
@@ -171,8 +172,10 @@ async function translateListing(db: Db, listingId: string, lang: MtTargetLang, d
     }
     // keep translations of keys the machine did not produce (e.g. values without Hangul typed by a human earlier)
     const fields = { ...cleanFields(existing?.fields), ...out.fields };
+    // per-field sources: machine fields were made from the Korean values read at the start of this job
+    const fieldSources = { ...cleanFieldSources(existing?.fieldSources), ...fieldSourcesFor(textSource, Object.keys(out.fields)) };
     const data = {
-      title: out.title, desc: out.desc, tags: out.tags, fields, source: "machine" as const, reviewStatus: "draft" as const,
+      title: out.title, desc: out.desc, tags: out.tags, fields, fieldSources, source: "machine" as const, reviewStatus: "draft" as const,
       reviewedBy: null, reviewedAt: null, sourceChangedAt: null, machineSuggestion: Prisma.DbNull, updatedBy: null,
     };
     if (decision === "create") await tx.listingI18n.create({ data: { listingId, lang: dbLang, ...data } });

@@ -399,7 +399,12 @@ export async function putContentI18n(actor: Actor, type: ContentType, id: string
  */
 export async function approvalQueue(actor: Actor, db: Db = getDb()) {
   if (!can(actor.role, "content:approve") || !can(actor.role, "listing:approve")) throw forbidden();
-  const items: { type: ContentType | "LISTING"; id: string; ref: string | null; titleKo: string | null; status: string; submittedAt: string | null; owner: { kind: string; id: string | null; name: string | null }; missingCount: number; url: string }[] = [];
+  const items: {
+    type: ContentType | "LISTING"; id: string; ref: string | null; titleKo: string | null; status: string; submittedAt: string | null;
+    owner: { kind: string; id: string | null; name: string | null }; missingCount: number; url: string;
+    /** LISTING only: imported data awaits the ADMIN import review (approve blocked until completed) */
+    needsImportReview?: boolean;
+  }[] = [];
   const userIds = new Set<string>();
   const agencyIds = new Set<string>();
   const perType: ContentFull[] = [];
@@ -430,11 +435,15 @@ export async function approvalQueue(actor: Actor, db: Db = getDb()) {
     });
   }
   const listings = await db.listing.findMany({
-    where: { status: "pending" }, orderBy: [{ submittedAt: "asc" }, { id: "asc" }], take: 200,
-    select: { id: true, listingNo: true, status: true, submittedAt: true, officeId: true, office: { select: { name: true } }, i18n: { where: { lang: "ko" }, select: { title: true } } },
+    // pending listings + published / hidden listings whose imported data must be reviewed again (broker edits after review)
+    where: { OR: [{ status: "pending" }, { importReview: "REQUIRED", status: { in: ["approved", "hidden"] } }] }, orderBy: [{ submittedAt: "asc" }, { id: "asc" }], take: 200,
+    select: { id: true, listingNo: true, status: true, submittedAt: true, officeId: true, importReview: true, office: { select: { name: true } }, i18n: { where: { lang: "ko" }, select: { title: true } } },
   });
   for (const l of listings)
-    items.push({ type: "LISTING", id: l.id, ref: l.listingNo, titleKo: l.i18n[0]?.title ?? null, status: l.status, submittedAt: l.submittedAt?.toISOString() ?? null, owner: { kind: "OFFICE", id: l.officeId, name: l.office.name }, missingCount: -1, url: `/api/listings/${l.id}` });
+    items.push({
+      type: "LISTING", id: l.id, ref: l.listingNo, titleKo: l.i18n[0]?.title ?? null, status: l.status, submittedAt: l.submittedAt?.toISOString() ?? null,
+      owner: { kind: "OFFICE", id: l.officeId, name: l.office.name }, missingCount: -1, url: `/api/listings/${l.id}`, needsImportReview: l.importReview === "REQUIRED",
+    });
   items.sort((a, b) => (a.submittedAt ?? "").localeCompare(b.submittedAt ?? ""));
   const counts = Object.fromEntries([...CONTENT_TYPES, "LISTING"].map((t) => [t, items.filter((i) => i.type === t).length]));
   return { items, counts };

@@ -36,6 +36,7 @@ import { posterArgs, processPhotoFile, transcodeVideo } from "./transcode";
 
 export type PhotoFields = { storageKey?: string; mime?: string; sizeBytes?: number; thumbKey: string; width: number; height: number; processStatus: "ready" };
 import { mediaPrefix } from "./keys";
+import { deleteUnreferencedKeys } from "./refs";
 import { probeFile } from "./probe";
 
 export { mediaFileKeys, mediaPrefix } from "./keys";
@@ -273,7 +274,8 @@ async function processVideo(db: Db, storage: StorageAdapter, id: string): Promis
       for (const k of newKeys) await storage.delete(k).catch(() => {});
       return "skip"; // deleted / changed meanwhile
     }
-    if (m.thumbKey && m.thumbKey !== posterKey && !m.thumbKey.startsWith("raw/")) await storage.delete(m.thumbKey).catch(() => {});
+    // the previous poster may be shared with media of another listing (이전 자료 불러오기) → refcount first
+    if (m.thumbKey && m.thumbKey !== posterKey && !m.thumbKey.startsWith("raw/")) await deleteUnreferencedKeys([m.thumbKey], { db, storage });
     return "ready";
   } catch (e) {
     for (const k of newKeys) await storage.delete(k).catch(() => {});

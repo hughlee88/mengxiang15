@@ -23,6 +23,7 @@ import { assertListingAccess, type Actor } from "../rbac/ownership";
 import { can } from "../rbac/permissions";
 import { getSetting } from "../settings";
 import { getStorage } from "../storage";
+import { deleteUnreferencedKeys } from "../media/refs";
 import { checkMediaSlot, cleanNote, DEFECT_NOTE_KEYS, isMediaCategory, type DefectNotes } from "../media/rules";
 import { DEFECT_LEVELS, type DefectLevel } from "@/lib/listing-fields";
 import { getListing } from "../listings/service";
@@ -344,7 +345,8 @@ export async function deleteRawAsset(actor: Actor, assetId: string, ip: string) 
     void _l;
     await writeAudit(tx, { actor, action: "listing.raw.delete", targetType: "listing", targetId: a.listingId, before, after: { id: assetId, status: "discarded" }, ip });
   });
-  await getStorage().delete(a.storageKey).catch(() => {});
+  // a promoted video's media row may still point at the raw original (until transcoded) → refcount first
+  await deleteUnreferencedKeys([a.storageKey]);
   return { id: assetId, status: "discarded" as const };
 }
 

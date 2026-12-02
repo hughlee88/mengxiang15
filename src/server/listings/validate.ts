@@ -90,9 +90,27 @@ export const termsPatchSchema = z
 
 export const areaSchema = z.enum(keys(RENT_AREAS)).nullable();
 
+const ptext = (max: number) => z.string().max(max).nullable().optional();
+
+/** 호실 address (structured). The server finds or creates the `properties` row by its normalized key. */
+export const propertyInputSchema = z
+  .object({
+    sido: ptext(30),
+    sigungu: ptext(30),
+    addrBase: z.string().trim().min(1, "지번 또는 도로명 주소를 입력하세요").max(200),
+    buildingName: ptext(100),
+    dong: ptext(20),
+    ho: ptext(20),
+  })
+  .strict();
+
 export const listingPatchSchema = z
   .object({
     area: areaSchema.optional(),
+    /** find-or-create the unit by address; null = unlink */
+    property: propertyInputSchema.nullable().optional(),
+    /** link an existing unit (from GET /api/properties); null = unlink */
+    propertyId: z.string().min(1).max(40).nullable().optional(),
     legal: legalPatchSchema.optional(),
     terms: termsPatchSchema.optional(),
     /** validated against the listing's ptype by parseEst() */
@@ -101,6 +119,30 @@ export const listingPatchSchema = z
   .strict();
 
 export type ListingPatch = z.infer<typeof listingPatchSchema>;
+
+/** POST /api/listings/:id/import-from */
+export const importFromSchema = z
+  .object({
+    sourceListingId: z.string().min(1).max(40),
+    parts: z
+      .object({
+        media: z.boolean().default(false),
+        /** fixed legal particulars (+ est reference values) */
+        legalFixed: z.boolean().default(false),
+        /** building scope only: also copy these unit-specific legal items */
+        legalExtra: z.array(z.enum(["floor", "direction"])).max(2).default([]),
+        /** building scope only: also copy interior media (flagged sibling_unit, hidden until ADMIN confirms) */
+        interiorMedia: z.boolean().default(false),
+        terms: z.boolean().default(false),
+        text: z.boolean().default(false),
+        translations: z.boolean().default(false),
+      })
+      .strict(),
+  })
+  .strict()
+  .refine((v) => v.parts.media || v.parts.legalFixed || v.parts.terms || v.parts.text || v.parts.translations, { message: "불러올 항목을 하나 이상 고르세요", path: ["parts"] });
+
+export type ImportParts = z.infer<typeof importFromSchema>["parts"];
 
 export const listingCreateSchema = listingPatchSchema.extend({
   sec: z.enum(["rent", "estate"]),
@@ -150,9 +192,16 @@ export const i18nPutSchema = z
      * when given it REPLACES the map (empty strings are dropped).
      */
     fields: z.record(z.string(), z.string().max(300)).optional(),
+    /**
+     * zh-CN/en: field keys whose (unchanged) translation the translator confirms as still correct for the current
+     * Korean value (clears per-field staleness). Changed translations are refreshed automatically.
+     */
+    confirmFields: z.array(z.string().max(40)).max(40).optional(),
   })
   .strict()
   .superRefine((v, ctx) => {
+    for (const k of v.confirmFields ?? [])
+      if (!TRANSLATABLE_KEYS.includes(k)) ctx.addIssue({ code: "custom", path: ["confirmFields"], message: `번역할 수 없는 항목입니다: ${k}` });
     for (const k of Object.keys(v.fields ?? {}))
       if (!TRANSLATABLE_KEYS.includes(k)) ctx.addIssue({ code: "custom", path: ["fields", k], message: `번역할 수 없는 항목입니다: ${k}` });
   });
