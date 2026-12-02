@@ -858,6 +858,8 @@ model Scan {
   @@index([visitorId, scannedAt])
   @@index([storeId, scannedAt])
   @@index([userId, scannedAt])
+  /// 통계 (GET /api/admin/stats)
+  @@index([scannedAt])
   @@map("scans")
 }
 
@@ -945,6 +947,9 @@ model Inquiry {
   @@index([userId])
   @@index([targetType, targetId])
   @@index([firstResponseAt, reminderSentAt, createdAt])
+  /// 통계 (GET /api/admin/stats)
+  @@index([createdAt])
+  @@index([consultedAt])
   @@map("inquiries")
 }
 
@@ -1411,6 +1416,8 @@ model Order {
   @@index([status, createdAt])
   @@index([userId, createdAt])
   @@index([inquiryId])
+  /// 통계 (GET /api/admin/stats)
+  @@index([paidAt])
   @@map("orders")
 }
 
@@ -1724,6 +1731,8 @@ model ContractSubmission {
   @@index([status, createdAt])
   @@index([officeId])
   @@index([listingId])
+  /// 통계 (GET /api/admin/stats): confirmed contracts by 계약일
+  @@index([status, contractDate])
   @@map("contract_submissions")
 }
 

@@ -297,6 +297,9 @@ textarea{padding:10px 12px;resize:vertical}
 .cm-quote{display:grid;gap:4px;padding:10px 12px;border-radius:10px;background:var(--card);font-size:14px}
 .cm-num{font-variant-numeric:tabular-nums}
 .adm .card b.cm-num{font-size:22px}
+/* 통계: CSS-only bar (width = share of the largest value) */
+.sbar{display:block;height:8px;min-width:2px;border-radius:4px;background:var(--brand);opacity:.75}
+.sbarw{min-width:80px;width:22%}
 .cm-titlerow{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .cm-heart svg{fill:none;stroke:currentColor;stroke-width:1.8}
 .cm-heart.on{color:var(--accent)}.cm-heart.on svg{fill:var(--accent);stroke:var(--accent)}
