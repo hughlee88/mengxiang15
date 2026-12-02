@@ -6,12 +6,13 @@ import {
   type DefectLevel, type MediaCategory,
 } from "@/lib/listing-fields";
 import { formatWon } from "@/lib/money";
-import { translator, type Locale, type MsgKey } from "@/i18n";
+import { pick, translator, type Locale, type MsgKey } from "@/i18n";
 import { ApiError } from "@/server/errors";
 import { getPublicListing } from "@/server/listings/service";
 import { Carousel, type CarouselItem } from "./Carousel";
 import { Gallery, type DefectItem, type GalleryGroup } from "./Gallery";
 import { IntentButton } from "./IntentButton";
+import { INQUIRY_KEYS } from "./inquiry-keys";
 import { IconBack } from "./icons";
 import { LangSwitcher } from "./LangSwitcher";
 import { priceLine, subLabel } from "./format";
@@ -147,7 +148,7 @@ export async function ListingDetail({ locale, id }: { locale: Locale; id: string
     : [];
   const defects: DefectItem[] = by("defects").map((m) => {
     const level = (m.defectLevel ?? "minor") as DefectLevel;
-    return { id: m.id, url: m.url, level, levelLabel: tr(`detail.defectLevel.${level}`), note: m.noteZh };
+    return { id: m.id, url: m.url, level, levelLabel: tr(`detail.defectLevel.${level}`), note: m.note };
   });
 
   const T = l.terms;
@@ -237,7 +238,18 @@ export async function ListingDetail({ locale, id }: { locale: Locale; id: string
         </section>
       </main>
       <IntentButton
-        s={{ cta: tr("detail.submitIntent"), hint: tr("detail.intentHint"), title: tr("intent.soonTitle"), body: tr("intent.soonBody"), close: tr("intent.close") }}
+        s={{ cta: tr("detail.submitIntent"), hint: tr("detail.intentHint"), title: tr(l.sec === "rent" ? "inq.title.RENT" : "inq.title.ESTATE"), close: tr("inq.close") }}
+        form={pick(locale, INQUIRY_KEYS)}
+        kind={l.sec === "rent" ? "RENT" : "ESTATE"}
+        listingId={l.id}
+        locale={locale}
+        terms={{
+          minMonths: T.minMonths ?? null,
+          maxPeople: T.maxPeople ?? null,
+          extraOk: T.extraOk ?? null,
+          extraFee: T.extraFee ? formatWon(T.extraFee) : tr("price.negotiable"),
+          penalty: T.penalty ? formatWon(T.penalty) : null,
+        }}
       />
     </>
   );

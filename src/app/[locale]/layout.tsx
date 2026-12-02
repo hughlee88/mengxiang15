@@ -1,6 +1,8 @@
 import type { Metadata, Viewport } from "next";
+import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { HTML_LANG, LOCALES, isLocale, t } from "@/i18n";
+import { PageViewBeacon } from "@/components/customer/PageViewBeacon";
 import "../globals.css";
 
 export function generateStaticParams() {
@@ -36,6 +38,9 @@ export default async function CustomerRootLayout({ children, params }: LayoutPro
       <body>
         <a className="skip" href="#main">{t(locale, "app.skipToContent")}</a>
         <div className="app">{children}</div>
+        <Suspense fallback={null}>
+          <PageViewBeacon lang={locale} />
+        </Suspense>
       </body>
     </html>
   );

@@ -61,7 +61,7 @@ export function Gallery({
               </button>
               <div>
                 <span className={`lv lv-${d.level}`}>{d.levelLabel}</span>
-                {d.note && <div lang="zh-CN">{d.note}</div>}
+                {d.note && <div>{d.note}</div>}
               </div>
             </div>
           ))}

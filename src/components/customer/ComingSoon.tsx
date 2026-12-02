@@ -2,7 +2,7 @@ import Link from "next/link";
 import { translator, type Locale } from "@/i18n";
 import { Footer, Header, type TabKey } from "./Header";
 
-export function ComingSoon({ locale, tab }: { locale: Locale; tab: Exclude<TabKey, "rent" | "estate"> }) {
+export function ComingSoon({ locale, tab }: { locale: Locale; tab: Exclude<TabKey, "rent" | "estate" | "ask"> }) {
   const tr = translator(locale);
   return (
     <>

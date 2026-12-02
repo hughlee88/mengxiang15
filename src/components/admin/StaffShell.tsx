@@ -12,19 +12,24 @@ export function useMe(): Me {
   return me;
 }
 
-const STAFF_AREA_ROLES = ["ADMIN", "BROKER", "INTERPRETER"];
+const STAFF_AREA_ROLES = ["ADMIN", "BROKER", "INTERPRETER", "STORE"];
+/** QR 매장 사장님 accounts only ever see their own store page */
+const STORE_HOME = "/admin/store";
+
+export type ShellPage = "listings" | "editor" | "upload" | "contract" | "inquiries" | "stores" | "store";
 
 /** Staff area chrome: loads /api/auth/me, redirects to /admin/login when signed out, menus by permission. */
-export function StaffShell({ current, need, children }: { current: "listings" | "editor" | "upload" | "contract"; need?: string; children: ReactNode }) {
+export function StaffShell({ current, need, children }: { current: ShellPage; need?: string; children: ReactNode }) {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   useEffect(() => {
     api<{ user: Me | null }>("/api/auth/me")
       .then((d) => {
         if (!d.user) window.location.replace("/admin/login");
+        else if (d.user.role === "STORE" && current !== "store") window.location.replace(STORE_HOME);
         else setMe(d.user);
       })
       .catch(() => setMe(null));
-  }, []);
+  }, [current]);
 
   async function logout() {
     await api("/api/auth/logout", { method: "POST" }).catch(() => {});
@@ -54,8 +59,15 @@ export function StaffShell({ current, need, children }: { current: "listings" | 
           {p.has("listing:raw") && (
             <Link href="/admin/upload" aria-current={current === "upload" ? "page" : undefined}>자료 올리기</Link>
           )}
-          {p.has("inquiry:read") && <span title="W2에서 제공">상담 관리 (준비 중)</span>}
-          {p.has("store:manage") && <span title="W2에서 제공">QR 매장 (준비 중)</span>}
+          {p.has("inquiry:read") && (
+            <Link href="/admin/inquiries" aria-current={current === "inquiries" || current === "contract" ? "page" : undefined}>상담 관리</Link>
+          )}
+          {p.has("store:manage") && (
+            <Link href="/admin/stores" aria-current={current === "stores" ? "page" : undefined}>QR 매장</Link>
+          )}
+          {p.has("store:read_own") && (
+            <Link href={STORE_HOME} aria-current={current === "store" ? "page" : undefined}>내 매장</Link>
+          )}
           {p.has("settlement:manage") && <span title="W4에서 제공">정산 (준비 중)</span>}
         </nav>
         <span className="sp" style={{ flex: 1 }} />
@@ -63,7 +75,7 @@ export function StaffShell({ current, need, children }: { current: "listings" | 
         <button className="mini" onClick={logout}>로그아웃</button>
       </header>
       <main className="amain" id="main">
-        {allowed ? children : <div className="empty" role="alert">이 계정은 이 화면을 쓸 수 없습니다. <Link href="/admin">매물 관리로</Link></div>}
+        {allowed ? children : <div className="empty" role="alert">이 계정은 이 화면을 쓸 수 없습니다. <Link href={me.role === "STORE" ? STORE_HOME : "/admin"}>처음 화면으로</Link></div>}
       </main>
     </MeContext>
   );

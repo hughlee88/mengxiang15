@@ -8,8 +8,8 @@
 ```
 고객 휴대폰 ──HTTPS──> [NCP 서버 1대 (Docker)]
                         ├─ caddy     : 80/443, 인증서 자동 발급·갱신, app으로 전달
-                        ├─ app       : Next.js (standalone, node server.js), 포트 3000 (외부 비공개)
-                        ├─ worker    : 같은 이미지, 동영상 처리(ffmpeg) · 알림 큐(pg-boss) — W3부터
+                        ├─ app       : Next.js (standalone, node server.js), 포트 3000 (내부망 전용, 외부 공개 금지)
+                        ├─ worker    : 같은 이미지, node dist/worker.js — 알림 발송·15분 재알림·번역 (profile "worker")
                         └─ postgres  : PostgreSQL 16 (profile "db") — 아래 2장 결정
                      │
                      ├─> NCP Object Storage (S3 호환) : 사진·동영상 (버킷 A), DB 백업 (버킷 B, 비공개)
@@ -189,16 +189,45 @@ GitHub Pages(데모)는 이 워크플로와 무관하다. Pages는 기존처럼 
 - 접속 로그: Caddy `/var/log/caddy/access.log` (볼륨 `caddy_logs`), 50MB 단위 순환, 최대 30개·1년.
 - 개인정보처리시스템 접속기록(관리자가 개인정보를 조회·수정한 기록)은 앱 DB에 남기고 법정 기간 동안 보관한다. 보관 기간은 개인정보 안전성 확보조치 기준으로 확인 필요(최소 1년으로 알려져 있으나 확인 필요).
 
-## 8. 파일 목록
+## 8. worker · 글꼴 · 업로드 (W2)
+
+### 8.1 worker
+- 앱과 같은 이미지에서 `node dist/worker.js`로 실행한다. 빌드 때 `npm run build:worker`(esbuild)가 `dist/worker.js`를 만들고, 패키지는 이미지의 운영용 `node_modules`에서 읽는다. `.env`도 앱과 같은 파일을 쓴다.
+- `WORKER_INTERVAL_MS`(기본 30초)마다 한 번씩 번역 작업, 문의 15분 미응답 재알림, 알림 발송함(이메일·알림톡)을 처리한다.
+- `.env`의 `COMPOSE_PROFILES`에 `worker`가 있어야 뜬다(기본 `db,worker`). 빠지면 알림이 전혀 나가지 않는다.
+- 상태 확인: `docker compose --env-file .env --env-file release.env logs -f worker` (`[worker] start` 줄, 오류 시 `tick failed`)
+- 종료 신호를 받으면 진행 중인 회차를 마치고 끝난다(최대 60초 대기). 여러 개 띄워도 작업이 겹치지 않는다.
+
+### 8.2 QR 카드 PDF 글꼴
+- 이미지에 `fonts-wqy-microhei`(중국어 간체 + 한글 TrueType)를 설치한다. 앱은 `/usr/share/fonts/truetype/wqy/wqy-microhei.ttc`를 자동으로 찾는다.
+- 다른 글꼴을 쓰려면 `PDF_CJK_FONT_PATH`(+ .ttc면 `PDF_CJK_FONT_INDEX`). 글꼴이 없으면 PDF가 영문·숫자만 찍히고 로그에 `[qr] no CJK font found`가 남는다.
+- ffmpeg/ffprobe도 이미지에 포함(매장 사진 썸네일, 미디어 검사). 경로를 바꿀 때만 `FFMPEG_PATH`/`FFPROBE_PATH`.
+
+### 8.3 업로드 크기·시간 (Caddyfile)
+| 경로 | 최대 요청 크기 | 비고 |
+|---|---|---|
+| `PUT /api/listings/<id>/raw` (자료 원본 올리기) | 2100MiB | 원본 동영상 최대 2GiB(설정 `raw.maxBytes.video`). 앱이 먼저 친절한 413을 내도록 조금 크게 잡음 |
+| 그 외 전부 | 210MiB | 매물 동영상(200MiB) + 여유 |
+- 요청 본문은 Caddy가 모아 두지 않고 바로 앱으로 흘려보낸다. 느린 휴대폰 회선을 고려해 요청 읽기 한도는 2시간, 헤더 읽기는 15초.
+- 관리자 설정에서 `raw.maxBytes.*`를 2GiB보다 키우면 `Caddyfile`의 `max_size`도 같이 올린다.
+- 큰 파일이 서버를 거치면 서버 디스크·트래픽을 쓴다. 가능하면 미리 서명된 주소(`upload-url`)로 브라우저 → Object Storage 직접 업로드를 쓴다.
+
+### 8.4 방문자 IP (X-Forwarded-For)
+- 앱은 `X-Forwarded-For`의 첫 값을 방문자 IP로 쓴다(매장 QR 중복 집계, IP 해시).
+- Caddy는 `trusted_proxies`를 설정하지 않으면 손님이 보낸 `X-Forwarded-For`를 무시하고 실제 접속 주소로 덮어쓴다. `X-Real-IP`도 지운다. 그래서 첫 값은 믿을 수 있다.
+- 조건: **app 포트(3000)를 외부에 열지 않는다.** compose에서 `ports:`는 caddy에만 있다. 앱에 직접 접속할 수 있으면 IP를 위조할 수 있다.
+- 나중에 NCP Load Balancer를 Caddy 앞에 두면 `Caddyfile`의 `(to_app)`에 `trusted_proxies static <LB 서브넷>`을 추가해야 한다.
+
+## 9. 파일 목록
 
 | 파일 | 역할 |
 |---|---|
-| `../Dockerfile` | 멀티 스테이지 빌드, Node 22, Next.js standalone, ffmpeg 포함, non-root(node) 실행 |
-| `docker-compose.yml` | app / worker(W3) / caddy / postgres(profile db) |
-| `Caddyfile` | HTTPS 자동, www → 기본 도메인, 보안 헤더, 접속 로그 |
+| `../Dockerfile` | 멀티 스테이지 빌드, Node 22, Next.js standalone + `dist/worker.js`, ffmpeg·한중 글꼴 포함, non-root(node) 실행 |
+| `docker-compose.yml` | app / worker(profile worker) / caddy / postgres(profile db) |
+| `Caddyfile` | HTTPS 자동, www → 기본 도메인, 보안 헤더, 업로드 크기·시간, 접속 로그 |
 | `.env.example` | 서버 `.env` 견본 (값은 서버에서만 입력) |
 | `deploy.sh` | 서버에서 배포·롤백·상태 확인 |
 | `backup.sh` | 매일 pg_dump → Object Storage, 30일 보관 |
 | `restore.md` | 복구 절차 (한국어) |
-| `../.github/workflows/ci.yml` | PR·main: lint, typecheck, test, build, Docker 빌드 확인 |
+| `../.github/workflows/ci.yml` | PR·main: lint, typecheck, test, build, build:worker, Docker 빌드 확인 |
 | `../.github/workflows/deploy.yml` | main 반영 시 배포(DEPLOY_ENABLED일 때만), 수동 재배포·롤백 |

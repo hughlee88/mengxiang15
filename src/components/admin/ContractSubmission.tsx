@@ -113,7 +113,7 @@ export function ContractSubmissionPage({ inquiryId }: { inquiryId: string }) {
       <>
         <h1 style={{ fontSize: 20 }}>계약 내용</h1>
         <ErrorBox error={loadErr instanceof ApiErr && loadErr.status === 404 ? new Error("문의를 찾을 수 없거나 볼 수 있는 권한이 없습니다.") : loadErr} />
-        <Link className="mini" href="/admin">매물 관리로</Link>
+        <Link className="mini" href="/admin/inquiries">상담 목록으로</Link>
       </>
     );
   }
@@ -131,7 +131,7 @@ export function ContractSubmissionPage({ inquiryId }: { inquiryId: string }) {
 
   return (
     <div className="upwrap">
-      <p className="fine" style={{ margin: 0 }}>문의 {v.inquiryId}</p>
+      <p style={{ margin: "0 0 6px" }}><Link className="mini" href={`/admin/inquiries/${v.inquiryId}`}>← 상담 상세</Link></p>
       <h1 style={{ fontSize: 20, margin: "2px 0 8px" }}>계약 내용 · 계약서 사본</h1>
       <p className="badges" style={{ margin: "0 0 12px" }}>
         <span className="bd">물건 번호 <b translate="no">{v.listingNo}</b></span>

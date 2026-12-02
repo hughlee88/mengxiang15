@@ -17,6 +17,8 @@ export interface RawAsset {
   sizeBytes: number;
   sha256: string;
   uploadedBy: string;
+  /** display name of the uploader (null when not resolved) */
+  uploaderName: string | null;
   status: "uploaded" | "in_use" | "discarded" | string;
   note: string;
   promotedMediaId: string | null;

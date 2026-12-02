@@ -5,6 +5,36 @@
 
 {
 	email {$ACME_EMAIL}
+	servers {
+		timeouts {
+			# Slow-client guard for headers; bodies may take long (2 GiB raw
+			# video from a mobile connection), so read_body is a ceiling only.
+			read_header 15s
+			read_body 2h
+			idle 5m
+			# write: no limit (long video downloads / streaming responses)
+		}
+	}
+}
+
+# Shared proxy settings.
+# X-Forwarded-For: with no `trusted_proxies`, Caddy IGNORES any client-sent
+# X-Forwarded-For and sets it to the real peer address, so the app's
+# "first hop" (src/server/http.ts clientIp) is the true client IP.
+# X-Real-IP (the app's fallback) is stripped so clients cannot spoof it.
+# If an NCP Load Balancer is ever put in front of Caddy, add
+#   trusted_proxies static <LB subnet CIDR>
+# here — otherwise every client IP becomes the LB address.
+(to_app) {
+	reverse_proxy app:3000 {
+		header_up -X-Real-IP
+		# Next.js streaming (Suspense) — do not buffer responses.
+		flush_interval -1
+		transport http {
+			dial_timeout 5s
+			response_header_timeout {args[0]}
+		}
+	}
 }
 
 www.{$DOMAIN} {
@@ -22,15 +52,31 @@ www.{$DOMAIN} {
 		-Server
 	}
 
-	# Large media should go browser -> Object Storage via presigned URLs.
-	# This cap only protects the app from oversized direct uploads.
-	request_body {
-		max_size 200MB
+	# Raw file upload: PUT /api/listings/<id>/raw (body = the file, streamed,
+	# not buffered by Caddy). Raw video up to 2 GiB (setting raw.maxBytes.video);
+	# the cap is a little above so the app returns its own friendly 413.
+	# If raw.maxBytes.* is raised in admin settings, raise this too.
+	@rawUpload {
+		method PUT
+		path_regexp ^/api/listings/[^/]+/raw$
+	}
+	handle @rawUpload {
+		request_body {
+			max_size 2100MiB
+		}
+		# Long upload: no response-header wait limit until the body is sent,
+		# then up to 10 min for the app to store/probe the file.
+		import to_app 10m
 	}
 
-	reverse_proxy app:3000 {
-		# Next.js streaming (Suspense) — do not buffer responses.
-		flush_interval -1
+	# Everything else. Largest direct upload is a listing video
+	# (VIDEO_MAX_BYTES 200 MiB + multipart overhead); presigned uploads go
+	# browser -> Object Storage and never pass through here.
+	handle {
+		request_body {
+			max_size 210MiB
+		}
+		import to_app 2m
 	}
 
 	log {

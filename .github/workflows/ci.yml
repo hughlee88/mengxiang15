@@ -76,6 +76,11 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Build worker
+        run: |
+          npm run build:worker
+          test -s dist/worker.js
+
   docker:
     # Catches Dockerfile breakage early. Builds only; nothing is pushed.
     runs-on: ubuntu-latest

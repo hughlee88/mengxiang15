@@ -29,5 +29,6 @@ export interface Me {
   name: string | null;
   email: string | null;
   officeId: string | null;
+  storeId?: string | null;
   permissions: string[];
 }

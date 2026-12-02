@@ -6,9 +6,16 @@
 #   .env         secrets + settings (from deploy/.env.example, chmod 600, never committed)
 #   release.env  APP_TAG=<image tag currently deployed>  (written by deploy.sh)
 #
-# Profiles:
-#   db  -> run PostgreSQL 16 on this server (production default, see README).
-#          Set COMPOSE_PROFILES=db in .env. Remove it when using NCP Cloud DB.
+# Profiles (COMPOSE_PROFILES in .env, default "db,worker"):
+#   db      -> run PostgreSQL 16 on this server (production default, see README).
+#              Remove it when using NCP Cloud DB.
+#   worker  -> background worker (node dist/worker.js). Keep it on: without it
+#              notifications, reminders and translations are never processed.
+#
+# Network exposure: only caddy publishes ports (80/443). app:3000 and
+# postgres:5432 are reachable only on the internal network. Do NOT add
+# `ports:` to app — the app trusts the first X-Forwarded-For hop, which is
+# only safe while every request comes through Caddy (see Caddyfile).
 
 name: mengxiang15
 
@@ -36,7 +43,7 @@ services:
   app:
     <<: *app-common
     command: ["node", "server.js"]
-    expose: ["3000"]
+    expose: ["3000"]          # internal network only — never publish (see header)
     stop_grace_period: 30s
     healthcheck:
       # Requires a GET ${HEALTHCHECK_PATH} route that returns 200 (ask backend: /api/health).
@@ -46,14 +53,16 @@ services:
       retries: 5
       start_period: 30s
 
-  # W3: background worker (pg-boss + ffmpeg). Same image, different command.
-  # Enable when the worker entrypoint exists, e.g. by adding `worker` to COMPOSE_PROFILES.
+  # Background worker (src/server/jobs.ts): translation jobs, 15-minute inquiry
+  # reminders, notification outbox (email / AlimTalk), ffmpeg media work.
+  # Same image as app, bundled entrypoint dist/worker.js. Profile "worker" is
+  # on by default (COMPOSE_PROFILES=db,worker in .env). Safe to scale >1:
+  # jobs claim rows atomically. No port, no healthcheck (no HTTP server).
   worker:
     <<: *app-common
     profiles: ["worker"]
-    # command: ["node", "worker/index.js"]   # W3 — set the real entrypoint here
-    command: ["node", "-e", "console.error('worker not implemented yet (W3)'); process.exit(1)"]
-    stop_grace_period: 60s   # let an in-flight ffmpeg job finish or be re-queued
+    command: ["node", "dist/worker.js"]
+    stop_grace_period: 60s   # SIGTERM finishes the current tick, then exits
     tmpfs:
       - /tmp/media:size=2g,uid=1000,gid=1000
 

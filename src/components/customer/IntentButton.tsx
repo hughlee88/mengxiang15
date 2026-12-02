@@ -1,15 +1,32 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
+import type { Locale } from "@/i18n";
 import { Modal } from "./Sheet";
 import { IconClose } from "./icons";
+import type { InquiryStrings, InquiryTerms } from "./inquiry-keys";
 
-/** "提交意向" — W1: opens a bottom sheet saying the form opens soon (the real form is W2). */
-export function IntentButton({ s }: { s: { cta: string; hint: string; title: string; body: string; close: string } }) {
+/** the form code is only downloaded when the sheet opens (keeps the detail page light) */
+const InquiryForm = dynamic(() => import("./InquiryForm").then((m) => m.InquiryForm), {
+  ssr: false,
+  loading: () => <div className="empty" role="status" aria-busy="true" />,
+});
+
+/** "提交意向" sticky button → bottom sheet with the inquiry form. The feed CTA links to #intent and opens it directly. */
+export function IntentButton({
+  s, form, kind, listingId, terms, locale,
+}: {
+  s: { cta: string; hint: string; title: string; close: string };
+  form: InquiryStrings;
+  kind: "RENT" | "ESTATE";
+  listingId: string;
+  terms: InquiryTerms;
+  locale: Locale;
+}) {
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
   useEffect(() => {
-    // feed CTA links to #intent → open the sheet directly
     if (window.location.hash !== "#intent") return;
     const h = setTimeout(() => setOpen(true), 0);
     return () => clearTimeout(h);
@@ -31,10 +48,8 @@ export function IntentButton({ s }: { s: { cta: string; hint: string; title: str
             <b id="intent-title">{s.title}</b>
           </div>
           <div className="sec" style={{ borderBottom: 0 }}>
-            <p>{s.body}</p>
-            <button type="button" className="go alt" onClick={close}>
-              {s.close}
-            </button>
+            <p className="fine" style={{ marginTop: 0 }}>{s.hint}</p>
+            <InquiryForm kind={kind} listingId={listingId} locale={locale} s={form} terms={terms} onClose={close} />
           </div>
         </div>
       </Modal>

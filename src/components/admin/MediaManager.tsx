@@ -8,6 +8,13 @@ import type { StaffListing } from "./ListingEditor";
 
 type M = StaffListing["media"][number];
 
+/** defect note per customer language: zh-CN customers see noteZh, ko → noteKo, en → noteEn (each falls back to noteZh) */
+const NOTE_FIELDS = [
+  ["noteZh", "zh-CN", "중국어"],
+  ["noteKo", "ko", "한국어"],
+  ["noteEn", "en", "영어, 선택"],
+] as const;
+
 /** Read a local video's duration in the browser (sent as durationSec; the server prefers its own probe). */
 function videoDuration(file: File): Promise<number | null> {
   return new Promise((resolve) => {
@@ -29,7 +36,7 @@ interface TrimAsk { file: File; category: MediaCategory; durationSec: number | n
 
 /**
  * 사진·동영상 관리: per category upload (count/limit from MEDIA_CATEGORIES), reorder (← →), delete,
- * defect level + Chinese note, VIDEO_TOO_LONG → offer "잘라서 올리기(allowTrim)".
+ * defect level + notes (zh / ko / en), VIDEO_TOO_LONG → offer "잘라서 올리기(allowTrim)".
  */
 export function MediaManager({ l, canEdit, onChange }: { l: StaffListing; canEdit: boolean; onChange: (l: StaffListing) => void }) {
   const [busy, setBusy] = useState<string | null>(null);
@@ -107,7 +114,7 @@ export function MediaManager({ l, canEdit, onChange }: { l: StaffListing; canEdi
     if (!window.confirm("이 파일을 삭제할까요?")) return;
     return run("삭제 중…", () => api(`/api/listings/${l.id}/media/${m.id}`, { method: "DELETE" }));
   };
-  const patchDefect = (m: M, body: { defectLevel?: DefectLevel; noteZh?: string }) =>
+  const patchDefect = (m: M, body: { defectLevel?: DefectLevel; noteZh?: string; noteKo?: string; noteEn?: string }) =>
     run("저장 중…", () => api(`/api/listings/${l.id}/media/${m.id}`, { method: "PATCH", json: body }));
 
   return (
@@ -181,19 +188,26 @@ export function MediaManager({ l, canEdit, onChange }: { l: StaffListing; canEdi
                         >
                           {(Object.keys(DEFECT_LEVELS) as DefectLevel[]).map((lv) => <option key={lv} value={lv}>{DEFECT_LEVELS[lv].ko}</option>)}
                         </select>
-                        <input
-                          aria-label={`하자 ${i + 1} 설명(중국어)`}
-                          placeholder="설명(중국어)"
-                          lang="zh-CN"
-                          maxLength={120}
-                          disabled={!canEdit}
-                          value={notes[m.id] ?? m.noteZh ?? ""}
-                          onChange={(e) => setNotes((n) => ({ ...n, [m.id]: e.target.value }))}
-                          onBlur={() => {
-                            const v = notes[m.id];
-                            if (v !== undefined && v !== (m.noteZh ?? "")) patchDefect(m, { noteZh: v });
-                          }}
-                        />
+                        {NOTE_FIELDS.map(([field, lang, label]) => {
+                          const key = `${m.id}:${field}`;
+                          const saved = m[field] ?? "";
+                          return (
+                            <input
+                              key={field}
+                              aria-label={`하자 ${i + 1} 설명(${label})`}
+                              placeholder={`설명(${label})`}
+                              lang={lang}
+                              maxLength={120}
+                              disabled={!canEdit}
+                              value={notes[key] ?? saved}
+                              onChange={(e) => setNotes((n) => ({ ...n, [key]: e.target.value }))}
+                              onBlur={() => {
+                                const v = notes[key];
+                                if (v !== undefined && v !== saved) patchDefect(m, { [field]: v });
+                              }}
+                            />
+                          );
+                        })}
                       </>
                     )}
                   </div>
@@ -216,7 +230,7 @@ export function MediaManager({ l, canEdit, onChange }: { l: StaffListing; canEdi
           </div>
         );
       })}
-      <p className="fine">동영상은 1개당 최대 40초(설정값), 200MB 이하. 사진은 15MB 이하 JPG·PNG·WebP. 하자 사진은 정도(중·보통·경미)와 중국어 설명을 함께 입력합니다. 고객 화면에 &ldquo;제시된 가격은 하자를 반영한 것(as is)&rdquo; 안내가 자동 표시됩니다.</p>
+      <p className="fine">동영상은 1개당 최대 40초(설정값), 200MB 이하. 사진은 15MB 이하 JPG·PNG·WebP. 하자 사진은 정도(중·보통·경미)와 설명(중국어·한국어, 영어는 선택)을 함께 입력합니다. 한국어·영어 설명이 없으면 그 언어 화면에도 중국어 설명이 나옵니다. 고객 화면에 &ldquo;제시된 가격은 하자를 반영한 것(as is)&rdquo; 안내가 자동 표시됩니다.</p>
     </section>
   );
 }

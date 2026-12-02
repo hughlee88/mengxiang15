@@ -68,18 +68,21 @@ COPY . .
 RUN npm rebuild
 RUN if [ -f prisma/schema.prisma ] || [ -d prisma/schema ]; then npx --no-install prisma generate; fi
 RUN npm run build
+# Background worker: esbuild bundle of worker/index.ts (packages external ->
+# resolved from the full prod node_modules at runtime).
+RUN npm run build:worker && test -f dist/worker.js
 RUN test -f .next/standalone/server.js || { \
       echo 'ERROR: .next/standalone/server.js not found.'; \
       echo 'Add  output: "standalone"  to next.config.ts.'; exit 1; }
 # Stage everything the runtime needs into /out so optional paths
-# (prisma/, prisma.config.ts, worker/) never break a COPY.
-RUN mkdir -p /out/.next /out/public \
+# (prisma/, prisma.config.ts) never break a COPY.
+RUN mkdir -p /out/.next /out/public /out/dist \
  && cp -a .next/standalone/. /out/ \
  && cp -a .next/static /out/.next/static \
  && { [ -d public ] && cp -a public/. /out/public/ || true; } \
  && { [ -d prisma ] && cp -a prisma /out/prisma || true; } \
  && { [ -f prisma.config.ts ] && cp -a prisma.config.ts /out/ || true; } \
- && { [ -d worker ] && cp -a worker /out/worker || true; } \
+ && cp -a dist/worker.js /out/dist/worker.js \
  && { [ -d src/server/db/generated ] && mkdir -p /out/src/server/db && cp -a src/server/db/generated /out/src/server/db/generated || true; }
 
 ############################
@@ -92,11 +95,15 @@ ENV NODE_ENV=production \
     PORT=3000 \
     HOSTNAME=0.0.0.0
 
-# ffmpeg: video transcoding/thumbnail in the worker (W3).
+# ffmpeg/ffprobe: store photo thumbnails, media probing (video transcoding W3).
+# fonts-wqy-microhei: CJK (Simplified Chinese + Hangul) TrueType font for the
+#   QR card PDF; default path /usr/share/fonts/truetype/wqy/wqy-microhei.ttc
+#   (src/server/qr/font.ts). Without it the PDF falls back to ASCII text.
 # tini: proper signal handling (graceful shutdown on SIGTERM).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg ca-certificates openssl tini \
- && rm -rf /var/lib/apt/lists/*
+ && apt-get install -y --no-install-recommends ffmpeg ca-certificates openssl tini fonts-wqy-microhei \
+ && rm -rf /var/lib/apt/lists/* \
+ && test -f /usr/share/fonts/truetype/wqy/wqy-microhei.ttc
 
 # Full production node_modules first (worker, prisma CLI), then the traced
 # standalone output on top (server.js + its node_modules subset).
@@ -116,5 +123,5 @@ RUN mkdir -p /app/.next/cache /tmp/media && chown -R node:node /app/.next/cache 
 USER node
 EXPOSE 3000
 ENTRYPOINT ["/usr/bin/tini", "--"]
-# Worker overrides this (see deploy/docker-compose.yml).
+# Worker overrides this with ["node", "dist/worker.js"] (deploy/docker-compose.yml).
 CMD ["node", "server.js"]

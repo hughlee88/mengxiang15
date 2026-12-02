@@ -81,6 +81,12 @@ export function RawUpload({ initialNo }: { initialNo: string }) {
       } catch (e) {
         setL(null);
         setRaw(null);
+        // a wrong ?no= must not stay in the address (reload / share would repeat the failed lookup)
+        const u = new URL(window.location.href);
+        if (u.searchParams.has("no")) {
+          u.searchParams.delete("no");
+          window.history.replaceState(null, "", u);
+        }
         setLookupErr(e instanceof ApiErr && e.status === 404 ? new Error(`물건 번호 '${v}'를 찾을 수 없습니다. 번호를 확인하세요 (예: R-00012).`) : e);
       }
       setLooking(false);
@@ -303,7 +309,15 @@ export function RawUpload({ initialNo }: { initialNo: string }) {
           <h2 id="s-list">3. 올린 원본 자료 {raw ? `(${raw.items.length})` : ""}</h2>
           <ErrorBox error={rawErr} />
           {!raw && !rawErr && <p className="fine" role="status">불러오는 중…</p>}
-          {raw && <RawAssetTable listing={l} items={raw.items} onChanged={() => loadRaw(l.id)} onPromoted={setL} />}
+          {raw && (
+            <RawAssetTable
+              listing={l}
+              items={raw.items}
+              onChanged={() => loadRaw(l.id)}
+              onPromoted={setL}
+              onDeleted={(assetId) => setQueue((qs) => qs.filter((q) => q.asset?.id !== assetId))}
+            />
+          )}
         </section>
       )}
     </div>

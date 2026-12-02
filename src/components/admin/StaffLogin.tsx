@@ -29,7 +29,7 @@ export function StaffLogin() {
   return (
     <main className="login-box" id="main">
       <h1 style={{ fontSize: 22 }}>梦想15分钟 관리자 로그인</h1>
-      <p className="fine">플랫폼 운영자 · 공인중개사 · 통역원 계정으로 로그인합니다.</p>
+      <p className="fine">플랫폼 운영자 · 공인중개사 · 통역원 · QR 매장 계정으로 로그인합니다.</p>
       <form className="f" onSubmit={submit} noValidate>
         <label>
           이메일

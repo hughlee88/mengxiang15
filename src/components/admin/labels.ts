@@ -19,3 +19,45 @@ for (const g of Object.values(EST_FIELDS)) for (const f of g) FIELD_LABELS[`est.
 export function fieldLabel(path: string): string {
   return FIELD_LABELS[path] ?? FIELD_LABELS[path.replace(/^(legal|terms|est)\./, "")] ?? path;
 }
+
+/* ───── 상담 관리 · QR 매장 ───── */
+export const INQ_STATUS_KO: Record<string, string> = { NEW: "신규", CONTACTED: "연락", CONTRACTED: "계약", CLOSED: "종료" };
+/** badge class per inquiry status */
+export const INQ_STATUS_BD: Record<string, string> = { NEW: "pending", CONTACTED: "pub", CONTRACTED: "approved", CLOSED: "" };
+/** status button wording (target status) */
+export const INQ_TO_KO: Record<string, string> = { NEW: "신규로", CONTACTED: "연락 상태로", CONTRACTED: "계약으로", CLOSED: "종료" };
+export const INQ_KIND_KO: Record<string, string> = {
+  RENT: "임대", ESTATE: "부동산", ASK: "자문", SHOP: "쇼핑", TOUR: "관광지", TRAVEL: "여행 상품", AD: "제휴 상점", REPORT: "토지 보고서",
+};
+export const ATTR_METHOD_KO: Record<string, string> = {
+  AUTO_SINGLE: "자동 (스캔 매장 1곳)", CUSTOMER_CHOICE: "고객 선택", ADMIN_OVERRIDE: "운영자 변경", NONE: "귀속 없음",
+};
+export const CONTRACT_SUB_KO: Record<string, string> = { SUBMITTED: "운영자 확인 대기", CONFIRMED: "확인 완료", REJECTED: "반려됨" };
+export const CONTRACT_SUB_BD: Record<string, string> = { SUBMITTED: "pending", CONFIRMED: "approved", REJECTED: "miss" };
+export const STORE_STATUS_KO: Record<string, string> = { ACTIVE: "운영 중", SUSPENDED: "일시 중지", CLOSED: "해지" };
+export const STORE_STATUS_BD: Record<string, string> = { ACTIVE: "approved", SUSPENDED: "pending", CLOSED: "hidden" };
+export const LANG_KO: Record<string, string> = { "zh-CN": "중국어", ko: "한국어", en: "영어" };
+
+/** "2026. 12. 2. 오후 3:04" */
+export function fmtDateTime(iso: string | null | undefined) {
+  return iso ? new Date(iso).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short", timeZone: "Asia/Seoul" }) : "";
+}
+
+/** minutes since iso (≥ 0) */
+export function minutesSince(iso: string, now = Date.now()) {
+  return Math.max(0, Math.floor((now - Date.parse(iso)) / 60_000));
+}
+
+/** "42분" / "3시간 5분" / "2일 4시간" */
+export function elapsedKo(min: number) {
+  if (min < 60) return `${min}분`;
+  if (min < 24 * 60) return `${Math.floor(min / 60)}시간 ${min % 60}분`;
+  return `${Math.floor(min / 1440)}일 ${Math.floor((min % 1440) / 60)}시간`;
+}
+
+/** stay summary: "30일" / "2개월(56일)" */
+export function stayKo(i: { stayDays: number | null; stayMonths: number | null }) {
+  if (i.stayMonths) return `${i.stayMonths}개월${i.stayDays ? ` (${i.stayDays}일)` : ""}`;
+  if (i.stayDays) return `${i.stayDays}일`;
+  return "";
+}

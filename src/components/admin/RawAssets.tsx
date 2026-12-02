@@ -21,12 +21,14 @@ export function fmtTime(iso: string) {
  * only while "uploaded") · ADMIN: promote a photo into a listing media category.
  */
 export function RawAssetTable({
-  listing, items, onChanged, onPromoted,
+  listing, items, onChanged, onPromoted, onDeleted,
 }: {
   listing: { id: string; sec: ListingSec | string; ptype: PropertyType | string | null };
   items: RawAsset[];
   onChanged: () => void;
   onPromoted?: (l: StaffListing) => void;
+  /** a file was deleted (the upload page drops it from its progress list) */
+  onDeleted?: (assetId: string) => void;
 }) {
   const me = useMe();
   const [err, setErr] = useState<unknown>(null);
@@ -39,6 +41,7 @@ export function RawAssetTable({
     setBusy(a.id);
     try {
       await api(`/api/raw/${a.id}`, { method: "DELETE" });
+      onDeleted?.(a.id);
       onChanged();
     } catch (e) {
       setErr(e);
@@ -64,7 +67,7 @@ export function RawAssetTable({
               <div className="rinfo">
                 <b className="rname">{a.originalName}</b>
                 <div className="fine">
-                  {RAW_KIND_KO[a.kind] ?? a.kind} · {formatBytes(a.sizeBytes)} · {fmtTime(a.createdAt)} · 올린 사람 {a.uploadedBy === me.id ? "나" : `직원 …${a.uploadedBy.slice(-6)}`}
+                  {RAW_KIND_KO[a.kind] ?? a.kind} · {formatBytes(a.sizeBytes)} · {fmtTime(a.createdAt)} · 올린 사람 {a.uploadedBy === me.id ? `나${a.uploaderName ? ` (${a.uploaderName})` : ""}` : a.uploaderName || `직원 …${a.uploadedBy.slice(-6)}`}
                 </div>
                 <div className="badges">
                   <span className={`bd ${a.status === "in_use" ? "pub" : a.status === "uploaded" ? "pending" : ""}`}>{RAW_STATUS_KO[a.status] ?? a.status}</span>
@@ -93,6 +96,8 @@ function PromotePicker({ listing, a, onDone }: { listing: { id: string; sec: str
   const [cat, setCat] = useState<MediaCategory | "">("");
   const [level, setLevel] = useState<DefectLevel>("minor");
   const [noteZh, setNoteZh] = useState("");
+  const [noteKo, setNoteKo] = useState("");
+  const [noteEn, setNoteEn] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
   const [needsW3, setNeedsW3] = useState<string | null>(null);
@@ -110,7 +115,10 @@ function PromotePicker({ listing, a, onDone }: { listing: { id: string; sec: str
     try {
       const r = await api<{ listing: StaffListing }>(`/api/raw/${a.id}/promote`, {
         method: "POST",
-        json: { category: cat, ...(cat === "defects" ? { defectLevel: level, noteZh: noteZh.trim() || null } : {}) },
+        json: {
+          category: cat,
+          ...(cat === "defects" ? { defectLevel: level, noteZh: noteZh.trim() || null, noteKo: noteKo.trim() || null, noteEn: noteEn.trim() || null } : {}),
+        },
       });
       onDone(r.listing);
     } catch (e) {
@@ -143,6 +151,14 @@ function PromotePicker({ listing, a, onDone }: { listing: { id: string; sec: str
           <label htmlFor={`${id}-note`}>
             하자 설명 (중국어)
             <input id={`${id}-note`} lang="zh-CN" maxLength={120} value={noteZh} onChange={(e) => setNoteZh(e.target.value)} />
+          </label>
+          <label htmlFor={`${id}-note-ko`}>
+            하자 설명 (한국어)
+            <input id={`${id}-note-ko`} lang="ko" maxLength={120} value={noteKo} onChange={(e) => setNoteKo(e.target.value)} />
+          </label>
+          <label htmlFor={`${id}-note-en`}>
+            하자 설명 (영어, 선택)
+            <input id={`${id}-note-en`} lang="en" maxLength={120} value={noteEn} onChange={(e) => setNoteEn(e.target.value)} />
           </label>
         </>
       )}

@@ -10,6 +10,17 @@
 - [ ] 알림톡: 채널 비즈니스 인증 승인, 발신 프로필 등록, 템플릿 전부 승인 (`docs/owner-03-kakao-alimtalk.md`)
 - [ ] GitHub 저장소 관리자에 사업자 계정 포함, 2단계 인증
 
+## 1-1. 앱 설정값 (서버 `.env`, 관리자 설정)
+- [ ] `APP_ORIGIN` = `https://mengxiang15.com` (실제 접속 주소와 정확히 같음, 끝에 `/` 없음). 다르면 로그인·저장 등 쓰기 요청이 거부됨
+- [ ] `IP_HASH_SECRET` 실제 난수로 설정: 서버에서 `openssl rand -hex 32` 실행 결과를 `.env`에 입력 (`CHANGE_ME` 남아 있으면 안 됨). 출시 후에는 바꾸지 않음
+- [ ] `COMPOSE_PROFILES`에 `worker` 포함, `docker compose ... ps`에서 worker가 `running`, 로그에 `[worker] start`
+- [ ] `EMAIL_DRIVER=ncp`, `KAKAO_DRIVER=ncp` 및 `NCP_*` 값 입력 (발송 준비 전에는 `none`)
+- [ ] 알림톡 템플릿 **전부 승인** 확인 (`docs/alimtalk-templates.md` 목록과 SENS 콘솔 대조). 앱의 템플릿 코드와 승인된 코드가 일치
+- [ ] 관리자 설정 `notify.channels`: 템플릿 승인 전 `["EMAIL"]` → 승인 후 `["EMAIL","KAKAO"]`로 변경
+- [ ] QR 카드 PDF 1장 출력 → 중국어·한글이 깨지지 않음 (worker·app 로그에 `[qr] no CJK font found` 없음)
+- [ ] 원본 동영상(1GB 이상) 업로드 1회 성공, 2GiB 초과 파일은 안내 메시지와 함께 거부
+- [ ] app 포트 3000이 외부에서 안 열림 (`curl -m5 http://<서버IP>:3000` 실패해야 정상)
+
 ## 2. HTTPS·도메인
 - [ ] `https://mengxiang15.com` 접속 시 자물쇠 표시, 인증서 발급자·만료일 확인
 - [ ] `http://` → `https://` 자동 이동, `www.` → 기본 도메인 이동
