@@ -77,11 +77,14 @@ export function StatsView() {
       {data && t && (
         <>
           <div className="cards">
-            <div className="card"><span className="fine">사이트 방문자</span><b className="cm-num">{n(t.visitors)}</b><span className="fine">페이지 조회 {n(t.pageViews)} (기간 중 서로 다른 방문자)</span></div>
+            <div className="card"><span className="fine">사이트 방문자</span><b className="cm-num">{n(t.visitors)}</b><span className="fine">페이지 조회 {n(t.pageViews)}회</span></div>
             <div className="card"><span className="fine">QR 스캔</span><b className="cm-num">{n(t.qrScans)}</b><span className="fine">매장별 스캔 방문자는 아래 표</span></div>
             <div className="card"><span className="fine">문의</span><b className="cm-num">{n(t.inquiries.total)}</b><span className="fine">상담 진행 {n(t.consulted)}</span></div>
             <div className="card"><span className="fine">계약 (운영자 확인)</span><b className="cm-num">{n(t.contracts)}</b><span className="fine">계약일 기준</span></div>
-            <div className="card"><span className="fine">계약 금액</span><b className="cm-num" style={{ fontSize: 20 }}>{won(t.contractAmounts.deposit + t.contractAmounts.salePrice)}</b><span className="fine">보증금 {won(t.contractAmounts.deposit)} · 매매 {won(t.contractAmounts.salePrice)} · 월세 {won(t.contractAmounts.monthlyRent)}/월{t.contractAmounts.annualRent ? ` · 연세 ${won(t.contractAmounts.annualRent)}/년` : ""}</span></div>
+            <div className="card"><span className="fine">매매가 합계</span><b className="cm-num" style={{ fontSize: 20 }}>{won(t.contractAmounts.salePrice)}</b><span className="fine">매매 계약</span></div>
+            <div className="card"><span className="fine">보증금 합계</span><b className="cm-num" style={{ fontSize: 20 }}>{won(t.contractAmounts.deposit)}</b><span className="fine">임대 계약 (전세 포함)</span></div>
+            <div className="card"><span className="fine">월세 합계</span><b className="cm-num" style={{ fontSize: 20 }}>{won(t.contractAmounts.monthlyRent)}</b><span className="fine">계약별 월 임대료의 합</span></div>
+            <div className="card"><span className="fine">연세 합계</span><b className="cm-num" style={{ fontSize: 20 }}>{won(t.contractAmounts.annualRent)}</b><span className="fine">계약별 연 임대료의 합</span></div>
             <div className="card"><span className="fine">중개보수 합계</span><b className="cm-num" style={{ fontSize: 20 }}>{won(t.contractAmounts.brokerageFee)}</b><span className="fine">부가세 제외</span></div>
             <div className="card"><span className="fine">쇼핑·여행 결제</span><b className="cm-num" style={{ fontSize: 20 }}>{won(t.commerce.paidAmount)}</b><span className="fine">주문 {n(t.commerce.orders)} · 환불 {won(t.commerce.refunds)} (결제일 기준)</span></div>
           </div>
@@ -125,7 +128,7 @@ function MonthTable({ buckets }: { buckets: Bucket[] }) {
       <thead>
         <tr>
           <th scope="col">월</th><th scope="col">방문자</th><th scope="col">방문자 추이</th><th scope="col">QR 스캔</th><th scope="col">문의</th><th scope="col">상담 진행</th><th scope="col">계약</th>
-          <th scope="col">보증금</th><th scope="col">월세(월)</th><th scope="col">매매가</th><th scope="col">중개보수</th><th scope="col">쇼핑·여행 결제</th>
+          <th scope="col">보증금</th><th scope="col">월세(월)</th><th scope="col">연세(년)</th><th scope="col">매매가</th><th scope="col">중개보수</th><th scope="col">쇼핑·여행 결제</th>
         </tr>
       </thead>
       <tbody>
@@ -134,6 +137,7 @@ function MonthTable({ buckets }: { buckets: Bucket[] }) {
             <td className="nw">{b.key}</td><td>{n(b.visitors)}</td><Bar v={b.visitors} max={max} label="방문자" /><td>{n(b.qrScans)}</td>
             <td>{n(b.inquiries.total)}</td><td>{n(b.consulted)}</td><td>{n(b.contracts)}</td>
             <td className="money nw">{won(b.contractAmounts.deposit)}</td><td className="money nw">{won(b.contractAmounts.monthlyRent)}</td>
+            <td className="money nw">{won(b.contractAmounts.annualRent)}</td>
             <td className="money nw">{won(b.contractAmounts.salePrice)}</td><td className="money nw">{won(b.contractAmounts.brokerageFee)}</td>
             <td className="money nw">{won(b.commerce.paidAmount)}</td>
           </tr>

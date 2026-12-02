@@ -6,7 +6,7 @@ export type InquiryKind = "RENT" | "ESTATE" | "ASK" | "SHOP" | "TOUR" | "AD" | "
 /** Strings passed to the client <InquiryForm> (kept out of the "use client" module so the server can pick them). */
 export const INQUIRY_KEYS = [
   "inq.close", "inq.loading", "inq.requiredMark", "inq.wechatId", "inq.wechatIdPh", "inq.name", "inq.phone", "inq.moveIn",
-  "inq.stay", "inq.stayByMonths", "inq.stayByDays", "inq.stayMonthsUnit", "inq.stayDaysUnit", "inq.stayMin", "inq.people",
+  "inq.stay", "inq.stayByMonths", "inq.stayByDays", "inq.stayMonthsUnit", "inq.stayDaysUnit", "inq.stayMin", "inq.stayMin_one", "inq.people",
   "inq.peopleValue", "inq.peopleMax", "inq.peopleOverOk", "inq.message", "inq.messageAsk", "inq.messageAskPh",
   "inq.store.title", "inq.store.hint", "inq.store.code", "inq.store.photo",
   "inq.consent", "inq.consentMore", "inq.consentLess", "inq.consentVersion", "inq.consentFull",
@@ -14,10 +14,10 @@ export const INQUIRY_KEYS = [
   "inq.submitting", "inq.done.title", "inq.done.body", "inq.done.duplicate", "inq.done.more", "inq.done.back",
   "inq.pop.title", "inq.pop.max", "inq.pop.ok", "inq.pop.change",
   "inq.err.WECHAT_REQUIRED", "inq.err.CONSENT_REQUIRED", "inq.err.MOVE_IN_REQUIRED", "inq.err.STAY_REQUIRED",
-  "inq.err.PEOPLE_REQUIRED", "inq.err.MESSAGE_REQUIRED", "inq.err.STAY_TOO_SHORT", "inq.err.PEOPLE_OVER_LIMIT",
+  "inq.err.PEOPLE_REQUIRED", "inq.err.MESSAGE_REQUIRED", "inq.err.STAY_TOO_SHORT", "inq.err.STAY_TOO_SHORT_one", "inq.err.PEOPLE_OVER_LIMIT", "inq.err.PEOPLE_OVER_LIMIT_one",
   "inq.err.STORE_CHOICE_REQUIRED", "inq.err.STORE_CHOICE_INVALID", "inq.err.CONSENT_VERSION_CHANGED", "inq.err.MOVE_IN_INVALID",
   "inq.err.LISTING_NOT_FOUND", "inq.err.TARGET_NOT_FOUND", "inq.err.SOLD_OUT", "inq.err.LAND_ONLY",
-  "inq.date", "inq.tourPeople", "inq.err.DATE_REQUIRED", "inq.err.DATE_INVALID", "inq.err.PEOPLE_OVER_CAPACITY", "inq.err.PEOPLE_UNDER_MIN",
+  "inq.date", "inq.tourPeople", "inq.err.DATE_REQUIRED", "inq.err.DATE_INVALID", "inq.err.PEOPLE_OVER_CAPACITY", "inq.err.PEOPLE_OVER_CAPACITY_one", "inq.err.PEOPLE_UNDER_MIN",
   "travel.peopleRange", "travel.peopleMin", "travel.peopleMax",
   "sell.intro", "sell.cat", "sell.cond", "sell.itemTitle", "sell.price", "sell.defect", "sell.defectPh", "sell.desc", "sell.descPh", "sell.luxuryNote",
   "shop.cat.living", "shop.cat.luxury", "shop.cond.USED", "shop.cond.NEW",

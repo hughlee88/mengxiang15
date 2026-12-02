@@ -4,7 +4,7 @@ import { useState } from "react";
 import { CONTENT_EXTRA_FIELDS, type ContentType } from "@/lib/content-fields";
 import { api } from "./api";
 import { ErrorBox, MissingList } from "./ErrorBox";
-import { REVIEW_KO, SOURCE_KO } from "./labels";
+import { REVIEW_KO, SOURCE_KO, fmtDateTime } from "./labels";
 import { MT_DRAFT_KO, MtDraftBadge, StaleBadge } from "./TranslationPanel";
 import { useFlash } from "./flash";
 import type { StaffContent } from "./ContentEditor";
@@ -100,7 +100,7 @@ function Form({ item, slug, lang, onChange }: { item: StaffContent; slug: string
       {sug && (
         <div className="sugg" role="region" aria-label={`${LANG_KO[lang]} 새 자동 번역`} style={{ marginBottom: 12 }}>
           <b>새 자동 번역 <span className="bd mt">{MT_DRAFT_KO}</span></b>
-          <span className="fine">한국어 원문이 바뀌어 새로 만든 자동 번역입니다 ({new Date(sug.createdAt).toLocaleString("ko-KR")}). 적용해도 저장하기 전까지는 바뀌지 않습니다.</span>
+          <span className="fine">한국어 원문이 바뀌어 새로 만든 자동 번역입니다 ({fmtDateTime(sug.createdAt)}). 적용해도 저장하기 전까지는 바뀌지 않습니다.</span>
           {[["제목", title, sug.title], ["소개", desc, sug.desc], ["태그", tags, sug.tags.join(sep)], ...defs.map((f) => [f.ko, extra[f.key] ?? "", sug.extra?.[f.key] ?? ""])].map(([l, c, m]) => (
             <div key={l} className="side" style={{ gap: 8 }}>
               <div><div className="fine">{l} · 현재</div><div className="ro" lang={htmlLang}>{c || "(없음)"}</div></div>

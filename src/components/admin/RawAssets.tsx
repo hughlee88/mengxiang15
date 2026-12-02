@@ -1,5 +1,6 @@
 "use client";
 
+import { fmtDateTime } from "./labels";
 import { useEffect, useState } from "react";
 import { DEFECT_LEVELS, MEDIA_CATEGORIES, mediaCategoriesFor, mediaCategoryLabel, type DefectLevel, type ListingSec, type MediaCategory, type PropertyType } from "@/lib/listing-fields";
 import { api, ApiErr } from "./api";
@@ -48,7 +49,7 @@ function remoteDuration(url: string): Promise<number | null> {
 }
 
 export function fmtTime(iso: string) {
-  return new Date(iso).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short" });
+  return fmtDateTime(iso);
 }
 
 /**

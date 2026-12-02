@@ -1,11 +1,12 @@
 "use client";
 
+import { warnText } from "./warnings";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import type { adminOrderView, refundQuote } from "@/server/commerce/orders";
 import { api } from "./api";
 import { ErrorBox } from "./ErrorBox";
-import { fmtDateTime } from "./labels";
+import { fmtDateKst, fmtDateTime } from "./labels";
 import { OrderDialog } from "./OrderDialog";
 import {
   CATEGORY_KO, ORDER_KIND_KO, ORDER_STATUS_BD, ORDER_STATUS_KO, PAY_METHODS, PAY_METHOD_KO, PAYOUT_STATUS_KO, RULE_CODE_KO, SELLER_TYPE_KO, SPLIT_KIND_KO,
@@ -16,7 +17,6 @@ export type OrderView = Awaited<ReturnType<typeof adminOrderView>>;
 type Quote = Awaited<ReturnType<typeof refundQuote>>;
 type Dlg = null | "pay" | "fulfil" | "close" | "cancel";
 
-const WARN_KO: Record<string, string> = { FEE_SPLIT_EXCEEDS_PRICE: "정액 수수료가 판매가를 넘어 판매자 몫이 0원으로 잘렸습니다. 배분을 확인하세요." };
 
 /** 주문 상세: 결제 확인 · 이행 완료 · 종료 · 취소/환불(규정 계산 → 운영자 예외) · 배분(ORIGINAL/ADJUSTMENT) · 환불 이력. */
 export function OrderDetail({ id }: { id: string }) {
@@ -39,7 +39,7 @@ export function OrderDetail({ id }: { id: string }) {
     const h = setTimeout(() => {
       load();
       const sp = new URLSearchParams(window.location.search);
-      const w = (sp.get("w") ?? "").split(",").filter(Boolean).map((x) => WARN_KO[x] ?? x);
+      const w = (sp.get("w") ?? "").split(",").filter(Boolean).map((x) => warnText(x));
       if (sp.get("created")) setOk("주문을 만들었습니다. 고객 결제를 확인하면 '결제 확인'을 누르세요.");
       setNotice(w);
     }, 0);
@@ -125,7 +125,7 @@ export function OrderDetail({ id }: { id: string }) {
         <section className="asec" aria-labelledby="o-pol">
           <h2 id="o-pol">적용되는 환불 규정</h2>
           <p className="fine" style={{ marginTop: 0 }}>
-            주문을 만든 시점의 규정을 이 주문에 고정해 둡니다{policy?.effectiveFrom ? ` (${policy.effectiveFrom.slice(0, 10)} 시행 규정)` : ""}. 이후 설정을 바꿔도 이 주문에는 적용되지 않습니다.
+            주문을 만든 시점의 규정을 이 주문에 고정해 둡니다{policy?.effectiveFrom ? ` (${fmtDateKst(policy.effectiveFrom)} 시행 규정)` : ""}. 이후 설정을 바꿔도 이 주문에는 적용되지 않습니다.
           </p>
           <ul className="hist">{refundPolicyLines(policy).map((l) => <li key={l}>{l}</li>)}</ul>
           <h3>배분 (현재 합계)</h3>

@@ -2,12 +2,17 @@
  * Tiny typed i18n for the customer UI (no external library).
  *  - Dictionaries: zh-CN (default, source of the key set), ko, en — flat "group.key" → string
  *  - Placeholders: "{name}" replaced from vars
+ *  - Plurals: a key may have a "<key>_one" variant (present in all three dictionaries; zh-CN / ko repeat the plural
+ *    text). It is used when the count var ({n}, else {months}) is exactly 1 — see pluralKey / fillCount.
  * Staff screens (/admin) are Korean only and do not use these dictionaries.
  * Safe to import from server and client components; client components should receive only the strings they need.
  */
 import zhCN from "./zh-CN.json";
 import ko from "./ko.json";
 import en from "./en.json";
+import { pluralKey } from "./plural";
+
+export { fillCount, pluralKey } from "./plural";
 
 export const LOCALES = ["zh-CN", "ko", "en"] as const;
 export type Locale = (typeof LOCALES)[number];
@@ -33,10 +38,11 @@ export function format(template: string, vars?: Vars): string {
   return template.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m));
 }
 
-/** t(locale, key, vars) */
+/** t(locale, key, vars) — picks the "_one" variant when the count var is 1 */
 export function t(locale: Locale, key: MsgKey, vars?: Vars): string {
   const d = getDict(locale);
-  return format(d[key] ?? DICTS[DEFAULT_LOCALE][key] ?? key, vars);
+  const k = pluralKey(d, key, vars);
+  return format(d[k] ?? DICTS[DEFAULT_LOCALE][k] ?? key, vars);
 }
 
 /** Bound translator for a locale: const tr = translator("ko"); tr("tab.rent") */

@@ -1,5 +1,6 @@
 "use client";
 
+import { WarnText, warnsText } from "./warnings";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api";
 import { ErrorBox } from "./ErrorBox";
@@ -40,14 +41,11 @@ const UNRESOLVED_KO: Record<string, string> = {
   REMAINDER_PARTY: "나머지 귀속 당사자(플랫폼)가 가져감",
   HOLD: "보류 — 운영자가 받을 계정을 지정할 때까지 지급하지 않음",
 };
-const WARN_KO: Record<string, string> = {
-  SALE_RULES_MISSING: "매매 배분 규칙이 비어 있습니다. 매매 계약은 '규칙 미설정'으로 정산되지 않습니다.",
-};
 
-/** datetime-local value → ISO, or "" when empty; throws Error when in the past */
+/** datetime-local value (Korea time) → ISO, or "" when empty; throws Error when in the past */
 function effectiveIso(v: string): string | undefined {
   if (!v) return undefined;
-  const d = new Date(v);
+  const d = new Date(`${v}:00+09:00`);
   if (Number.isNaN(d.getTime())) throw new Error("적용 시작 일시가 올바르지 않습니다.");
   if (d.getTime() < Date.now() - 60_000) throw new Error("적용 시작 일시는 지금 이후여야 합니다(소급 적용 불가). 비워 두면 즉시 적용됩니다.");
   return d.toISOString();
@@ -205,7 +203,7 @@ function RatesTab({ ov, reload }: { ov: Overview; reload: () => Promise<void> })
       <section className="asec" aria-labelledby="r-cur">
         <h2 id="r-cur">중개보수 요율표 <span className="lock">운영자만 수정 · 바꾸면 새 버전</span></h2>
         <VersionMeta v={cur} />
-        {cur.warnings.map((w) => <div key={w} className="missing">{WARN_KO[w] ?? w}</div>)}
+        {cur.warnings.map((w) => <div key={w} className="missing"><WarnText w={w} /></div>)}
         {ok && <p className="msg-ok" role="status">{ok}</p>}
         {!editing && <BracketTables v={cur} />}
         {!editing && (
@@ -225,7 +223,7 @@ function RatesTab({ ov, reload }: { ov: Overview; reload: () => Promise<void> })
             onCancel={() => setEditing(false)}
             onSaved={async (n, w) => {
               setEditing(false);
-              setOk(`버전 ${n}을 만들었습니다.${w.length ? ` 경고: ${w.map((x) => WARN_KO[x] ?? x).join(" ")}` : ""}`);
+              setOk(`버전 ${n}을 만들었습니다.${w.length ? ` 경고: ${warnsText(w)}` : ""}`);
               await reload();
             }}
           />
@@ -477,7 +475,7 @@ function SplitsTab({ ov, reload }: { ov: Overview; reload: () => Promise<void> }
           onCancel={() => setEditing(false)}
           onSaved={async (n, w) => {
             setEditing(false);
-            setOk(`버전 ${n}을 만들었습니다.${w.length ? ` 경고: ${w.map((x) => WARN_KO[x] ?? x).join(" ")}` : ""}`);
+            setOk(`버전 ${n}을 만들었습니다.${w.length ? ` 경고: ${warnsText(w)}` : ""}`);
             await reload();
           }}
         />

@@ -1,5 +1,6 @@
 "use client";
 
+import { WarnText } from "./warnings";
 import { useCallback, useEffect, useState } from "react";
 import { formatWon } from "@/lib/money";
 import { api } from "./api";
@@ -17,10 +18,6 @@ interface EditRow { partyTypeId: string; mode: "PCT" | "FIXED"; value: string; a
 
 const pct = (bp: number | null) => (bp === null ? "" : `${(bp / 100).toFixed(bp % 100 ? 2 : 0)}%`);
 const ACCOUNT_KIND_KO: Record<string, string> = { OFFICE: "중개사무소", STORE: "QR 매장", USER: "사용자", AGENCY: "여행사", PARTNER: "제휴 상점" };
-export const FEE_WARN_KO: Record<string, string> = {
-  FEE_SPLIT_EXCEEDS_PRICE: "현재 판매가 기준으로 배분 합계(비율 적용액 + 정액)가 판매가를 넘습니다. 배분 표를 고치거나 가격을 확인하세요.",
-  TEMPLATE_FIXED_EXCEEDS_PRICE: "기본 템플릿의 정액 배분이 판매가를 넘습니다. 배분 표를 확인하세요.",
-};
 
 /** "12.5" → 1250 bp (max 2 decimals) */
 function toBp(v: string): number | null {
@@ -116,7 +113,7 @@ export function FeeSplitPanel({ url, canWrite }: { url: string; canWrite: boolea
       {!ov && !loadErr && <div className="fine" role="status">불러오는 중…</div>}
       {ov && (
         <>
-          {ov.warnings.map((w) => <div key={w} className="missing" role="alert">{FEE_WARN_KO[w] ?? w}</div>)}
+          {ov.warnings.map((w) => <div key={w} className="missing" role="alert"><WarnText w={w} /></div>)}
           <p className="fine" style={{ marginTop: 0 }}>
             판매가 {ov.price !== null ? formatWon(ov.price) : "미입력"} · 비율은 매출 대비(부가세 별도). 판매자·여행사·광고주 몫은 나머지로 자동 계산됩니다.
           </p>

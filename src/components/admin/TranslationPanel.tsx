@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
 import { ErrorBox, MissingList } from "./ErrorBox";
-import { REVIEW_KO, SOURCE_KO } from "./labels";
+import { REVIEW_KO, SOURCE_KO, fmtDateTime } from "./labels";
 import type { StaffListing } from "./ListingEditor";
 import { useFlash } from "./flash";
 
@@ -135,14 +135,14 @@ function TranslationForm({
         {cur && (
           <span className="fine" style={{ fontWeight: 400 }}>
             {" "}· {SOURCE_KO[cur.source] ?? cur.source} · {REVIEW_KO[cur.reviewStatus]}
-            {cur.reviewedAt && ` · 검수 ${new Date(cur.reviewedAt).toLocaleString("ko-KR")}`}
+            {cur.reviewedAt && ` · 검수 ${fmtDateTime(cur.reviewedAt)}`}
           </span>
         )}
       </h3>
       {cur?.stale && (
         <p className="badges" style={{ margin: "0 0 8px" }}>
           <StaleBadge show />
-          {cur.sourceChangedAt && <span className="fine">한국어 원문 변경 {new Date(cur.sourceChangedAt).toLocaleString("ko-KR")} · 확인 후 다시 저장하면 표시가 사라집니다.</span>}
+          {cur.sourceChangedAt && <span className="fine">한국어 원문 변경 {fmtDateTime(cur.sourceChangedAt)} · 확인 후 다시 저장하면 표시가 사라집니다.</span>}
         </p>
       )}
       {cur?.source === "machine" && cur.reviewStatus === "draft" && (
@@ -340,7 +340,7 @@ function OfficeForm({ v, lang, canEdit, onSaved }: { v: OfficeI18nView; lang: La
       {t?.machineSuggestion && (
         <div className="sugg" role="region" aria-label={`중개사무소 ${LANG_KO[lang]} 새 자동 번역`}>
           <b>새 자동 번역 <span className="bd mt">{MT_DRAFT_KO}</span></b>
-          <span className="fine">한국어 원문이 바뀌어 새로 만든 자동 번역입니다 ({new Date(t.machineSuggestion.createdAt).toLocaleString("ko-KR")}). 현재 번역은 그대로 유지됩니다.</span>
+          <span className="fine">한국어 원문이 바뀌어 새로 만든 자동 번역입니다 ({fmtDateTime(t.machineSuggestion.createdAt)}). 현재 번역은 그대로 유지됩니다.</span>
           {(Object.keys(OFFICE_KO) as OfficeKey[]).map((k) => (
             <div key={k} className="side" style={{ gap: 8 }}>
               <div><div className="fine">{OFFICE_KO[k]} · 현재 번역</div><div className="ro" lang={htmlLang}>{vals[k] || "(없음)"}</div></div>
@@ -427,7 +427,7 @@ function MachineSuggestionBox({
     <div className="sugg" role="region" aria-label={`${LANG_KO[lang]} 새 자동 번역`} style={{ marginBottom: 12 }}>
       <b>새 자동 번역 <span className="bd mt">{MT_DRAFT_KO}</span></b>
       <span className="fine">
-        한국어 원문이 바뀌어 새로 만든 자동 번역입니다 ({new Date(s.createdAt).toLocaleString("ko-KR")}). 현재 번역은 그대로 유지되며, 적용해도 저장하기 전까지는 바뀌지 않습니다.
+        한국어 원문이 바뀌어 새로 만든 자동 번역입니다 ({fmtDateTime(s.createdAt)}). 현재 번역은 그대로 유지되며, 적용해도 저장하기 전까지는 바뀌지 않습니다.
       </span>
       {rows.map(([label, cur, mt]) => (
         <div key={label} className="side" style={{ gap: 8 }}>

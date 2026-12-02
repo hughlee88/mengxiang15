@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import type { Locale } from "@/i18n";
+import { fillCount } from "@/i18n/plural";
 import type { InquiryKind, InquiryStrings, InquiryTerms, TourLimits } from "./inquiry-keys";
 import { SellPhotoPicker, type SellPhoto, type SellPhotoLimits } from "./SellPhotoPicker";
 import { clearResubmit, takeResubmit } from "./MyPageResubmit";
@@ -185,11 +186,11 @@ export function InquiryForm({
       if (!moveIn) return fail(s["inq.err.MOVE_IN_REQUIRED"], "moveIn");
       if (moveIn < todayKst()) return fail(s["inq.err.MOVE_IN_INVALID"], "moveIn");
       if (!stayNum || stayNum < 1) return fail(s["inq.err.STAY_REQUIRED"], "stay");
-      if (minDays && stayDays !== null && stayDays < minDays) return fail(fill(s["inq.err.STAY_TOO_SHORT"], { months: minMonths!, days: minDays }), "stay");
+      if (minDays && stayDays !== null && stayDays < minDays) return fail(fillCount(s, "inq.err.STAY_TOO_SHORT", { months: minMonths!, days: minDays }), "stay");
       if (!people) return fail(s["inq.err.PEOPLE_REQUIRED"], "people");
       if (over && terms?.extraOk === false) {
         setPop("blocked");
-        return fail(fill(s["inq.err.PEOPLE_OVER_LIMIT"], { n: maxPeople! }));
+        return fail(fillCount(s, "inq.err.PEOPLE_OVER_LIMIT", { n: maxPeople! }));
       }
       if (over && !ackOver) return setPop("info");
     }
@@ -197,7 +198,7 @@ export function InquiryForm({
       if (!date) return fail(s["inq.err.DATE_REQUIRED"], "date");
       if (date < todayKst()) return fail(s["inq.err.DATE_INVALID"], "date");
       const n = Number(people);
-      if (capP !== null && n > capP) return fail(fill(s["inq.err.PEOPLE_OVER_CAPACITY"], { n: capP }), "people");
+      if (capP !== null && n > capP) return fail(fillCount(s, "inq.err.PEOPLE_OVER_CAPACITY", { n: capP }), "people");
       if (minP !== null && n < minP) return fail(fill(s["inq.err.PEOPLE_UNDER_MIN"], { n: minP }), "people");
     }
     if (isSell) {
@@ -275,10 +276,10 @@ export function InquiryForm({
         return fail(s["inq.err.CONSENT_VERSION_CHANGED"], "consent");
       }
       case "STAY_TOO_SHORT":
-        return fail(fill(s["inq.err.STAY_TOO_SHORT"], { months: Number(d.minMonths ?? minMonths ?? 0), days: Number(d.minDays ?? minDays ?? 0) }), "stay");
+        return fail(fillCount(s, "inq.err.STAY_TOO_SHORT", { months: Number(d.minMonths ?? minMonths ?? 0), days: Number(d.minDays ?? minDays ?? 0) }), "stay");
       case "PEOPLE_OVER_LIMIT":
         setPop("blocked");
-        return fail(fill(s["inq.err.PEOPLE_OVER_LIMIT"], { n: Number(d.maxPeople ?? maxPeople ?? 0) }), "people");
+        return fail(fillCount(s, "inq.err.PEOPLE_OVER_LIMIT", { n: Number(d.maxPeople ?? maxPeople ?? 0) }), "people");
       case "MOVE_IN_INVALID":
         return fail(s["inq.err.MOVE_IN_INVALID"], "moveIn");
       case "MOVE_IN_REQUIRED":
@@ -307,7 +308,7 @@ export function InquiryForm({
       case "DATE_INVALID":
         return fail(s["inq.err.DATE_INVALID"], "date");
       case "PEOPLE_OVER_CAPACITY":
-        return fail(fill(s["inq.err.PEOPLE_OVER_CAPACITY"], { n: Number(d.capacity ?? capP ?? 0) }), "people");
+        return fail(fillCount(s, "inq.err.PEOPLE_OVER_CAPACITY", { n: Number(d.capacity ?? capP ?? 0) }), "people");
       case "PEOPLE_UNDER_MIN":
         return fail(fill(s["inq.err.PEOPLE_UNDER_MIN"], { n: Number(d.minPeople ?? minP ?? 0) }), "people");
       case "DEFECT_REQUIRED":
@@ -353,7 +354,7 @@ export function InquiryForm({
 
   const inv = (f: Field) => (err?.field === f ? true : undefined);
   const req = <span className="req" aria-label={s["inq.requiredMark"]}>*</span>;
-  const minHint = minDays ? fill(s["inq.stayMin"], { months: minMonths!, days: minDays }) : null;
+  const minHint = minDays ? fillCount(s, "inq.stayMin", { months: minMonths!, days: minDays }) : null;
   const stayShort = rent && minDays !== null && stayDays !== null && stayDays < minDays;
 
   return (

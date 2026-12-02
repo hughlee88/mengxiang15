@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiErr } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import { fmtKst, kstThisMonth, prevMonth, won } from "./SettlementCommon";
+import { kstLocalInput, kstLocalToIso } from "./OrderLabels";
 
 interface Payout {
   id: string; month: string; seq: number; partyTypeId: string; partyCode: string; partyName: string; accountKind: string; accountId: string; accountName: string | null;
@@ -152,11 +153,7 @@ export function PayoutMonth() {
   );
 }
 
-function nowLocal() {
-  const d = new Date();
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
-}
+const nowLocal = () => kstLocalInput();
 
 function PayDialog({ p, onClose, onPaid }: { p: Payout; onClose: () => void; onPaid: (p: Payout) => void }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -176,7 +173,7 @@ function PayDialog({ p, onClose, onPaid }: { p: Payout; onClose: () => void; onP
     if (!bankRef.trim()) return setErr(new Error("이체 참조 번호(은행 거래 번호 등)를 입력하세요."));
     setBusy(true);
     try {
-      const r = await api<Payout>(`/api/admin/payouts/${encodeURIComponent(p.id)}/pay`, { method: "POST", json: { paidAt: new Date(paidAt).toISOString(), bankRef: bankRef.trim(), ...(memo.trim() ? { memo: memo.trim() } : {}) } });
+      const r = await api<Payout>(`/api/admin/payouts/${encodeURIComponent(p.id)}/pay`, { method: "POST", json: { paidAt: kstLocalToIso(paidAt), bankRef: bankRef.trim(), ...(memo.trim() ? { memo: memo.trim() } : {}) } });
       onPaid(r);
     } catch (e) {
       setErr(e);
@@ -189,7 +186,7 @@ function PayDialog({ p, onClose, onPaid }: { p: Payout; onClose: () => void; onP
       <h2 id="pay-h" style={{ fontSize: 17, margin: "0 0 8px" }}>지급 처리</h2>
       <p style={{ margin: "0 0 10px" }}>{p.partyName} · {p.accountName ?? p.accountId}<br /><b className="money">{won(p.total)}</b> ({p.month} 결산, 몫 {p.shareCount}건)</p>
       <div style={{ display: "grid", gap: 8 }}>
-        <label>지급 일시 *<input type="datetime-local" value={paidAt} onChange={(e) => setPaidAt(e.target.value)} /></label>
+        <label>지급 일시 (한국 시간) *<input type="datetime-local" value={paidAt} max={kstLocalInput()} onChange={(e) => setPaidAt(e.target.value)} /></label>
         <label>이체 참조 번호 *<input value={bankRef} maxLength={100} onChange={(e) => setBankRef(e.target.value)} placeholder="예: 농협 20270105-001" /></label>
         <label>메모 (선택)<input value={memo} maxLength={500} onChange={(e) => setMemo(e.target.value)} /></label>
       </div>

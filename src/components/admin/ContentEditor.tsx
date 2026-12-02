@@ -13,7 +13,8 @@ import { api } from "./api";
 import { ContentMedia } from "./ContentMedia";
 import { ContentTranslation } from "./ContentTranslation";
 import { ErrorBox, MissingList } from "./ErrorBox";
-import { FEE_WARN_KO, FeeSplitPanel } from "./FeeSplitPanel";
+import { FeeSplitPanel } from "./FeeSplitPanel";
+import { warnsText } from "./warnings";
 import { FlashProvider, useFlash } from "./flash";
 import { CONTENT_TYPE_KO, STATUS_KO, contentSlugsFor, fmtDateTime, type ContentSlug } from "./labels";
 import { canCreate } from "./ContentList";
@@ -249,7 +250,7 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
       const before = item.status;
       const r = await api<{ item: StaffContent; warnings: string[] }>(`/api/content/${slug}/${item.id}`, { method: "PATCH", json: body });
       setBusy(false);
-      if (r.warnings.length) setWarn(r.warnings.map((w) => FEE_WARN_KO[w] ?? w).join(" "));
+      if (r.warnings.length) setWarn(warnsText(r.warnings));
       setOk(r.item.status !== before ? `저장했습니다. 공개된 내용을 고쳐 다시 승인 대기(${STATUS_KO[r.item.status]})로 바뀌었습니다.` : "저장했습니다.");
       onChange(r.item);
     } catch (e) {

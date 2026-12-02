@@ -1,5 +1,6 @@
 "use client";
 
+import { normalizeWarnings, warnText, warnsText } from "./warnings";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { api } from "./api";
@@ -28,14 +29,12 @@ interface ContractDetail extends ContractItem {
   overrideHistory: { id: string; before: unknown; after: unknown; reason: string; changedBy: string; at: string }[];
 }
 
-const WARN_KO = (w: string) => {
-  const [code, side] = w.split(":");
-  const s = side ? `${SIDE_KO[side] ?? side} ` : "";
-  if (code === "RULES_MISSING") return `${s}배분 규칙 없음`;
-  if (code === "BRACKET_MISSING") return `${s}요율 구간 없음`;
-  if (code === "PAYEE_UNRESOLVED") return `${s}받을 계정 없음`;
-  return w;
-};
+
+/** rule version whose split rows the operator applied to the contract ("현재 규칙 적용"); null when none */
+function appliedVersion(c: Pick<ContractItem, "override">): number | null {
+  const v = (c.override?.value as { appliedFeeRuleVersion?: unknown } | null | undefined)?.appliedFeeRuleVersion;
+  return typeof v === "number" ? v : null;
+}
 
 /** /admin/settlement — ADMIN: 건별 · 기간별/업체별 · 월 결산 */
 export function SettlementAdmin() {
@@ -131,7 +130,7 @@ function ContractsTab() {
               {items.map((c) => (
                 <Fragment key={c.contractId}>
                   <tr className={c.warnings.length ? "od" : undefined}>
-                    <td className="nw"><b translate="no">{c.listingNo ?? "—"}</b><div className="fine">규칙 v{c.feeRuleVersion}</div></td>
+                    <td className="nw"><b translate="no">{c.listingNo ?? "—"}</b><div className="fine">규칙 v{c.feeRuleVersion}{appliedVersion(c) !== null ? ` → v${appliedVersion(c)} 적용` : ""}</div></td>
                     <td>{DEAL_KO[c.dealKind]}<div className="fine money">{amountLine(c)}</div></td>
                     <td>{c.officeName ?? "—"}<div className="fine">{c.storeName ?? "귀속 매장 없음"}</div></td>
                     <td className="nw">{c.contractDate ?? "—"}<div className="fine">{c.paymentCompletedAt ? `집행 ${fmtKst(c.paymentCompletedAt)}` : "대금 집행 전"}</div></td>
@@ -139,7 +138,7 @@ function ContractsTab() {
                     <td className="nw">
                       {c.settleMonth && <span className="bd">정산 {c.settleMonth}</span>}
                       {c.override && <span className="bd pending">예외</span>}
-                      {c.warnings.map((w) => <span key={w} className="bd miss">{WARN_KO(w)}</span>)}
+                      {normalizeWarnings(c.warnings).map((w) => <span key={w} className="bd miss" title={warnText(w)}>{warnText(w, { short: true })}</span>)}
                     </td>
                     <td>
                       <button className="mini sm" aria-expanded={open === c.contractId} onClick={() => setOpen(open === c.contractId ? null : c.contractId)} aria-label={`${c.listingNo ?? c.contractId} 상세 ${open === c.contractId ? "닫기" : "열기"}`}>
@@ -218,7 +217,7 @@ function ContractDetailView({ id, onChanged }: { id: string; onChanged: () => vo
 
   const after = (r: { contract: ContractDetail; warnings: string[] }, text: string) => {
     setD(r.contract);
-    setMsg(`${text}${r.warnings.length ? ` (경고: ${r.warnings.map(WARN_KO).join(", ")})` : ""}`);
+    setMsg(`${text}${r.warnings.length ? ` ${warnsText(r.warnings)}` : ""}`);
     onChanged();
   };
 
@@ -228,7 +227,9 @@ function ContractDetailView({ id, onChanged }: { id: string; onChanged: () => vo
     if (!applyReason.trim()) return setErr(new Error("사유를 입력하세요."));
     setBusy(true);
     try {
-      after(await api(`${url}/apply-current-rules`, { method: "POST", json: { reason: applyReason.trim() } }), "현재 규칙의 배분을 이 계약에 적용했습니다.");
+      const r = await api<{ contract: ContractDetail; warnings: string[] }>(`${url}/apply-current-rules`, { method: "POST", json: { reason: applyReason.trim() } });
+      const v = appliedVersion(r.contract);
+      after(r, `현재 규칙${v !== null ? `(v${v})` : ""}의 배분을 이 계약에 적용했습니다.`);
       setApplyReason("");
     } catch (e) {
       setErr(e);
@@ -245,6 +246,7 @@ function ContractDetailView({ id, onChanged }: { id: string; onChanged: () => vo
         <span className="bd">계약 {d.contractId}</span>
         <Link className="bd" href={`/admin/inquiries/${d.inquiryId}/contract`}>계약 내용 화면</Link>
         <span className="bd">규칙 v{d.feeRuleVersion} 스냅샷</span>
+        {appliedVersion(d) !== null && <span className="bd pending">배분: 규칙 v{appliedVersion(d)} 적용</span>}
         {d.feeCollectedFrom && <span className="bd">수수료 받는 쪽: {d.feeCollectedFrom === "BOTH" ? "양쪽" : SIDE_KO[d.feeCollectedFrom] ?? d.feeCollectedFrom}</span>}
         {!d.live && <span className="bd miss">대체된 계약</span>}
         {locked && <span className="bd approved">지급(결산)에 포함됨 · 수정 불가</span>}

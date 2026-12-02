@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { fillCount } from "@/i18n/plural";
 import { useRouter } from "next/navigation";
 import type { Locale } from "@/i18n";
 import type { listFavorites, myInquiries, myOrders } from "@/server/commerce/me";
@@ -248,10 +249,10 @@ function Inquiries({ locale, s }: { locale: Locale; s: S }) {
         const pre = prefillOf(i);
         const facts = [
           i.checkIn && i.kind === "RENT" ? fill(s["me.moveIn"], { date: i.checkIn }) : "",
-          i.stayMonths ? fill(s["me.stayMonths"], { n: i.stayMonths }) : i.stayDays ? fill(s["me.stayDays"], { n: i.stayDays }) : "",
+          i.stayMonths ? fillCount(s, "me.stayMonths", { n: i.stayMonths }) : i.stayDays ? fillCount(s, "me.stayDays", { n: i.stayDays }) : "",
           i.kind === "TOUR" && (typeof (i.details as { date?: unknown } | null)?.date === "string" || i.checkIn)
             ? fill(s["me.date"], { date: String((i.details as { date?: string } | null)?.date ?? i.checkIn) }) : "",
-          i.people ? fill(s["me.people"], { n: i.people }) : "",
+          i.people ? fillCount(s, "me.people", { n: i.people }) : "",
         ].filter(Boolean);
         return (
           <li key={i.id} className="cm-card">

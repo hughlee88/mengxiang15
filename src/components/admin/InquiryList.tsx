@@ -6,7 +6,7 @@ import type { listInquiries } from "@/server/inquiries/service";
 import { api } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import {
-  CONTRACT_SUB_BD, CONTRACT_SUB_KO, INQ_KIND_KO, TARGET_TYPE_KO, INQ_STATUS_BD, INQ_STATUS_KO, elapsedKo, fmtDateTime, minutesSince, stayKo,
+  CONTRACT_SUB_BD, CONTRACT_SUB_KO, INQ_KIND_KO, TARGET_TYPE_KO, INQ_STATUS_BD, INQ_STATUS_KO, elapsedKo, fmtClockKst, fmtDateTime, minutesSince, stayKo,
 } from "./labels";
 import { useMe } from "./StaffShell";
 
@@ -110,7 +110,7 @@ export function InquiryList() {
       <div className="row" style={{ marginBottom: 8 }}>
         <h1 style={{ fontSize: 20, margin: 0 }}>상담 관리</h1>
         <span className="fine" role="status" aria-live="polite">
-          {updatedAt ? `${new Date(updatedAt).toLocaleTimeString("ko-KR", { timeStyle: "short" })} 기준 · 1분마다 새로고침` : ""}
+          {updatedAt ? `${fmtClockKst(updatedAt)} 기준 · 1분마다 새로고침` : ""}
         </span>
       </div>
       <p className="fine" style={{ marginTop: 0 }}>

@@ -6,6 +6,9 @@ import { formatWon } from "@/lib/money";
 import { api, ApiErr } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import { fmtTime } from "./RawAssets";
+import { fmtDateTime } from "./labels";
+import { kstLocalInput, kstLocalToIso } from "./OrderLabels";
+import { normalizeWarnings, WarnText } from "./warnings";
 import { FeeCard, SIDE_KO, CLASS_KO, COLLECTED_KO, parsePct, pctBp, bpToInput, persistedFeeView, won, type FeeView, type PersistedFee } from "./SettlementCommon";
 import { useMe } from "./StaffShell";
 import { formatBytes, uploadErrorKo, uploadRawFile, type RawAsset } from "./upload";
@@ -88,22 +91,6 @@ function FeePreviewBox({ p, title }: { p: Preview; title?: string }) {
 
 const STATUS_KO: Record<Submission["status"], string> = { SUBMITTED: "운영자 확인 대기", CONFIRMED: "운영자 확인 완료", REJECTED: "반려됨 · 수정 후 다시 제출" };
 const STATUS_BD: Record<Submission["status"], string> = { SUBMITTED: "pending", CONFIRMED: "approved", REJECTED: "miss" };
-const WARN_KO: Record<string, string> = {
-  SALE_RULES_MISSING: "매매 배분 규칙이 아직 설정되지 않았습니다. 정산(W4) 전에 '설정'에서 매매 배분 규칙을 입력해야 지급액이 계산됩니다.",
-  LEGACY_OVERRIDE_NOT_CARRIED: "이전 계약에 있던 건별 예외 배분은 새 계약으로 옮겨지지 않았습니다. 필요하면 정산 화면에서 다시 입력하세요.",
-};
-/** "PAYEE_UNRESOLVED:pt_code" → Korean (party type code is shown as-is) */
-function warnKo(w: string) {
-  if (WARN_KO[w]) return WARN_KO[w];
-  const [code, side, party] = w.split(":");
-  const sk = side ? (SIDE_KO[side] ?? side) : "";
-  if (code === "RULES_MISSING") return `${sk} 중개보수의 배분 규칙이 없어 아직 지급되지 않습니다. '설정'에서 규칙을 입력한 뒤 정산 화면에서 '현재 규칙 적용'을 누르세요.`;
-  if (code === "FEE_BRACKET_MISSING") return `${sk}: 적용할 요율 구간이 없어 중개보수가 0원입니다. 정산 화면에서 예외로 금액을 입력하세요.`;
-  if (code === "UNRESOLVED_TO_PLATFORM") return `${sk} ${party ?? ""} 몫은 받을 계정이 없어 플랫폼에 귀속되었습니다.`;
-  const m = /^PAYEE_UNRESOLVED:(.+)$/.exec(w);
-  if (m) return `지급받을 계정을 자동으로 정하지 못한 당사자가 있습니다 (${m[1]}). 정산(W4) 때 운영자가 지정해야 합니다.`;
-  return w;
-}
 const FIELD_KO: Record<string, string> = {
   deposit: "보증금", monthlyRent: "월세", annualRent: "연세", salePrice: "매매가", leaseStart: "임대 시작일", leaseEnd: "임대 종료일", contractDate: "계약일",
 };
@@ -117,14 +104,10 @@ const digits = (s: string) => s.replace(/\D/g, "").replace(/^0+(?=\d)/, "").slic
 const withCommas = (d: string) => d.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 const moneyStr = (v: number | null) => (v === null ? "" : String(v));
 
-/** ISO → value for <input type="datetime-local"> (local time) */
-function toLocalInput(iso: string | null) {
-  if (!iso) return "";
-  const d = new Date(iso);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-const fromLocalInput = (v: string) => (v ? new Date(v).toISOString() : null);
+/** ISO → value for <input type="datetime-local"> (Korea time) */
+const toLocalInput = (iso: string | null) => (iso ? kstLocalInput(new Date(iso)) : "");
+/** datetime-local value (Korea time) → ISO */
+const fromLocalInput = (v: string) => kstLocalToIso(v) ?? null;
 
 /** Digits-only money input; shows thousand separators and the ₩ amount below. */
 function MoneyInput({ id, label, value, onChange, required, disabled }: { id: string; label: string; value: string; onChange: (d: string) => void; required?: boolean; disabled?: boolean }) {
@@ -196,7 +179,7 @@ export function ContractSubmissionPage({ inquiryId }: { inquiryId: string }) {
         {s?.payable && <span className="bd approved">정산 지급 대상 (계약 확인 + 대금 집행 완료)</span>}
         {s?.contractId && <span className="bd">계약 {s.contractId}</span>}
         {v?.contract && (
-          <span className="bd" title="확인 시점에 저장된 배분 규칙 스냅샷">배분 규칙 버전 {v.contract.feeRuleVersion} 적용 · 확인 {new Date(v.contract.createdAt).toLocaleString("ko-KR")}</span>
+          <span className="bd" title="확인 시점에 저장된 배분 규칙 스냅샷">배분 규칙 버전 {v.contract.feeRuleVersion} 적용 · 확인 {fmtDateTime(v.contract.createdAt)}</span>
         )}
         {v?.contract?.confirmNote && <p className="fine">확인 메모: {v.contract.confirmNote}</p>}
       </p>
@@ -204,7 +187,7 @@ export function ContractSubmissionPage({ inquiryId }: { inquiryId: string }) {
       {warnings.length > 0 && (
         <div className="missing" role="alert">
           <b>확인 시 경고</b>
-          <ul>{warnings.map((w) => <li key={w}>{warnKo(w)}</li>)}</ul>
+          <ul>{normalizeWarnings(warnings).map((w) => <li key={w}><WarnText w={w} /></li>)}</ul>
         </div>
       )}
       {s?.status === "REJECTED" && s.rejectReason && (
@@ -230,7 +213,7 @@ export function ContractSubmissionPage({ inquiryId }: { inquiryId: string }) {
       )}
       {s?.status === "CONFIRMED" && v.settlement && <SettlementSection fees={v.settlement} broker={isBroker && !isAdmin} />}
 
-      {isAdmin && s && <AdminActions key={s.updatedAt} inquiryId={v.inquiryId} s={s} onSaved={onSaved} />}
+      {isAdmin && s && <AdminActions key={s.updatedAt} inquiryId={v.inquiryId} s={s} locked={!!v.settlement?.some((f) => f.splits.some((x) => x.payout))} onSaved={onSaved} />}
       {isBroker && s?.status === "CONFIRMED" && <p className="fine">운영자가 확인한 계약은 수정할 수 없습니다. 바꿀 내용이 있으면 운영자에게 문의하세요.</p>}
     </div>
   );
@@ -303,7 +286,7 @@ function SubmissionView({ s }: { s: Submission }) {
 function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; onSaved: (s: Submission, msg: string) => void }) {
   const [kind, setKind] = useState<Kind>(s ? kindOf(s) : "monthly");
   const [annualRent, setAnnualRent] = useState(moneyStr(s?.annualRent ?? null));
-  const [officetelQ, setOfficetelQ] = useState<boolean | null>(s?.officetelQualified ?? view.officetel?.suggested ?? null);
+  const [officetelQ, setOfficetelQ] = useState<boolean | null>(s?.officetelQualified ?? null); // never pre-selected: the broker chooses explicitly
   const [collected, setCollected] = useState<Collected>(s?.feeCollectedFrom ?? "BOTH");
   const [vatIncl, setVatIncl] = useState(s?.brokerVatIncluded ?? false);
   const [agreed, setAgreed] = useState<Partial<Record<Side, string>>>(() => Object.fromEntries(Object.entries(s?.agreedRateBp ?? {}).map(([k, bp]) => [k, bpToInput(bp)])));
@@ -371,15 +354,19 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
         setPreview(r);
         setPreviewErr(null);
         // keep agreed-rate inputs exactly for the negotiable sides of this result
+        // one bracket applies to every side (same transaction amount) → a negotiable bracket means all sides need a rate
         const next: Partial<Record<Side, number>> = {};
-        for (const sd of r.sides) if (sd.negotiable && sd.maxRateBp !== null) next[sd.side] = sd.maxRateBp;
+        const neg = r.sides.find((sd) => sd.negotiable && sd.maxRateBp !== null);
+        if (neg) for (const sd of PAYER_SIDES[deal]) next[sd] = neg.maxRateBp!;
         setNegSides((cur) => (JSON.stringify(cur) === JSON.stringify(next) ? cur : next));
       } catch (e) {
         if (!live) return;
         setPreview(null);
         if (e instanceof ApiErr && e.code === "AGREED_RATE_REQUIRED") {
+          // same bracket for every side → show the agreed-rate input of all paying sides at once
           const d = e.details as { side: Side; maxRateBp: number };
-          setNegSides((cur) => (cur[d.side] === d.maxRateBp ? cur : { ...cur, [d.side]: d.maxRateBp }));
+          const next = Object.fromEntries(PAYER_SIDES[deal].map((sd) => [sd, d.maxRateBp])) as Partial<Record<Side, number>>;
+          setNegSides((cur) => (JSON.stringify(cur) === JSON.stringify(next) ? cur : next));
         }
         setPreviewErr(e instanceof ApiErr ? { code: e.code, message: e.message } : { code: "UNKNOWN", message: String((e as Error)?.message ?? e) });
       }
@@ -389,7 +376,7 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
       live = false;
       clearTimeout(t);
     };
-  }, [previewKey, view.inquiryId]);
+  }, [previewKey, view.inquiryId, deal]);
 
   async function pickDoc(f: File | undefined) {
     if (!f) return;
@@ -483,10 +470,11 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
           <p className="fine" style={{ margin: 0 }}>
             전용 {view.officetel.maxAreaM2 ?? 85}㎡ 이하 + 입식부엌·화장실·목욕시설을 갖추면 주거용 요율을 적용합니다.
             {view.officetel.areaM2 && ` 매물 전용면적 ${view.officetel.areaM2}㎡`}
-            {view.officetel.suggested !== null && ` → 제안: ${view.officetel.suggested ? "충족" : "충족하지 않음"} (현장 확인 후 선택)`}
+            {view.officetel.suggested !== null && ` → ${view.officetel.suggested ? "면적 기준 충족 가능" : "면적 기준 미충족"}`}
           </p>
-          <label className="chkrow"><input type="radio" name="c-otq" checked={officetelQ === true} onChange={() => setOfficetelQ(true)} /> 요건 충족 (주거용 오피스텔 요율)</label>
-          <label className="chkrow"><input type="radio" name="c-otq" checked={officetelQ === false} onChange={() => setOfficetelQ(false)} /> 충족하지 않음 (그 외 요율)</label>
+          <p className="fine" style={{ margin: "2px 0 0" }}>시설 요건은 현장에서 확인한 뒤 아래에서 직접 고르세요.</p>
+          <label className="chkrow"><input type="radio" name="c-otq" checked={officetelQ === true} onChange={() => setOfficetelQ(true)} /> 충족 (주거용 오피스텔 요율)</label>
+          <label className="chkrow"><input type="radio" name="c-otq" checked={officetelQ === false} onChange={() => setOfficetelQ(false)} /> 미충족 (그 외 요율)</label>
         </fieldset>
       )}
       <div className="grid2">
@@ -512,7 +500,11 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
         ) : preview ? (
           <FeePreviewBox p={preview} />
         ) : previewErr ? (
-          <div className={previewErr.code === "AGREED_RATE_REQUIRED" ? "rs-note warn" : "missing"} role="alert">{previewErr.message}</div>
+          <div className={previewErr.code === "AGREED_RATE_REQUIRED" ? "rs-note warn" : "missing"} role="alert">
+            {previewErr.code === "AGREED_RATE_REQUIRED"
+              ? `협의 구간입니다. 위 합의 요율 칸(${paySides.filter((sd) => negSides[sd] !== undefined && parsePct(agreed[sd] ?? "") === null).map((sd) => SIDE_KO[sd]).join(", ") || "합의 요율"})을 입력하면 중개보수를 계산합니다.`
+              : previewErr.message}
+          </div>
         ) : (
           <p className="fine" role="status" style={{ margin: 0 }}>계산 중…</p>
         )}
@@ -556,7 +548,8 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
   );
 }
 
-function AdminActions({ inquiryId, s, onSaved }: { inquiryId: string; s: Submission; onSaved: (s: Submission, msg: string, w?: string[]) => void }) {
+/** `locked`: a share of this contract is already in a monthly payout → the payment date can no longer change */
+function AdminActions({ inquiryId, s, locked, onSaved }: { inquiryId: string; s: Submission; locked: boolean; onSaved: (s: Submission, msg: string, w?: string[]) => void }) {
   const [reason, setReason] = useState("");
   const [note, setNote] = useState("");
   const [paid, setPaid] = useState(toLocalInput(s.paymentCompletedAt));
@@ -626,12 +619,19 @@ function AdminActions({ inquiryId, s, onSaved }: { inquiryId: string; s: Submiss
             {s.payable ? <b>정산 지급 대상</b> : <span>대금 집행 완료일이 기록되면 정산 지급 대상이 됩니다.</span>}
           </p>
           <div className="grid2">
-            <label htmlFor="a-paid">대금 집행 완료 일시<input id="a-paid" type="datetime-local" value={paid} onChange={(e) => setPaid(e.target.value)} /></label>
-            <label htmlFor="a-preason">기록 사유 *<input id="a-preason" maxLength={300} value={payReason} onChange={(e) => setPayReason(e.target.value)} placeholder="예: 잔금 입금 확인(통장 사본)" /></label>
+            <label htmlFor="a-paid">
+              대금 집행 완료 일시 (한국 시간)
+              <input id="a-paid" type="datetime-local" value={paid} max={kstLocalInput()} disabled={locked} aria-describedby={locked ? "a-paid-lock" : undefined} onChange={(e) => setPaid(e.target.value)} />
+            </label>
+            {!locked && <label htmlFor="a-preason">기록 사유 *<input id="a-preason" maxLength={300} value={payReason} onChange={(e) => setPayReason(e.target.value)} placeholder="예: 잔금 입금 확인(통장 사본)" /></label>}
           </div>
-          <div className="acts-row" style={{ marginTop: 8 }}>
-            <button className="mini pri" disabled={busy} onClick={setPayment}>대금 집행 완료일 저장</button>
-          </div>
+          {locked ? (
+            <p id="a-paid-lock" className="rs-note">이 계약의 배분 몫이 이미 월 결산(지급)에 포함되어 대금 집행일을 바꿀 수 없습니다.</p>
+          ) : (
+            <div className="acts-row" style={{ marginTop: 8 }}>
+              <button className="mini pri" disabled={busy} onClick={setPayment}>대금 집행 완료일 저장</button>
+            </div>
+          )}
         </>
       )}
       <ErrorBox error={err} />

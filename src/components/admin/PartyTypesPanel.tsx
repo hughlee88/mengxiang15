@@ -1,5 +1,6 @@
 "use client";
 
+import { warnText } from "./warnings";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
 import { ErrorBox } from "./ErrorBox";
@@ -7,9 +8,6 @@ import { RESOLVER_KO, fmtKst } from "./SettlementCommon";
 
 export interface PartyType { id: string; code: string; nameKo: string; resolver: string; active: boolean; sort: number; vatOnFee: boolean; createdAt: string; updatedAt: string }
 
-const WARN_KO: Record<string, string> = {
-  PARTY_TYPE_IN_CURRENT_RULES: "이 유형은 지금 적용 중인 배분 규칙에 들어 있습니다. 새 계약에 쓰지 않으려면 '배분 규칙'에서 이 행을 빼고 새 버전을 만드세요.",
-};
 
 /** 당사자 유형: list / add / rename / (de)activate. code and resolver are fixed once created. ADMIN */
 export function PartyTypesPanel({ onChanged }: { onChanged?: () => void }) {
@@ -61,7 +59,7 @@ export function PartyTypesPanel({ onChanged }: { onChanged?: () => void }) {
   const patch = (p: PartyType, body: Record<string, unknown>, done: string) =>
     run(async () => {
       const r = await api<{ item: PartyType; warnings: string[] }>(`/api/admin/party-types/${encodeURIComponent(p.id)}`, { method: "PATCH", json: body });
-      return [done, ...r.warnings.map((w) => WARN_KO[w] ?? w)].join(" ");
+      return [done, ...r.warnings.map((w) => warnText(w))].join(" ");
     });
 
   return (

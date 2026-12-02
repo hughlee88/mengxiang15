@@ -70,6 +70,16 @@ export function fmtDateTime(iso: string | null | undefined) {
   return iso ? new Date(iso).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short", timeZone: "Asia/Seoul" }) : "";
 }
 
+/** "2026-12-02" — calendar date in Korea time (staff screens always show KST) */
+export function fmtDateKst(iso: string | null | undefined) {
+  return iso ? new Date(Date.parse(iso) + 9 * 3_600_000).toISOString().slice(0, 10) : "";
+}
+
+/** "오후 3:04" — time of day in Korea time */
+export function fmtClockKst(iso: string | number | Date) {
+  return new Date(iso).toLocaleTimeString("ko-KR", { timeStyle: "short", timeZone: "Asia/Seoul" });
+}
+
 /** minutes since iso (≥ 0) */
 export function minutesSince(iso: string, now = Date.now()) {
   return Math.max(0, Math.floor((now - Date.parse(iso)) / 60_000));

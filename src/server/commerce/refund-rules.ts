@@ -65,7 +65,7 @@ export function evaluateTravel(tiers: readonly TravelTier[], serviceDate: Date, 
   const refundBp = tier?.refundBp ?? 0;
   return {
     ruleCode: "TRAVEL_TIER", cancellable: true, refundBp, daysBefore, tier,
-    note: `이용일 ${daysBefore}일 전 취소 (한국 시간 달력일) → ${refundBp === BP_SCALE ? "전액" : refundBp === 0 ? "환불 없음" : `${refundBp / 100}%`} 환불`,
+    note: `이용일 ${daysBefore}일 전 취소 (한국 시간 달력일) → ${refundBp === BP_SCALE ? "전액 환불" : refundBp === 0 ? "환불 없음" : `${refundBp / 100}% 환불`}`,
   };
 }
 

@@ -12,7 +12,7 @@ import type { toStaffListing } from "@/server/listings/serialize";
 import type { propertySuggestions } from "@/server/properties/service";
 import { api, ApiErr } from "./api";
 import { ErrorBox, MissingList } from "./ErrorBox";
-import { SEC_KO, STATUS_KO } from "./labels";
+import { SEC_KO, STATUS_KO, fmtDateTime } from "./labels";
 import { MediaManager } from "./MediaManager";
 import { CopyNo } from "./CopyNo";
 import { RawSection } from "./RawSection";
@@ -466,8 +466,8 @@ function StatusPanel({ l, role, onChange }: { l: StaffListing; role: string; onC
       <h2 id="s-status">상태 · 승인</h2>
       <p style={{ margin: "0 0 8px" }}>
         현재 상태: <b>{STATUS_KO[s]}</b>
-        {l.submittedAt && <span className="fine"> · 요청 {new Date(l.submittedAt).toLocaleString("ko-KR")}</span>}
-        {l.approvedAt && <span className="fine"> · 승인 {new Date(l.approvedAt).toLocaleString("ko-KR")}</span>}
+        {l.submittedAt && <span className="fine"> · 요청 {fmtDateTime(l.submittedAt)}</span>}
+        {l.approvedAt && <span className="fine"> · 승인 {fmtDateTime(l.approvedAt)}</span>}
       </p>
       {l.rejectReason && <div className="missing">반려 사유: {l.rejectReason}</div>}
       {buttons.length > 0 ? <div className="acts-row">{buttons}</div> : <p className="fine">이 계정에서 할 수 있는 상태 변경이 없습니다.</p>}

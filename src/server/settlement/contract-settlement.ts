@@ -144,7 +144,7 @@ export async function persistContractSettlement(tx: Tx, contractId: string, acto
     if (useOverride) lines.push(`배분: 운영자 예외 규칙${override?.appliedFeeRuleVersion ? ` (규칙 v${override.appliedFeeRuleVersion} 적용)` : ""}`);
     else if (status === "RULES_MISSING") lines.push("배분 규칙이 없습니다 — 운영자가 규칙을 입력한 뒤 '현재 규칙 적용'을 해야 지급됩니다");
     const remainderName = snap.partyTypes[snap.remainderPartyTypeId]?.nameKo ?? codeOf(snap.remainderPartyTypeId);
-    for (const sh of shares) if (sh.note === UNRESOLVED_TO_PLATFORM) lines.push(`${snap.partyTypes[sh.partyTypeId]?.nameKo ?? codeOf(sh.partyTypeId)} 몫 ${won(sh.amount)}: 받을 계정이 없어 ${remainderName} 귀속 (규칙 v${snap.version})`);
+    for (const sh of shares) if (sh.note === UNRESOLVED_TO_PLATFORM) lines.push(`${snap.partyTypes[sh.partyTypeId]?.nameKo ?? codeOf(sh.partyTypeId)} 몫 ${won(sh.amount)}: 받을 계정이 없어 ${remainderName} 귀속 (규칙 v${useOverride && override?.appliedFeeRuleVersion ? override.appliedFeeRuleVersion : snap.version})`);
     await tx.brokerageFee.create({
       data: {
         contractId, side: sf.side, transactionAmount: sf.transactionAmount, rateAppliedBp: sf.rateAppliedBp, capAmount: sf.capAmount, feeAmount: sf.fee,
