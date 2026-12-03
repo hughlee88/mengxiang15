@@ -301,7 +301,7 @@ function UsersPanel({ offices, reloadLimits }: { offices: Office[]; reloadLimits
           onCreated={async (u) => {
             setCreating(false);
             setRole(u.role as StaffRole);
-            await afterChange(`${ROLE_KO[u.role] ?? u.role} 계정 ${u.email}을 만들었습니다. 비밀번호는 본인에게 직접 전달하세요.`);
+            await afterChange(`${ROLE_KO[u.role] ?? u.role} 계정 ${withEulReul(u.email ?? u.name ?? "")} 만들었습니다. 비밀번호는 본인에게 직접 전달하세요.`);
           }}
         />
       )}

@@ -13,7 +13,7 @@ async function Gate() {
     return (
       <div className="empty" role="status">
         <h1 style={{ fontSize: 20 }}>통계 (준비 중)</h1>
-        <p>통계 화면은 아직 열리지 않았습니다. 기능 플래그 <code>stats</code>를 켜면 표시됩니다.</p>
+        <p>통계 화면이 꺼져 있습니다. 설정 → 기능 켜기/끄기에서 “통계”를 켜면 표시됩니다.</p>
       </div>
     );
   }

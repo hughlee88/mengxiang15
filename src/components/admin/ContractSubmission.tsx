@@ -571,7 +571,7 @@ function AdminActions({ inquiryId, s, locked, onSaved }: { inquiryId: string; s:
   const confirm = () =>
     run(async () => {
       const r = await api<{ submission: Submission; contract: { id: string; feeRuleVersion: number }; warnings: string[] }>(`${base}/confirm`, { method: "POST", json: note.trim() ? { note: note.trim() } : {} });
-      onSaved(r.submission, `계약을 확인했습니다. 배분 규칙 버전 ${r.contract.feeRuleVersion}이 계약(${r.contract.id})에 스냅샷으로 저장되었습니다.`, r.warnings);
+      onSaved(r.submission, `계약을 확인했습니다. 지금 적용 중인 배분 규칙(버전 ${r.contract.feeRuleVersion})이 이 계약에 고정 저장되었습니다.`, r.warnings);
     });
   const reject = () => {
     if (!reason.trim()) {

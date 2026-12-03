@@ -97,7 +97,7 @@ export function OutboxView() {
       </p>
       {res && (
         <p className="fine">
-          이메일: {DRIVER_KO[res.drivers.EMAIL]} · 알림톡: {DRIVER_KO[res.drivers.KAKAO]} · 발송은 워커가 처리합니다 (보통 30초 간격).
+          이메일: {DRIVER_KO[res.drivers.EMAIL]} · 알림톡: {DRIVER_KO[res.drivers.KAKAO]} · 발송은 백그라운드 작업이 몇십 초 간격으로 처리합니다.
         </p>
       )}
       <div className="filters">
