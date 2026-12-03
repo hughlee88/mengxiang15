@@ -23,7 +23,7 @@ export function contentHome(role: string) {
   return `/admin/content/${contentSlugsFor(role)[0] ?? "shop-items"}`;
 }
 
-export type ShellPage = "listings" | "properties" | "editor" | "upload" | "contract" | "inquiries" | "stores" | "store" | "content" | "approvals" | "agencies" | "settings" | "settlement" | "mysettlement" | "orders" | "commerce" | "ads" | "stats" | "commerceown";
+export type ShellPage = "listings" | "properties" | "editor" | "upload" | "contract" | "inquiries" | "stores" | "store" | "content" | "approvals" | "agencies" | "settings" | "settlement" | "mysettlement" | "orders" | "commerce" | "ads" | "stats" | "commerceown" | "outbox";
 
 /** Staff area chrome: loads /api/auth/me, redirects to /admin/login when signed out, menus by permission. */
 export function StaffShell({ current, need, children }: { current: ShellPage; need?: string; children: ReactNode }) {
@@ -104,6 +104,7 @@ export function StaffShell({ current, need, children }: { current: ShellPage; ne
             </>
           )}
           {p.has("stats:read") && <Link href="/admin/stats" aria-current={current === "stats" ? "page" : undefined}>통계</Link>}
+          {p.has("outbox:read") && <Link href="/admin/outbox" aria-current={current === "outbox" ? "page" : undefined}>알림 발송함</Link>}
           {p.has("commerce:settlement_own") && (
             <Link href="/admin/commerce/own" aria-current={current === "commerceown" ? "page" : undefined}>내 정산</Link>
           )}

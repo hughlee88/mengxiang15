@@ -23,8 +23,9 @@ coverage
 *.pem
 *.key
 
-# not part of the app image
-demo
+# not part of the app image (demo/media is kept: build:scripts copies it to dist/demo-media for trial:demo)
+demo/*
+!demo/media
 storage
 media
 index.html

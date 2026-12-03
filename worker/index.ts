@@ -10,6 +10,7 @@
 import { existsSync } from "node:fs";
 import { getDb } from "@/server/db";
 import { runJobsOnce } from "@/server/jobs";
+import { isTrialMode, trialModeIgnored } from "@/server/trial";
 
 // dev convenience: read .env when present (production gets env from docker compose; existing variables win)
 if (existsSync(".env")) process.loadEnvFile(".env");
@@ -43,6 +44,8 @@ async function tick() {
 
 async function main() {
   console.log(`[worker] start (interval ${intervalMs} ms${once ? ", once" : ""})`);
+  if (isTrialMode()) console.log("[worker] TRIAL_MODE=1 — 시험 운영: dev 발송함·dev 번역 허용 (실제 발송 없음)");
+  else if (trialModeIgnored()) console.warn("[worker] TRIAL_MODE is set but ignored (needs NODE_ENV=production and the value 1)");
   do {
     try {
       await tick();

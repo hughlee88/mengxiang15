@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { HTML_LANG, LOCALES, isLocale, t } from "@/i18n";
 import { PageViewBeacon } from "@/components/customer/PageViewBeacon";
+import { TrialBanner } from "@/components/shared/TrialBanner";
 import "../globals.css";
 
 export function generateStaticParams() {
@@ -40,6 +41,9 @@ export default async function CustomerRootLayout({ children, params }: LayoutPro
         <div className="app">{children}</div>
         <Suspense fallback={null}>
           <PageViewBeacon lang={locale} />
+        </Suspense>
+        <Suspense fallback={null}>
+          <TrialBanner text={t(locale, "trial.banner")} />
         </Suspense>
       </body>
     </html>

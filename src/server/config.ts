@@ -3,6 +3,8 @@
  * Business values (fee rates, split ratios, incentives, max listings, video max seconds…) live in the
  * `settings` table — see src/server/settings.ts.
  */
+import { sessionCookieName, secureCookiesEnabled } from "./trial";
+
 export const AUTH = {
   /** failed logins before the account is locked */
   LOCKOUT_MAX_ATTEMPTS: 5,
@@ -23,10 +25,18 @@ export const AUTH = {
 } as const;
 
 export const COOKIES = {
-  /** __Host- prefix requires Secure, so it is only used in production */
-  session: process.env.NODE_ENV === "production" ? "__Host-m15_session" : "m15_session",
+  /**
+   * __Host- prefix requires Secure, so it is only used in production — and not under TRIAL_MODE=1 (http on the LAN).
+   * Read per request (getter) so the same build serves both modes; see src/server/trial.ts.
+   */
+  get session(): string {
+    return sessionCookieName();
+  },
   visitor: "m15_vid",
 } as const;
+
+/** `secure` flag of every cookie we set: production without TRIAL_MODE */
+export const secureCookies = () => secureCookiesEnabled();
 
 export const UPLOAD = {
   PHOTO_MAX_BYTES: 15 * 1024 * 1024,

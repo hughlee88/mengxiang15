@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { NextRequest, NextResponse } from "next/server";
-import { AUTH, COOKIES, isProd } from "../config";
+import { AUTH, COOKIES, secureCookies } from "../config";
 import { getDb, type Role } from "../db";
 
 export interface SessionUser {
@@ -41,7 +41,7 @@ export async function createSession(userId: string, role: Role, ip: string | nul
 export function setSessionCookie(res: NextResponse, token: string, expiresAt: Date) {
   res.cookies.set(COOKIES.session, token, {
     httpOnly: true,
-    secure: isProd(),
+    secure: secureCookies(),
     sameSite: "lax",
     path: "/",
     expires: expiresAt,
@@ -49,7 +49,7 @@ export function setSessionCookie(res: NextResponse, token: string, expiresAt: Da
 }
 
 export function clearSessionCookie(res: NextResponse) {
-  res.cookies.set(COOKIES.session, "", { httpOnly: true, secure: isProd(), sameSite: "lax", path: "/", maxAge: 0 });
+  res.cookies.set(COOKIES.session, "", { httpOnly: true, secure: secureCookies(), sameSite: "lax", path: "/", maxAge: 0 });
 }
 
 export async function getSessionUser(req: NextRequest): Promise<SessionUser | null> {

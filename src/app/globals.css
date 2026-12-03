@@ -323,3 +323,5 @@ textarea{padding:10px 12px;resize:vertical}
 .cm-st-CONTRACTED,.cm-os-FULFILLED,.cm-os-CLOSED{background:var(--okBg);color:var(--okInk)}
 .cm-os-REFUNDED,.cm-os-PARTIALLY_REFUNDED,.cm-os-CANCELLED{background:var(--errBg);color:var(--errInk)}
 .cm-btn{min-height:44px;font-size:15px;margin-top:4px}
+/* 시험 운영 (TRIAL_MODE=1) banner — fixed, small, never blocks taps */
+.trial-banner{position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:95;pointer-events:none;background:#b42318;color:#fff;font-size:11px;line-height:1.4;font-weight:600;padding:1px 10px;border-radius:0 0 8px 8px;white-space:nowrap;opacity:.92}

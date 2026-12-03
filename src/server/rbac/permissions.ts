@@ -97,6 +97,8 @@ export const ACTIONS = [
   "me:history",
   /** run background jobs once (translations, notification outbox, 15-minute reminders) — dev / ops */
   "jobs:run",
+  /** notification outbox viewer (/admin/outbox: rendered text, recipient address — PII-logged) — ADMIN */
+  "outbox:read",
 ] as const;
 
 export type Action = (typeof ACTIONS)[number];

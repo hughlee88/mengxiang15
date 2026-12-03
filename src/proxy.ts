@@ -1,5 +1,6 @@
 import { after, NextResponse, type NextRequest } from "next/server";
-import { COOKIES, PUBLIC_LIMITS } from "@/server/config";
+import { COOKIES, PUBLIC_LIMITS, secureCookies } from "@/server/config";
+import { trialRobotsHeader } from "@/server/trial";
 import { rateLimit } from "@/server/auth/rate-limit";
 import { isBotUserAgent, isPrefetch } from "@/server/tracking/bots";
 import { isVisitorId, newVisitorId, recordScanSafe } from "@/server/tracking/scan";
@@ -11,6 +12,7 @@ import { isVisitorId, newVisitorId, recordScanSafe } from "@/server/tracking/sca
  *    (other params kept), and the scan is written AFTER the response via `after()` — the redirect never waits for the DB.
  *    Bots, prefetches and non-GET requests are not recorded; the store must be ACTIVE (checked in recordScan).
  *  - redirects "/" to the default customer locale "/zh-CN"
+ *  - TRIAL_MODE=1 (src/server/trial.ts): adds X-Robots-Tag: noindex, nofollow to every page
  * Authorization is NOT done here — every API route handler checks session/role/ownership itself.
  * /api is excluded from the matcher: proxy buffers request bodies (10MB default), which would truncate uploads.
  */
@@ -38,10 +40,13 @@ export function proxy(request: NextRequest) {
   } else {
     res = NextResponse.next();
   }
+  // 시험 운영 (TRIAL_MODE=1): never let a search engine index the trial
+  const robots = trialRobotsHeader();
+  if (robots) res.headers.set("X-Robots-Tag", robots);
   if (existing !== visitorId) {
     res.cookies.set(COOKIES.visitor, visitorId, {
       httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
+      secure: secureCookies(),
       sameSite: "lax",
       path: "/",
       maxAge: 400 * 24 * 3600,
