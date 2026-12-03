@@ -1,0 +1,49 @@
+// GitHub Codespaces / Dev Containers — 시험 운영·개발용 (테스트 데이터만)
+//   시험 운영 시작: bash deploy/trial/codespaces.sh   (docs/trial-run.md 2장)
+//   개발 서버:      npm run dev  /  npm run worker
+{
+  "name": "mengxiang15 (Node 22 + PostgreSQL 16)",
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "dev",
+  "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
+  "shutdownAction": "stopCompose",
+
+  "features": {
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+
+  "hostRequirements": {
+    "memory": "8gb"
+  },
+
+  // Throwaway database inside the codespace; not a secret.
+  "containerEnv": {
+    "DATABASE_URL": "postgresql://m15dev:m15dev@localhost:5432/mengxiang15?schema=public",
+    "TZ": "Asia/Seoul",
+    "NEXT_TELEMETRY_DISABLED": "1",
+    "CHECKPOINT_DISABLE": "1"
+  },
+
+  "forwardPorts": [3000],
+  "portsAttributes": {
+    "3000": {
+      "label": "梦想15分钟 (시험 운영)",
+      "onAutoForward": "notify"
+    },
+    "5432": {
+      "label": "PostgreSQL (내부용)",
+      "onAutoForward": "ignore"
+    }
+  },
+
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+
+  "customizations": {
+    "codespaces": {
+      "openFiles": ["docs/trial-run.md"]
+    },
+    "vscode": {
+      "extensions": ["dbaeumer.vscode-eslint", "Prisma.prisma"]
+    }
+  }
+}

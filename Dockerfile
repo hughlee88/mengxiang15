@@ -70,7 +70,10 @@ RUN if [ -f prisma/schema.prisma ] || [ -d prisma/schema ]; then npx --no-instal
 RUN npm run build
 # Background worker: esbuild bundle of worker/index.ts (packages external ->
 # resolved from the full prod node_modules at runtime).
-RUN npm run build:worker && test -f dist/worker.js
+# build:scripts (if the app defines it) bundles one-off CLIs the same way, e.g.
+# dist/admin-create.js (first ADMIN), dist/check-ready.js, dist/trial-demo.js.
+# Everything in dist/ is shipped, so `node dist/<name>.js` works in the image.
+RUN npm run build:worker && npm run build:scripts --if-present && test -f dist/worker.js
 RUN test -f .next/standalone/server.js || { \
       echo 'ERROR: .next/standalone/server.js not found.'; \
       echo 'Add  output: "standalone"  to next.config.ts.'; exit 1; }
@@ -82,7 +85,7 @@ RUN mkdir -p /out/.next /out/public /out/dist \
  && { [ -d public ] && cp -a public/. /out/public/ || true; } \
  && { [ -d prisma ] && cp -a prisma /out/prisma || true; } \
  && { [ -f prisma.config.ts ] && cp -a prisma.config.ts /out/ || true; } \
- && cp -a dist/worker.js /out/dist/worker.js \
+ && cp -a dist/. /out/dist/ \
  && { [ -d src/server/db/generated ] && mkdir -p /out/src/server/db && cp -a src/server/db/generated /out/src/server/db/generated || true; }
 
 ############################
@@ -146,4 +149,5 @@ USER node
 EXPOSE 3000
 ENTRYPOINT ["/usr/bin/tini", "--"]
 # Worker overrides this with ["node", "dist/worker.js"] (deploy/docker-compose.yml).
+# One-off scripts: docker compose run --rm app node dist/admin-create.js
 CMD ["node", "server.js"]

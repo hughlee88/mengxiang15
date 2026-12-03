@@ -1,0 +1,35 @@
+# Dev container for GitHub Codespaces / VS Code Dev Containers.
+#   dev  Node 22 workspace (repo mounted at /workspaces/<repo>)
+#   db   PostgreSQL 16 — TEST DATA ONLY, reachable as localhost:5432 from `dev`
+#        (dev shares db's network namespace, like the official node-postgres template)
+services:
+  dev:
+    image: mcr.microsoft.com/devcontainers/typescript-node:1-22-bookworm
+    volumes:
+      - ../..:/workspaces:cached
+    command: sleep infinity
+    network_mode: service:db
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mengxiang15
+      POSTGRES_USER: m15dev
+      # Throwaway dev/trial database inside the codespace — not a real secret.
+      POSTGRES_PASSWORD: m15dev
+      TZ: Asia/Seoul
+      PGTZ: Asia/Seoul
+    volumes:
+      - devcontainer_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U m15dev -d mengxiang15"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  devcontainer_pgdata:

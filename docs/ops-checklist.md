@@ -3,6 +3,12 @@
 > 표시: [ ] 미완료 / [x] 완료. 각 항목에 확인자·날짜를 적는다.
 > 관련 문서: `deploy/README.md`, `deploy/restore.md`, `docs/owner-0*.md`
 
+## 0. 시험 운영 (서버 구매 전, `docs/trial-run.md`)
+- [ ] 내 PC 또는 Codespaces에서 시험 운영 1회 완료, `docs/trial-run.md` 4장 체크리스트 진행. 발견한 문제 목록 전달
+- [ ] 시험 운영에는 실제 고객·실제 개인정보를 넣지 않았음 확인. 끝난 뒤 `docker compose down -v` 또는 codespace 삭제
+- [ ] Codespaces 포트를 공개로 바꿨다면 시험 후 codespace 중지·삭제
+- [ ] 중국 접속 시험은 시험 운영으로 대신하지 않음 (8장은 서울 실제 서버에서)
+
 ## 1. 계정·소유권 (사업자)
 - [ ] 도메인: 스키즈몰 주식회사 명의, 자동 연장·도메인 잠금 켬, 만료일 기록 (`docs/owner-01-domain.md`)
 - [ ] NCP: 법인 계정, 메인 계정 2단계 인증, 결제 수단, 비용 알림 (`docs/owner-02-ncp-account.md`)
@@ -25,6 +31,9 @@
 - [ ] `WORKER_CPUS`가 서버 vCPU 수보다 작음 (2vCPU → 1.0, 4vCPU → 1.5), 변환 중 `docker stats`로 worker 메모리 최대치 확인 → `WORKER_MEM_LIMIT` 여유 있음. 기록: 최대 ______MiB
 - [ ] 서버 디스크 여유가 worker 1개당 5GiB 이상 (`df -h`, 미디어 임시 볼륨 `media_tmp_worker`가 같은 디스크 사용)
 - [ ] app 포트 3000이 외부에서 안 열림 (`curl -m5 http://<서버IP>:3000` 실패해야 정상)
+- [ ] 실제 서버 `.env`에 `TRIAL_MODE`가 **없음** (`grep TRIAL_MODE .env` 결과 없음). 화면에 '시험 운영' 표시가 없음. `deploy/trial/`의 설정·볼륨을 실제 서버에 쓰지 않음
+- [ ] 첫 운영자 계정은 `npm run admin:create`(이미지 안에서는 `node dist/admin-create.js`)로 만들고, 비밀번호는 사업자 비밀번호 관리 도구에 보관. 데모·개발용 계정(`@m15.local` 등)이 DB에 없음
+- [ ] `npm run check:ready`(출시 준비 점검) 실행 결과에 실패 항목 없음
 
 ## 2. HTTPS·도메인
 - [ ] `https://mengxiang15.com` 접속 시 자물쇠 표시, 인증서 발급자·만료일 확인
