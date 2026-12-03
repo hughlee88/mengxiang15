@@ -6,9 +6,17 @@
 #
 # What runs here
 #   postgres  PostgreSQL 16, data in volume `trial_pgdata` (no published port)
-#   init      one-shot: prisma migrate deploy (+ demo data once if TRIAL_DEMO=1)
+#   init      one-shot: prisma migrate deploy (DB tables only, no data)
 #   app       Next.js server, http://<this PC>:${TRIAL_PORT:-3000}
 #   worker    background jobs (notifications -> dev outbox, translation, media)
+#
+# Order (done by start.sh / start.ps1, NOT by compose):
+#   1. init: migrate deploy -> 2. app/worker start, app healthy
+#   3. first ADMIN created if none (node dist/admin-create.js, interactive)
+#   4. if TRIAL_DEMO=1 and /app/storage/.trial-demo-done is missing:
+#        docker compose exec app node dist/trial-demo.js   (needs the ADMIN)
+#      then the marker is written into the storage volume.
+#   A demo failure is reported but never stops app/worker.
 #
 # Differences from production (deploy/docker-compose.yml)
 #   - image is built locally from this repository (no registry)
@@ -72,27 +80,21 @@ services:
       retries: 20
 
   # One-shot: runs on every `up`, exits 0, then app/worker start.
+  # Only DB migrations here. Demo data needs the first ADMIN, so it is loaded
+  # later by start.sh / start.ps1 (see the order at the top of this file).
   # Runs as root only to hand the fresh storage volume to the `node` user.
   init:
     <<: *app
     restart: "no"
     user: "0:0"
-    environment:
-      <<: *app-env
-      TRIAL_DEMO: ${TRIAL_DEMO:-0}
     command:
       - sh
       - -ec
       - |
         mkdir -p /app/storage
-        npx --no-install prisma migrate deploy
-        if [ "$${TRIAL_DEMO}" = "1" ] && [ ! -f /app/storage/.trial-demo-done ]; then
-          echo "[init] loading demo data (TRIAL_DEMO=1)"
-          if [ -f dist/trial-demo.js ]; then node dist/trial-demo.js; else npm run --silent trial:demo; fi
-          date > /app/storage/.trial-demo-done
-        fi
         chown -R node:node /app/storage
-        echo "[init] done"
+        npx --no-install prisma migrate deploy
+        echo "[init] done (DB migrated)"
     volumes:
       - trial_storage:/app/storage
     depends_on:
@@ -121,8 +123,13 @@ services:
   worker:
     <<: *app
     command: ["node", "dist/worker.js"]
-    # Keep the PC responsive while a video is converting.
-    cpus: ${WORKER_CPUS:-1.0}
+    # Video conversion (ffmpeg) is capped so the PC stays usable. 2.0 = at most
+    # two CPU cores' worth; typical PCs today have 4+ cores (Docker Desktop
+    # gets all of them by default). On a 2-core PC, or if the PC gets slow
+    # while a video converts, set WORKER_CPUS=1.0 in .env. The value must not
+    # exceed the CPUs given to Docker Desktop (Settings > Resources), or the
+    # worker fails to start.
+    cpus: ${WORKER_CPUS:-2.0}
     mem_limit: ${WORKER_MEM_LIMIT:-1536m}
     volumes:
       - trial_storage:/app/storage

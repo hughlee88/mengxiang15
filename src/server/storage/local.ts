@@ -5,6 +5,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeWebReadableStream } from "node:stream/web";
+import { nodeReadableToWeb } from "./web-stream";
 import { assertSafeKey, type StorageAdapter, type StoredObject } from "./types";
 
 /** Files under STORAGE_DIR (default ./storage, gitignored). Served only through /api/media/[id] with auth checks. */
@@ -63,9 +64,9 @@ export class LocalDiskStorage implements StorageAdapter {
     if (range) {
       const end = Math.min(range.end ?? s.size - 1, s.size - 1);
       const node = createReadStream(p, { start: range.start, end });
-      return { stream: Readable.toWeb(node) as ReadableStream<Uint8Array>, size: s.size, range: { start: range.start, end } };
+      return { stream: nodeReadableToWeb(node), size: s.size, range: { start: range.start, end } };
     }
-    return { stream: Readable.toWeb(createReadStream(p)) as ReadableStream<Uint8Array>, size: s.size };
+    return { stream: nodeReadableToWeb(createReadStream(p)), size: s.size };
   }
 
   async delete(key: string): Promise<void> {

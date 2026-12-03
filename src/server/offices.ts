@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { assertOfficeCapacity, lockAccountLimits } from "./account-limits";
 import { writeAudit } from "./audit";
 import { ApiError, forbidden, notFound } from "./errors";
 import { getDb, type BrokerOffice, type OfficeI18n } from "./db";
@@ -21,6 +22,9 @@ export const officeSchema = z
     brokerName: z.string().trim().max(40),
   })
   .strict();
+
+/** ADMIN may also start / stop an office (운영 중 / 운영 중지). Brokers edit only the 5 legal fields. */
+export const adminOfficeSchema = officeSchema.extend({ active: z.boolean() }).strict();
 
 export function officeView(o: BrokerOffice) {
   return { id: o.id, name: o.name, addr: o.addr, tel: o.tel, regNo: o.regNo, brokerName: o.brokerName, active: o.active, updatedAt: o.updatedAt.toISOString() };
@@ -45,9 +49,13 @@ export async function getOffice(actor: Actor, id: string) {
 
 export async function createOffice(actor: Actor, body: unknown, ip: string) {
   if (!can(actor.role, "office:manage")) throw forbidden();
-  const input = officeSchema.partial().parse(body);
+  const input = adminOfficeSchema.partial().parse(body);
   const db = getDb();
   const r = await db.$transaction(async (tx) => {
+    if (input.active !== false) {
+      await lockAccountLimits(tx);
+      await assertOfficeCapacity(tx);
+    }
     const o = await tx.brokerOffice.create({ data: input });
     await writeAudit(tx, { actor, action: "office.create", targetType: "office", targetId: o.id, after: o, ip });
     return { o, queued: OFFICE_TEXT_KEYS.some((k) => o[k].trim()) ? await enqueueTranslation(tx, "office", o.id) : 0 };
@@ -56,15 +64,19 @@ export async function createOffice(actor: Actor, body: unknown, ip: string) {
   return officeView(r.o);
 }
 
-/** ADMIN: any office. BROKER: own office only. Changes apply to every listing's legal office display. */
+/** ADMIN: any office (+ active). BROKER: own office only, legal fields only. Changes apply to every listing's legal office display. */
 export async function updateOffice(actor: Actor, id: string, body: unknown, ip: string) {
   const allowed = can(actor.role, "office:manage") || (can(actor.role, "office:update_own") && canAccessOffice(actor, id, "write"));
   if (!allowed) throw actor.role === "BROKER" ? notFound() : forbidden();
-  const input = officeSchema.partial().parse(body);
+  const input = can(actor.role, "office:manage") ? adminOfficeSchema.partial().parse(body) : officeSchema.partial().parse(body);
   const db = getDb();
   const before = await db.brokerOffice.findUnique({ where: { id } });
   if (!before) throw notFound();
   const r = await db.$transaction(async (tx) => {
+    if ("active" in input && input.active === true && !before.active) {
+      await lockAccountLimits(tx);
+      await assertOfficeCapacity(tx, id);
+    }
     const o = await tx.brokerOffice.update({ where: { id }, data: input });
     let queued = 0;
     // F4: Korean source changed → reviewed/published translations become stale (stay public) + machine drafts

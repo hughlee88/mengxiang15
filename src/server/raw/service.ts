@@ -42,11 +42,9 @@ export function isRawKind(v: unknown): v is RawKind {
 }
 
 export async function rawLimits(db = getDb()): Promise<Record<RawKind, number>> {
-  const [video, photo, document] = await Promise.all([
-    getSetting(db, "raw.maxBytes.video"),
-    getSetting(db, "raw.maxBytes.photo"),
-    getSetting(db, "raw.maxBytes.document"),
-  ]);
+  const video = await getSetting(db, "raw.maxBytes.video");
+  const photo = await getSetting(db, "raw.maxBytes.photo");
+  const document = await getSetting(db, "raw.maxBytes.document");
   return { video, photo, document };
 }
 

@@ -4,6 +4,7 @@ import { WarnText, warnsText } from "./warnings";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api";
 import { ErrorBox } from "./ErrorBox";
+import { FeatureFlagsPanel } from "./FeatureFlagsPanel";
 import { FeeRulesTemplates } from "./FeeRulesTemplates";
 import { PartyTypesPanel, type PartyType } from "./PartyTypesPanel";
 import { CLASS_KO, DEAL_KO, RsTabs, SIDE_KO, bpToInput, digitsOnly, fmtKst, parsePct, pctBp, withCommas, won } from "./SettlementCommon";
@@ -57,7 +58,7 @@ function saleMissing(v: Version | null) {
 
 /** /admin/settings — ADMIN: 중개보수 요율표 · 배분 규칙 · 당사자 유형 · 쇼핑·여행·광고 기본 템플릿 */
 export function FeeRulesSettings() {
-  const [tab, setTab] = useState<"rates" | "splits" | "parties" | "templates">("rates");
+  const [tab, setTab] = useState<"rates" | "splits" | "parties" | "templates" | "flags">("rates");
   const [ov, setOv] = useState<Overview | null>(null);
   const [loadErr, setLoadErr] = useState<unknown>(null);
   const load = useCallback(async () => {
@@ -89,13 +90,14 @@ export function FeeRulesSettings() {
         label="설정 항목"
         value={tab}
         onChange={setTab}
-        tabs={[["rates", "중개보수 요율표"], ["splits", "배분 규칙"], ["parties", "당사자 유형"], ["templates", "쇼핑·여행·광고 기본 수수료"]]}
+        tabs={[["rates", "중개보수 요율표"], ["splits", "배분 규칙"], ["parties", "당사자 유형"], ["templates", "쇼핑·여행·광고 기본 수수료"], ["flags", "기능 켜기/끄기"]]}
       />
       {!ov && !loadErr && <div className="empty" role="status">불러오는 중…</div>}
       {ov && tab === "rates" && <RatesTab ov={ov} reload={load} />}
       {ov && tab === "splits" && <SplitsTab ov={ov} reload={load} />}
       {tab === "parties" && <PartyTypesPanel onChanged={load} />}
       {tab === "templates" && <FeeRulesTemplates />}
+      {tab === "flags" && <FeatureFlagsPanel />}
     </>
   );
 }

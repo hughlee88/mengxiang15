@@ -1,4 +1,3 @@
-import { after } from "next/server";
 import { z } from "zod";
 import { json, open, readJson } from "@/server/http";
 import { limitOrThrow } from "@/server/auth/guard";
@@ -17,8 +16,9 @@ export const POST = open(async ({ req, ip, ua }) => {
   const { user, token, expiresAt } = await loginCustomer(wechatId, pin, ip, ua);
   const res = json({ user: selfView(user), expiresAt: expiresAt.toISOString() });
   setSessionCookie(res, token, expiresAt);
-  // this browser's QR scans now belong to the customer (attribution across devices)
+  // this browser's QR scans now belong to the customer (attribution across devices); guest inquiries from this same
+  // browser with the same WeChat ID are linked to the account (before responding, so 我的 shows them right away)
   const vid = req.cookies.get(COOKIES.visitor)?.value;
-  after(() => linkVisitorToUserSafe(vid, user.id));
+  await linkVisitorToUserSafe(vid, user.id, user.wechatId);
   return res;
 });

@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { logPiiAccess, writeAudit } from "./audit";
 import { ApiError, forbidden, notFound } from "./errors";
-import { getDb, Prisma, type User } from "./db";
+import { getDb, Prisma, type Tx, type User } from "./db";
+import { assertBrokerCapacity, assertInterpreterCapacity, lockAccountLimits } from "./account-limits";
 import { checkPasswordRules, hashSecret } from "./auth/password";
 import { normalizeEmail } from "./auth/service";
 import type { Actor } from "./rbac/ownership";
@@ -59,6 +60,16 @@ function assertLinks(role: Role, l: { officeId?: string | null; storeId?: string
   if (role === "ADVERTISER" && !l.partnerId) throw new ApiError(400, "PARTNER_REQUIRED", "광고주 계정은 제휴 상점을 지정해야 합니다.");
 }
 
+/** account-number limits (HANDOFF 2.5) for roles that have one; takes the limits lock for the rest of the transaction */
+async function checkSeatFor(tx: Tx, role: Role, officeId: string | null, excludeUserId?: string) {
+  if (role !== "BROKER" && role !== "INTERPRETER") return;
+  await lockAccountLimits(tx);
+  if (role === "BROKER") {
+    if (!officeId) throw new ApiError(400, "OFFICE_REQUIRED", "공인중개사 계정은 중개사무소를 지정해야 합니다.");
+    await assertBrokerCapacity(tx, officeId, excludeUserId);
+  } else await assertInterpreterCapacity(tx, excludeUserId);
+}
+
 /** ADMIN creates staff accounts (customers self-register). Links not matching the role are cleared. */
 export async function createStaffUser(actor: Actor, body: unknown, ip: string) {
   if (!can(actor.role, "user:manage")) throw forbidden();
@@ -69,10 +80,12 @@ export async function createStaffUser(actor: Actor, body: unknown, ip: string) {
   assertLinks(input.role, input);
   const db = getDb();
   try {
+    const passwordHash = await hashSecret(input.password);
     return await db.$transaction(async (tx) => {
+      await checkSeatFor(tx, input.role, input.officeId ?? null);
       const u = await tx.user.create({
         data: {
-          role: input.role, email, name: input.name, phone: input.phone || null, passwordHash: await hashSecret(input.password),
+          role: input.role, email, name: input.name, phone: input.phone || null, passwordHash,
           officeId: input.role === "BROKER" ? input.officeId : null,
           storeId: input.role === "STORE" ? input.storeId : null,
           agencyId: input.role === "AGENCY" ? input.agencyId : null,
@@ -119,6 +132,7 @@ export async function patchUser(actor: Actor, id: string, body: unknown, ip: str
     data.passwordHash = await hashSecret(input.password);
   }
   return db.$transaction(async (tx) => {
+    if (input.status === "ACTIVE" && u.status !== "ACTIVE") await checkSeatFor(tx, u.role, u.officeId, id);
     const after = await tx.user.update({ where: { id }, data });
     if (input.status === "DISABLED" || input.password !== undefined) await tx.session.deleteMany({ where: { userId: id } });
     await writeAudit(tx, {

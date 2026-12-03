@@ -6,7 +6,7 @@
  * Inserts a small, clearly labelled set — every name carries "[체험용]" / "【演示】" / "[DEMO]":
  *   1 broker office + 2 brokers, 2 interpreters, 2 QR stores (+ owner accounts), 3 approved listings
  *   (2 rent + 1 estate, media copied from demo/media), 1 platform shop item, 1 agency + tour + travel product,
- *   1 partner (ad) page (+ agency / advertiser accounts).
+ *   1 partner (ad) page (+ agency / advertiser accounts), and turns ON every feature flag (autoTranslate, stats, mypage).
  * Idempotent: fixed ids (prefix trial_demo_); rows that already exist are left untouched (a re-run only fills in what is
  * missing). Account passwords are set on creation only — TRIAL_DEMO_PASSWORD (staff password policy) or a random one
  * printed once; with TRIAL_DEMO_PASSWORD set, a re-run resets the demo accounts to it.
@@ -26,6 +26,7 @@ import { initProductFeeSplitFromTemplate } from "../settlement/product-fee-split
 import { getStorage } from "../storage";
 import { nextStoreCode } from "../stores/code";
 import { isTrialMode } from "../trial";
+import { FEATURE_FLAG_KEYS } from "@/lib/feature-flags";
 import { fieldSourcesFor } from "@/lib/translatable";
 
 type Env = Record<string, string | undefined>;
@@ -345,6 +346,15 @@ export async function insertTrialDemo(db: Db, opts: { env?: Env; demoMediaDir: s
     await db.$transaction((tx) => initProductFeeSplitFromTemplate(tx, "TRAVEL_PRODUCT", ID.travel, actor));
     res.created.push("여행상품 1개");
   } else res.skipped.push("여행상품");
+
+  // ── feature flags: a trial shows every screen (自动翻译·통계·마이페이지). Real operation decides per flag in /admin/settings.
+  for (const key of FEATURE_FLAG_KEYS) {
+    const f = await db.featureFlag.findUnique({ where: { key }, select: { enabled: true } });
+    if (f?.enabled) continue;
+    await db.featureFlag.upsert({ where: { key }, create: { key, enabled: true, updatedBy: admin.id }, update: { enabled: true, updatedBy: admin.id } });
+    await writeAudit(db, { actor, action: "feature_flag.update", targetType: "feature_flag", targetId: key, before: { enabled: f?.enabled ?? false }, after: { enabled: true, via: "trial:demo" } });
+    res.created.push(`기능 켜기: ${key}`);
+  }
 
   res.password = res.passwordSource === "unchanged" ? null : pw;
   log(`체험용 데이터: 새로 ${res.created.length}건, 이미 있음 ${res.skipped.length}건`);

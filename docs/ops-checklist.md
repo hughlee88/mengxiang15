@@ -6,6 +6,10 @@
 ## 0. 시험 운영 (서버 구매 전, `docs/trial-run.md`)
 - [ ] 내 PC 또는 Codespaces에서 시험 운영 1회 완료, `docs/trial-run.md` 4장 체크리스트 진행. 발견한 문제 목록 전달
 - [ ] 시험 운영에는 실제 고객·실제 개인정보를 넣지 않았음 확인. 끝난 뒤 `docker compose down -v` 또는 codespace 삭제
+- [ ] 시작 화면의 'QR 코드에 들어가는 주소'가 휴대폰에서 열림 확인 (틀리면 `deploy/trial/.env`의 `APP_ORIGIN`, `docs/trial-run.md` 1-4)
+- [ ] 운영자 계정 → 데모 데이터 순서로 들어갔고 체험용 계정 목록을 보관함 (`docker compose exec app cat /app/storage/.trial-demo-accounts.txt`)
+- [ ] 직원 계정에 가짜 휴대폰 번호를 넣고 `/admin/outbox`에 알림톡 내용이 쌓이는 것 확인 (`/admin/accounts`)
+- [ ] 설정 → 기능 켜기/끄기에서 자동 번역 초안·통계·고객 마이페이지를 켜고 꺼 봄. **실제 서버 오픈 때 켤 기능을 사업자가 결정**하고 기록: ______
 - [ ] Codespaces 포트를 공개로 바꿨다면 시험 후 codespace 중지·삭제
 - [ ] 중국 접속 시험은 시험 운영으로 대신하지 않음 (8장은 서울 실제 서버에서)
 

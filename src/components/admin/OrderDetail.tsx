@@ -1,5 +1,6 @@
 "use client";
 
+import { withRo } from "@/lib/josa";
 import { warnText } from "./warnings";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
@@ -213,7 +214,7 @@ export function OrderDetail({ id }: { id: string }) {
         <PayForm o={o} onDone={(n) => done("결제를 확인했습니다. 이행(수령·이용 완료) 전까지 대금은 플랫폼이 보관합니다.", n)} />
       </OrderDialog>
       <OrderDialog open={dlg === "fulfil"} title={shop ? "고객 수령 처리" : "이용 완료 처리"} onClose={closeDlg}>
-        <FulfilForm o={o} onDone={(n) => done(`${shop ? "수령" : "이용 완료"}로 처리했습니다. 정산 월 ${n.settleMonth ?? ""}`, n)} />
+        <FulfilForm o={o} onDone={(n) => done(`${withRo(shop ? "수령" : "이용 완료")} 처리했습니다. 정산 월 ${n.settleMonth ?? ""}`, n)} />
       </OrderDialog>
       <OrderDialog open={dlg === "noshow"} title="노쇼 처리" onClose={closeDlg}>
         <NoShowForm o={o} onDone={(n) => done(`노쇼로 처리했습니다 (환불 없음). 정산 월 ${n.settleMonth ?? ""}`, n)} />

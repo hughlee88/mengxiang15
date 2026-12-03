@@ -14,7 +14,7 @@ import { can } from "../rbac/permissions";
 import type { Actor } from "../rbac/ownership";
 import { serializeRawAsset } from "../raw/service";
 import { createContract, resolveContractPayees, type PayeeSnapshot } from "../settlement/contracts";
-import { agreedRatesOf, assertFeeFields, buildFeeInputs, contractSettlement, persistContractSettlement, type ContractFeeInputs } from "../settlement/contract-settlement";
+import { accountNames, agreedRatesOf, assertFeeFields, buildFeeInputs, contractSettlement, persistContractSettlement, type ContractFeeInputs } from "../settlement/contract-settlement";
 import { computeBrokerageFee, isOfficetel, resolvePayee, splitFee, suggestOfficetelQualified, unresolvedShareRule, type FeeSnapshot } from "../settlement/engine";
 import { buildFeeRuleSnapshot, getFeeRuleVersionAt } from "../settlement/fee-rules";
 import { notifyContractRejected, notifyContractSubmitted } from "../notify/service";
@@ -144,7 +144,7 @@ export async function computeFeePreview(db: DbLike, v: SubmissionValues, listing
     propertyClass: inputs.propertyClass, paySides: inputs.paySides, agreedRateBp: inputs.agreedRateBp, brokerVatBp: inputs.brokerVatBp,
   });
   const payees = opts.withShares ? (await resolveContractPayees(db, opts.inquiryId, v.dealKind, snap)).payees : null;
-  return {
+  const out = {
     feeRuleVersion: version.version,
     propertyClass: inputs.propertyClass,
     paySides: inputs.paySides,
@@ -165,6 +165,16 @@ export async function computeFeePreview(db: DbLike, v: SubmissionValues, listing
         feeAmount: moneyToApi(sf.fee), brokerVatAmount: moneyToApi(sf.vatAmount), lines: [...r.transaction.lines, ...sf.lines], shares,
       };
     }),
+  };
+  // payee display names (office name, "store name (code)", user name) instead of internal ids
+  const shares = out.sides.flatMap((sd) => sd.shares ?? []);
+  const names = shares.length ? await accountNames(db, shares) : new Map<string, string>();
+  return {
+    ...out,
+    sides: out.sides.map((sd) => ({
+      ...sd,
+      shares: sd.shares?.map((x) => ({ ...x, accountName: x.accountKind && x.accountId ? (names.get(`${x.accountKind}:${x.accountId}`) ?? null) : null })) ?? null,
+    })),
   };
 }
 

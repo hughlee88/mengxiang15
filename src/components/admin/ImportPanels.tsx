@@ -1,5 +1,6 @@
 "use client";
 
+import { withRo } from "@/lib/josa";
 import { useState } from "react";
 import Link from "next/link";
 import { MEDIA_CATEGORIES, type MediaCategory } from "@/lib/listing-fields";
@@ -297,7 +298,7 @@ export function ImportReportView({ r, onClose }: { r: ImportReport; onClose: () 
             <ul style={{ margin: "2px 0 0", paddingLeft: 18 }}>
               {r.translations.map((t) => (
                 <li key={t.lang}>
-                  {LANG_KO[t.lang]}: {t.kept ? `그대로 유지 (${REVIEW_KO[t.reviewStatus] ?? t.reviewStatus})` : `다시 검수 필요 (${REVIEW_KO[t.reviewStatus] ?? t.reviewStatus}로 바뀜)`}
+                  {LANG_KO[t.lang]}: {t.kept ? `그대로 유지 (${REVIEW_KO[t.reviewStatus] ?? t.reviewStatus})` : `다시 검수 필요 (${withRo(REVIEW_KO[t.reviewStatus] ?? t.reviewStatus)} 바뀜)`}
                   {t.textChanged && " · 한국어 소개글이 달라 번역 초안으로 돌렸습니다"}
                   {t.staleFields.length > 0 && ` · 한국어 값이 달라 다시 번역할 항목: ${t.staleFields.map(trFieldLabel).join(", ")}`}
                   {t.missingFields.length > 0 && ` · 번역이 없는 항목: ${t.missingFields.map(trFieldLabel).join(", ")}`}

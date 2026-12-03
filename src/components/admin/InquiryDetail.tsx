@@ -1,5 +1,6 @@
 "use client";
 
+import { ro } from "@/lib/josa";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import type { getInquiry } from "@/server/inquiries/service";
@@ -170,7 +171,7 @@ export function InquiryDetail({ id }: { id: string }) {
 
   const setStatus = (to: string) => {
     if (to === "CLOSED" && !window.confirm("이 문의를 종료할까요?")) return;
-    return act(`상태를 '${INQ_STATUS_KO[to]}'(으)로 바꿨습니다.`, () => api(`/api/inquiries/${id}`, { method: "PATCH", json: { status: to, ...(statusNote.trim() ? { note: statusNote.trim() } : {}) } })).then((r) => {
+    return act(`상태를 '${INQ_STATUS_KO[to]}'${ro(INQ_STATUS_KO[to] ?? "")} 바꿨습니다.`, () => api(`/api/inquiries/${id}`, { method: "PATCH", json: { status: to, ...(statusNote.trim() ? { note: statusNote.trim() } : {}) } })).then((r) => {
       if (r) setStatusNote("");
     });
   };

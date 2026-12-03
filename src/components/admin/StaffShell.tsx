@@ -23,7 +23,7 @@ export function contentHome(role: string) {
   return `/admin/content/${contentSlugsFor(role)[0] ?? "shop-items"}`;
 }
 
-export type ShellPage = "listings" | "properties" | "editor" | "upload" | "contract" | "inquiries" | "stores" | "store" | "content" | "approvals" | "agencies" | "settings" | "settlement" | "mysettlement" | "orders" | "commerce" | "ads" | "stats" | "commerceown" | "outbox";
+export type ShellPage = "listings" | "properties" | "editor" | "upload" | "contract" | "inquiries" | "stores" | "store" | "content" | "approvals" | "agencies" | "settings" | "settlement" | "mysettlement" | "orders" | "commerce" | "ads" | "stats" | "commerceown" | "outbox" | "accounts";
 
 /** Staff area chrome: loads /api/auth/me, redirects to /admin/login when signed out, menus by permission. */
 export function StaffShell({ current, need, children }: { current: ShellPage; need?: string; children: ReactNode }) {
@@ -92,6 +92,9 @@ export function StaffShell({ current, need, children }: { current: ShellPage; ne
           )}
           {p.has("settlement:read_own") && (me.role === "BROKER" || me.role === "INTERPRETER") && (
             <Link href="/admin/settlement/mine" aria-current={current === "mysettlement" ? "page" : undefined}>내 정산</Link>
+          )}
+          {p.has("user:manage") && (
+            <Link href="/admin/accounts" aria-current={current === "accounts" ? "page" : undefined}>사무소·직원 계정</Link>
           )}
           {p.has("feerules:write") && (
             <Link href="/admin/settings" aria-current={current === "settings" ? "page" : undefined}>설정</Link>

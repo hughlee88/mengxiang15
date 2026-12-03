@@ -77,11 +77,11 @@ const COMMERCE_KO: Record<string, string> = { luxury: "명품", living: "생활�
 /** number cards; `commerce` (ADMIN only) is rendered only when the response carries it */
 export function StatsCards({ s }: { s: StoreStatsFull }) {
   const cards: [string, number, string][] = [
-    ["QR 스캔", s.scans, "같은 손님의 짧은 시간 내 반복 스캔은 1번으로 셉니다"],
-    ["방문자", s.visitors, "스캔한 서로 다른 손님(브라우저) 수"],
-    ["문의", s.inquiries, "이 매장으로 귀속된 임대·부동산·상담 문의"],
-    ["상담 진행", s.consulted, "기간 안에 상담 진행으로 표시된 문의"],
-    ["계약", s.contracts, "운영자가 확인한 계약"],
+    ["QR 스캔", s.scans, "스캔일 기준 · 같은 손님의 짧은 시간 내 반복 스캔은 1번으로 셉니다"],
+    ["방문자", s.visitors, "스캔일 기준 · 스캔한 서로 다른 손님(브라우저) 수"],
+    ["문의", s.inquiries, "문의 접수일 기준 · 이 매장으로 귀속된 임대·부동산·상담 문의"],
+    ["상담 진행", s.consulted, "상담 진행 표시일 기준"],
+    ["계약", s.contracts, "계약 확인일 기준 · 운영자가 확인한 계약"],
   ];
   const commerce = s.commerce;
   return (
@@ -97,7 +97,7 @@ export function StatsCards({ s }: { s: StoreStatsFull }) {
       </div>
       <p className="note" style={{ margin: "10px 0 0" }}>
         {s.shares
-          ? `예상 인센티브 ${formatWon(s.shares.estimated)} · 확정 ${formatWon(s.shares.confirmed)} · 지급 완료 ${formatWon(s.shares.paid)}`
+          ? `인센티브 (대금 집행월 기준 · 집행 전 건은 계약일): 예상 ${formatWon(s.shares.estimated)} · 확정 ${formatWon(s.shares.confirmed)} · 지급 완료 ${formatWon(s.shares.paid)}`
           : "정산 금액은 정산 기능 오픈 후 표시됩니다."}
       </p>
       {commerce && (

@@ -111,6 +111,10 @@ d("production bootstrap on an empty DB", () => {
       expect(l.i18n.find((x) => x.lang === "ko")?.title).toContain("[체험용]");
       expect(l.i18n.find((x) => x.lang === "zh_CN")?.title).toContain("【演示】");
     }
+    // a trial shows every screen: autoTranslate / stats / mypage are turned on (audited)
+    const flags = await db.featureFlag.findMany({ where: { key: { in: ["autoTranslate", "stats", "mypage"] } } });
+    expect(flags.map((f) => [f.key, f.enabled]).sort()).toEqual([["autoTranslate", true], ["mypage", true], ["stats", true]]);
+    expect(await db.auditLog.count({ where: { action: "feature_flag.update" } })).toBe(3);
     const r2 = await insertTrialDemo(db, { env, demoMediaDir });
     expect(r2.created).toEqual([]);
     expect(r2.passwordSource).toBe("unchanged");

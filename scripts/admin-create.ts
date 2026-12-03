@@ -6,7 +6,8 @@
  *   compose:       docker compose run --rm -e ADMIN_EMAIL=… -e ADMIN_NAME=… -e ADMIN_PASSWORD=… app node dist/admin-create.js
  *
  * Input: ADMIN_EMAIL, ADMIN_NAME, ADMIN_PASSWORD (optional ADMIN_PHONE for 알림톡) from the environment; anything
- * missing is asked interactively when stdin is a terminal (password hidden, asked twice). Without a terminal, missing
+ * missing is asked interactively when stdin is a terminal (password hidden, asked twice; the optional mobile number is
+ * asked too unless ADMIN_PHONE is set — empty ADMIN_PHONE="" skips the question). Without a terminal, missing
  * values are an error.
  * Refuses when an ADMIN already exists (exit 3) unless --force-additional. Password policy = staff policy
  * (10–128 chars, letters + digits, not containing the email id). Writes audit log `user.bootstrap_admin`.
@@ -25,7 +26,7 @@ if (existsSync(".env")) process.loadEnvFile(".env");
 
 const HELP = `사용법: admin:create [--force-additional]
   환경 변수 ADMIN_EMAIL, ADMIN_NAME, ADMIN_PASSWORD (선택: ADMIN_PHONE) 로 첫 운영자 계정을 만듭니다.
-  값이 없으면 터미널에서 물어봅니다 (비밀번호는 화면에 보이지 않음).
+  값이 없으면 터미널에서 물어봅니다 (비밀번호는 화면에 보이지 않음, 휴대폰 번호는 선택 — 알림톡 시험 발송용).
   운영자 계정이 이미 있으면 거절합니다. 그래도 하나 더 만들려면 --force-additional 을 붙이세요.
   비밀번호: 10~128자, 영문자와 숫자 포함, 이메일 아이디 포함 불가.`;
 
@@ -87,7 +88,7 @@ async function main(): Promise<number> {
   let email = process.env.ADMIN_EMAIL?.trim() ?? "";
   let name = process.env.ADMIN_NAME?.trim() ?? "";
   let password = process.env.ADMIN_PASSWORD ?? "";
-  const phone = process.env.ADMIN_PHONE?.trim() || null;
+  let phone = process.env.ADMIN_PHONE?.trim() || null;
   const tty = !!process.stdin.isTTY;
   const missing = [!email && "ADMIN_EMAIL", !name && "ADMIN_NAME", !password && "ADMIN_PASSWORD"].filter(Boolean);
   if (missing.length && !tty) {
@@ -96,6 +97,8 @@ async function main(): Promise<number> {
   }
   if (!email) email = await prompt("운영자 이메일: ");
   if (!name) name = await prompt("운영자 이름: ");
+  // interactive run: also offer the optional mobile number (알림톡 test messages go to it). ADMIN_PHONE="" skips it.
+  if (missing.length && process.env.ADMIN_PHONE === undefined) phone = (await prompt("휴대폰 번호 (선택, 알림톡 시험 발송용 · 없으면 Enter): ")) || null;
   if (!password) {
     password = await promptHidden("비밀번호 (10자 이상, 영문+숫자): ");
     // policy first, so a weak password is rejected before asking twice

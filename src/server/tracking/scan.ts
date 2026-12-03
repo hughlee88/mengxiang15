@@ -5,6 +5,7 @@
  * once per `scan.dedupe.minutes`. Customers who log in / register get their visitor's scans linked to their account.
  */
 import { localizedName } from "@/lib/localized-name";
+import { writeAudit } from "../audit";
 import { getDb, type Db, type Tx } from "../db";
 import { hashToken } from "../auth/session";
 import { getSetting } from "../settings";
@@ -92,19 +93,48 @@ export async function recordScanSafe(input: ScanInput): Promise<void> {
  * Called on customer login / register: the visitor (browser) now belongs to this customer. Earlier anonymous scans of
  * the visitor are linked to the user (scans already linked to someone keep their user). Future scans of this browser
  * get the user from the session (or from visitors.user_id after logout).
+ *
+ * Guest inquiries (and orders made from them) are linked too, so 我的 / mypage shows them — but ONLY those submitted
+ * from this same browser (visitor cookie) AND with the same WeChat ID as the account. A WeChat ID alone never links
+ * anything (anyone can type someone else's WeChat ID; privacy), and a guest inquiry of another person on a shared
+ * browser (different WeChat ID) stays unlinked.
  */
-export async function linkVisitorToUser(db: Db, visitorId: string | null | undefined, userId: string, now = new Date()): Promise<number> {
+export async function linkVisitorToUser(
+  db: Db,
+  visitorId: string | null | undefined,
+  userId: string,
+  now = new Date(),
+  opts: { wechatId?: string | null } = {},
+): Promise<number> {
   if (!isVisitorId(visitorId)) return 0;
   return db.$transaction(async (tx) => {
     await tx.visitor.upsert({ where: { id: visitorId }, create: { id: visitorId, userId, firstSeenAt: now, lastSeenAt: now }, update: { userId, lastSeenAt: now } });
     const r = await tx.scan.updateMany({ where: { visitorId, userId: null }, data: { userId } });
+    if (opts.wechatId) await linkGuestInquiries(tx, visitorId, { id: userId, wechatId: opts.wechatId });
     return r.count;
   });
 }
 
-export async function linkVisitorToUserSafe(visitorId: string | null | undefined, userId: string) {
+/** guest inquiries of this visitor with the account's WeChat ID (case-insensitive) → the account; returns linked inquiry ids */
+export async function linkGuestInquiries(tx: Tx, visitorId: string, user: { id: string; wechatId: string }): Promise<string[]> {
+  const rows = await tx.inquiry.findMany({
+    where: { visitorId, userId: null, wechatId: { equals: user.wechatId.trim(), mode: "insensitive" } },
+    select: { id: true },
+  });
+  if (!rows.length) return [];
+  const ids = rows.map((r) => r.id);
+  await tx.inquiry.updateMany({ where: { id: { in: ids }, userId: null }, data: { userId: user.id } });
+  const orders = await tx.order.updateMany({ where: { inquiryId: { in: ids }, userId: null }, data: { userId: user.id } });
+  await writeAudit(tx, {
+    actor: { id: user.id, role: "CUSTOMER" }, action: "inquiry.link_guest", targetType: "user", targetId: user.id,
+    after: { inquiryIds: ids, orders: orders.count, via: "visitor+wechatId" },
+  });
+  return ids;
+}
+
+export async function linkVisitorToUserSafe(visitorId: string | null | undefined, userId: string, wechatId?: string | null) {
   try {
-    await linkVisitorToUser(getDb(), visitorId, userId);
+    await linkVisitorToUser(getDb(), visitorId, userId, new Date(), { wechatId });
   } catch (e) {
     console.error("[scan] link visitor failed", e instanceof Error ? e.message : e);
   }

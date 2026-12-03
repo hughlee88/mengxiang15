@@ -85,10 +85,9 @@ export interface ContentFull {
 export async function loadContent(db: DbLike, type: ContentType, id: string): Promise<ContentFull | null> {
   const row = await delegate(db, type).findUnique({ where: { id } });
   if (!row) return null;
-  const [i18n, media] = await Promise.all([
-    db.contentI18n.findMany({ where: { ownerType: type, ownerId: id } }),
-    db.media.findMany({ where: { ownerType: type, ownerId: id }, orderBy: [{ category: "asc" }, { sort: "asc" }] }),
-  ]);
+  // sequential: `db` may be an interactive transaction (one pg client)
+  const i18n = await db.contentI18n.findMany({ where: { ownerType: type, ownerId: id } });
+  const media = await db.media.findMany({ where: { ownerType: type, ownerId: id }, orderBy: [{ category: "asc" }, { sort: "asc" }] });
   return { type, row, i18n, media };
 }
 
@@ -96,9 +95,7 @@ export async function loadContent(db: DbLike, type: ContentType, id: string): Pr
 export async function loadMany(db: DbLike, type: ContentType, rows: ContentRow[], mediaWhere: Prisma.MediaWhereInput = {}): Promise<ContentFull[]> {
   const ids = rows.map((r) => r.id);
   if (!ids.length) return [];
-  const [i18n, media] = await Promise.all([
-    db.contentI18n.findMany({ where: { ownerType: type, ownerId: { in: ids } } }),
-    db.media.findMany({ where: { ownerType: type, ownerId: { in: ids }, ...mediaWhere }, orderBy: [{ category: "asc" }, { sort: "asc" }] }),
-  ]);
+  const i18n = await db.contentI18n.findMany({ where: { ownerType: type, ownerId: { in: ids } } });
+  const media = await db.media.findMany({ where: { ownerType: type, ownerId: { in: ids }, ...mediaWhere }, orderBy: [{ category: "asc" }, { sort: "asc" }] });
   return rows.map((row) => ({ type, row, i18n: i18n.filter((x) => x.ownerId === row.id), media: media.filter((m) => m.ownerId === row.id) }));
 }

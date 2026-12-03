@@ -8,9 +8,15 @@
 # Requirements on the app side (not owned by devops):
 #   - next.config.ts must set `output: "standalone"` (build fails with a clear
 #     message otherwise).
-#   - `prisma migrate deploy` runs from this image at deploy time. If `prisma`
-#     and `dotenv` are devDependencies, the prod-deps stage adds them at the
-#     versions pinned in package-lock.json (moving them to "dependencies" is cleaner).
+#   - `prisma migrate deploy` runs from this image at deploy time
+#     (`npx --no-install prisma migrate deploy`). The prisma CLI is listed in
+#     devDependencies, but package-lock.json marks it as a production package
+#     because @prisma/client declares it as a peer dependency, so
+#     `npm ci --omit=dev` installs it. The prod-deps stage asserts this and
+#     downloads the schema engine; if a lockfile change ever drops it, the build
+#     fails there with a clear message (fix: move prisma to "dependencies").
+#   - prisma.config.ts must not import devDependencies (it is loaded by
+#     `migrate deploy` in the runtime image).
 #
 # NEXT_PUBLIC_* variables are inlined at build time. Pass them as build args
 # if the app ever needs them (none required today).
@@ -36,23 +42,15 @@ FROM node:${NODE_VERSION}-bookworm-slim AS prod-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --ignore-scripts --no-audit --no-fund
-# `prisma migrate deploy` runs inside this image at deploy time. It needs the
-# prisma CLI and dotenv (imported by prisma.config.ts). If they are only
-# devDependencies (so not installed above), add them at the exact versions
-# pinned in package-lock.json.
-RUN --mount=type=cache,target=/root/.npm \
-    pkgs="$(node -e ' \
-      const l = require("./package-lock.json").packages || {}; \
-      const out = []; \
-      for (const n of ["prisma", "dotenv"]) { \
-        const p = l["node_modules/" + n]; \
-        const installed = require("fs").existsSync("node_modules/" + n + "/package.json"); \
-        if (p && !installed) out.push(n + "@" + p.version); \
-      } \
-      console.log(out.join(" "));')" \
- && if [ -n "$pkgs" ]; then echo "adding runtime tools: $pkgs"; \
-      npm install --no-save --omit=dev --ignore-scripts --no-audit --no-fund $pkgs; fi \
- && if [ -d node_modules/@prisma/engines ]; then npm rebuild @prisma/engines prisma; fi
+# `prisma migrate deploy` runs inside this image at deploy time. The CLI comes
+# from the line above (peer dependency of @prisma/client, so not omitted);
+# its postinstall (skipped above) downloads the schema engine -> run it now.
+RUN test -f node_modules/prisma/build/index.js || { \
+      echo 'ERROR: prisma CLI missing from production node_modules (needed for migrate deploy).'; \
+      echo 'Move "prisma" from devDependencies to dependencies in package.json.'; exit 1; } \
+ && npm rebuild @prisma/engines prisma \
+ && ls node_modules/@prisma/engines/schema-engine-* >/dev/null 2>&1 || { \
+      echo 'ERROR: prisma schema engine was not downloaded (npm rebuild @prisma/engines).'; exit 1; }
 
 ############################
 # 3) builder: next build (standalone)

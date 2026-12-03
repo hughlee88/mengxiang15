@@ -15,10 +15,9 @@ import { getStorage, type StorageAdapter } from "../storage";
 export async function referencedKeys(db: Pick<Tx, "media" | "rawAsset">, keys: readonly string[]): Promise<Set<string>> {
   const uniq = [...new Set(keys.filter(Boolean))];
   if (!uniq.length) return new Set();
-  const [media, raw] = await Promise.all([
-    db.media.findMany({ where: { OR: [{ storageKey: { in: uniq } }, { thumbKey: { in: uniq } }] }, select: { storageKey: true, thumbKey: true } }),
-    db.rawAsset.findMany({ where: { storageKey: { in: uniq }, status: { not: "discarded" } }, select: { storageKey: true } }),
-  ]);
+  // sequential: `db` is usually an interactive transaction (one pg client — concurrent queries are deprecated in pg)
+  const media = await db.media.findMany({ where: { OR: [{ storageKey: { in: uniq } }, { thumbKey: { in: uniq } }] }, select: { storageKey: true, thumbKey: true } });
+  const raw = await db.rawAsset.findMany({ where: { storageKey: { in: uniq }, status: { not: "discarded" } }, select: { storageKey: true } });
   const used = new Set<string>();
   for (const m of media) {
     used.add(m.storageKey);

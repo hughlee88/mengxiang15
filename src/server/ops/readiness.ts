@@ -17,6 +17,7 @@ import { runTool } from "../media/ffmpeg";
 import { resolveDriver, type DriverState } from "../notify/senders";
 import { loadCjkFont } from "../qr/font";
 import { getSetting, SETTING_KEYS } from "../settings";
+import { FEATURE_FLAG_KEYS, FEATURE_FLAGS } from "@/lib/feature-flags";
 import { translatorState } from "../translate";
 import { isProductionEnv, isTrialMode, trialModeIgnored } from "../trial";
 
@@ -195,7 +196,7 @@ export async function toolChecks(env: Env): Promise<Check[]> {
 // ───────────────────────────── database ─────────────────────────────
 
 const REQUIRED_TEMPLATES = ["SHOP", "TRAVEL", "AD"] as const;
-const KNOWN_FLAGS = ["stats", "mypage", "autoTranslate"] as const;
+const KNOWN_FLAGS = FEATURE_FLAG_KEYS;
 
 export async function dbChecks(db: Db, opts: { migrationsDir?: string | null } = {}): Promise<{ checks: Check[]; autoTranslate: boolean | null }> {
   const out: Check[] = [];
@@ -261,7 +262,12 @@ export async function dbChecks(db: Db, opts: { migrationsDir?: string | null } =
     out.push(
       noFlag.length
         ? c("feature_flags", "warn", "기능 플래그 행 없음", `${noFlag.join(", ")} — 없으면 꺼진 것으로 봅니다.`)
-        : c("feature_flags", "info", "기능 플래그", KNOWN_FLAGS.map((k) => `${k} ${fm.get(k) ? "켜짐" : "꺼짐"}`).join(" · ")),
+        : c(
+            "feature_flags",
+            "info",
+            "기능 켜기/끄기 상태",
+            FEATURE_FLAGS.map((f) => `${f.title}(${f.key}) ${fm.get(f.key) ? "켜짐" : "꺼짐"}`).join(" · ") + " — 관리 화면 설정 > 기능 켜기/끄기에서 바꿉니다.",
+          ),
     );
 
     const admins = await db.user.count({ where: { role: "ADMIN", status: "ACTIVE" } });

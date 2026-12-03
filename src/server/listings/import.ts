@@ -195,11 +195,21 @@ export function planTranslationCopy(
   };
 }
 
+/**
+ * Listing + office (+ i18n), i18n, property, media. Loaded with one query per relation, one after another: this runs
+ * inside an interactive transaction, and a multi-relation `include` makes Prisma send the relation queries at the same
+ * time on the transaction's single pg client (pg DeprecationWarning "client.query() when the client is already
+ * executing a query").
+ */
 async function loadForImport(db: Tx | ReturnType<typeof getDb>, id: string) {
-  return db.listing.findUnique({
-    where: { id },
-    include: { office: { include: { i18n: true } }, i18n: true, property: true, media: { orderBy: [{ category: "asc" }, { sort: "asc" }] } },
-  });
+  const l = await db.listing.findUnique({ where: { id } });
+  if (!l) return null;
+  const office = await db.brokerOffice.findUniqueOrThrow({ where: { id: l.officeId } });
+  const officeI18n = await db.officeI18n.findMany({ where: { officeId: office.id } });
+  const i18n = await db.listingI18n.findMany({ where: { listingId: id } });
+  const property = l.propertyId ? await db.property.findUnique({ where: { id: l.propertyId } }) : null;
+  const media = await db.media.findMany({ where: { listingId: id }, orderBy: [{ category: "asc" }, { sort: "asc" }] });
+  return { ...l, office: { ...office, i18n: officeI18n }, i18n, property, media };
 }
 
 /** POST /api/listings/:id/import-from {sourceListingId, parts} */

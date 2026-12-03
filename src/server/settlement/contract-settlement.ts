@@ -218,13 +218,12 @@ export function serializeFee(f: FeeWithSplits, paymentCompletedAt: Date | null, 
 /** Display names of payee accounts ("KIND:id" → name). */
 export async function accountNames(db: DbLike, accounts: { accountKind: string | null; accountId: string | null }[]): Promise<Map<string, string>> {
   const ids = (k: AccountKind) => [...new Set(accounts.filter((a) => a.accountKind === k && a.accountId).map((a) => a.accountId!))];
-  const [offices, stores, users, agencies, partners] = await Promise.all([
-    ids(AccountKind.OFFICE).length ? db.brokerOffice.findMany({ where: { id: { in: ids(AccountKind.OFFICE) } }, select: { id: true, name: true } }) : [],
-    ids(AccountKind.STORE).length ? db.store.findMany({ where: { id: { in: ids(AccountKind.STORE) } }, select: { id: true, name: true, code: true } }) : [],
-    ids(AccountKind.USER).length ? db.user.findMany({ where: { id: { in: ids(AccountKind.USER) } }, select: { id: true, name: true, nickname: true } }) : [],
-    ids(AccountKind.AGENCY).length ? db.agency.findMany({ where: { id: { in: ids(AccountKind.AGENCY) } }, select: { id: true, name: true } }) : [],
-    ids(AccountKind.PARTNER).length ? db.partner.findMany({ where: { id: { in: ids(AccountKind.PARTNER) } }, select: { id: true, name: true } }) : [],
-  ]);
+  // sequential on purpose: `db` may be an interactive transaction (one pg client — no concurrent queries)
+  const offices = ids(AccountKind.OFFICE).length ? await db.brokerOffice.findMany({ where: { id: { in: ids(AccountKind.OFFICE) } }, select: { id: true, name: true } }) : [];
+  const stores = ids(AccountKind.STORE).length ? await db.store.findMany({ where: { id: { in: ids(AccountKind.STORE) } }, select: { id: true, name: true, code: true } }) : [];
+  const users = ids(AccountKind.USER).length ? await db.user.findMany({ where: { id: { in: ids(AccountKind.USER) } }, select: { id: true, name: true, nickname: true } }) : [];
+  const agencies = ids(AccountKind.AGENCY).length ? await db.agency.findMany({ where: { id: { in: ids(AccountKind.AGENCY) } }, select: { id: true, name: true } }) : [];
+  const partners = ids(AccountKind.PARTNER).length ? await db.partner.findMany({ where: { id: { in: ids(AccountKind.PARTNER) } }, select: { id: true, name: true } }) : [];
   const m = new Map<string, string>();
   for (const o of offices) m.set(`${AccountKind.OFFICE}:${o.id}`, o.name);
   for (const s of stores) m.set(`${AccountKind.STORE}:${s.id}`, `${s.name} (${s.code})`);

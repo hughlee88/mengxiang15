@@ -43,7 +43,7 @@ interface Submission {
 }
 type Side = "TENANT" | "LANDLORD" | "BUYER" | "SELLER";
 type Collected = Side | "BOTH";
-interface PreviewShare { partyTypeId: string; partyCode: string | null; partyName: string | null; ratioBp: number; amount: number; isRemainder: boolean; accountKind: string | null; accountId: string | null; note: string | null }
+interface PreviewShare { partyTypeId: string; partyCode: string | null; partyName: string | null; ratioBp: number; amount: number; isRemainder: boolean; accountKind: string | null; accountId: string | null; accountName?: string | null; note: string | null }
 interface PreviewSide {
   side: Side; status: string; maxRateBp: number | null; agreedRateBp: number | null; rateAppliedBp: number | null; negotiable: boolean;
   capAmount: number | null; capApplied: boolean; feeAmount: number; brokerVatAmount: number | null; lines: string[]; shares: PreviewShare[] | null;
@@ -64,7 +64,7 @@ function previewView(sd: PreviewSide): FeeView {
   return {
     ...sd,
     shares: sd.shares
-      ? sd.shares.map((x, i) => ({ key: `${x.partyTypeId}-${i}`, partyName: x.partyName ?? x.partyCode ?? x.partyTypeId, accountKind: x.accountKind, accountId: x.accountId, ratioBp: x.ratioBp, amount: x.amount, isRemainder: x.isRemainder, note: x.note }))
+      ? sd.shares.map((x, i) => ({ key: `${x.partyTypeId}-${i}`, partyName: x.partyName ?? x.partyCode ?? x.partyTypeId, accountName: x.accountName ?? null, accountKind: x.accountKind, accountId: x.accountId, ratioBp: x.ratioBp, amount: x.amount, isRemainder: x.isRemainder, note: x.note }))
       : null,
   };
 }

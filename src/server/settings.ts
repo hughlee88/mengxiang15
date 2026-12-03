@@ -68,6 +68,12 @@ export const SETTING_SCHEMAS = {
   "refund.shop": z
     .object({ fullRefundSameDayUnopened: z.boolean(), otherwise: z.literal("none"), beforeReceipt: z.enum(["full", "none"]) })
     .strict(),
+  /** 계정 수 한도 (HANDOFF 2.5, migration account_limits): 운영 중(활성) 중개사무소 수 */
+  "account.maxOffices": z.number().int().min(1).max(1000),
+  /** 사무소당 활성 공인중개사 계정 수 (대표 1 + 직원 1 = 2) */
+  "account.maxBrokersPerOffice": z.number().int().min(1).max(1000),
+  /** 활성 통역원 계정 수 */
+  "account.maxInterpreters": z.number().int().min(1).max(1000),
   /** 쇼핑·여행 수수료·부가세 끝수 처리 (HANDOFF 3.6 C) — copied into each order snapshot */
   "commerce.rounding": z.object({ mode: z.enum(["FLOOR", "ROUND", "CEIL"]), unit: z.number().int().min(1).max(1000) }).strict(),
 } as const;
