@@ -115,6 +115,30 @@ RUN apt-get update \
  && test -f /usr/share/fonts/truetype/wqy/wqy-microhei.ttc \
  && command -v ffmpeg && command -v ffprobe && command -v heif-convert
 
+# postgresql-client-16: pg_dump for the admin "DB 백업 내려받기" (/admin/archive,
+#   src/server/ops/db-backup.ts, PG_DUMP_PATH). The server is PostgreSQL 16 and
+#   pg_dump must be the server's major version or newer; bookworm only ships 15,
+#   so use the official PGDG repo (apt.postgresql.org) with its signing key,
+#   pinned to major 16. Only the client package, no recommends.
+#   (deploy/backup.sh does NOT use this; it runs pg_dump in the postgres container.)
+ARG PG_CLIENT_MAJOR=16
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl gnupg \
+ && install -d -m 0755 /usr/share/postgresql-common/pgdg \
+ && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+      | gpg --dearmor -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg \
+ && gpg --show-keys --with-colons /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg \
+      | grep -q '^fpr:::::::::B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8:' \
+      || { echo "PGDG signing key fingerprint mismatch" >&2; exit 1; } \
+ && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" \
+      > /etc/apt/sources.list.d/pgdg.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends postgresql-client-${PG_CLIENT_MAJOR} \
+ && apt-get purge -y --auto-remove curl gnupg \
+ && rm -rf /var/lib/apt/lists/* \
+ && ln -sf /usr/lib/postgresql/${PG_CLIENT_MAJOR}/bin/pg_dump /usr/local/bin/pg_dump \
+ && pg_dump --version | grep ' 16\.'
+
 # Media tool paths (overridable in .env). MEDIA_TMP_DIR holds per-job work dirs
 # (raw upload copy up to 2 GiB + transcode output); compose mounts a
 # disk-backed volume here. TMPDIR points os.tmpdir() (probe/thumb helpers) at
@@ -123,6 +147,7 @@ RUN apt-get update \
 ENV FFMPEG_PATH=/usr/bin/ffmpeg \
     FFPROBE_PATH=/usr/bin/ffprobe \
     HEIF_CONVERT_PATH=/usr/bin/heif-convert \
+    PG_DUMP_PATH=/usr/lib/postgresql/${PG_CLIENT_MAJOR}/bin/pg_dump \
     MEDIA_TMP_DIR=/var/tmp/m15media \
     TMPDIR=/var/tmp/m15media
 

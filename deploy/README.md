@@ -255,11 +255,20 @@ GitHub Pages(데모)는 이 워크플로와 무관하다. Pages는 기존처럼 
 - 메모리는 측정하지 않았다. 첫 배포 후 큰 동영상을 변환하면서 `docker stats`로 worker 최대 사용량을 보고 `WORKER_MEM_LIMIT`을 조정한다.
 - 서버 사양 제안: 동영상 변환이 잦으면 4vCPU / 8GB(`WORKER_CPUS=1.5`), 드물면 2vCPU / 8GB(`WORKER_CPUS=1.0`, 변환이 느려지는 것만 감수). 월 금액은 3장 표에서 공식 요금표로 비교 후 결정.
 
+### 8.6 관리자 "DB 백업 내려받기" (pg_dump 클라이언트)
+
+- 관리자 화면 `/admin/archive`의 "DB 백업 내려받기"는 app 컨테이너 안에서 `pg_dump -Fc`를 실행해 운영자 PC로 바로 내려보낸다(`src/server/ops/db-backup.ts`). 10분에 1번만 시작할 수 있고, 내려받을 때마다 개인정보 열람 기록·감사 로그가 남는다.
+- `pg_dump`는 **DB 서버와 같은 주 버전(16) 이상**이어야 한다. Debian bookworm 기본 저장소는 15라서, 이미지는 공식 PGDG 저장소(apt.postgresql.org, 서명 키 확인)에서 `postgresql-client-16`만 설치한다(`--no-install-recommends`). 빌드 중 `pg_dump --version`이 16이 아니면 빌드가 실패한다.
+- 경로: `PG_DUMP_PATH=/usr/lib/postgresql/16/bin/pg_dump`(이미지 기본값). Cloud DB를 17 등으로 올리면 Dockerfile의 `PG_CLIENT_MAJOR`, 검사(`grep ' 16\.'`), `PG_DUMP_PATH`를 같이 올린다.
+- 클라이언트가 없으면 화면에 501 `PG_DUMP_MISSING`이 뜬다. 확인: `docker compose --env-file .env --env-file release.env exec app sh -c '$PG_DUMP_PATH --version'`
+- 이 기능은 **매일 자동 백업(4.5절 `backup.sh`)을 대신하지 않는다.** `backup.sh`는 postgres 컨테이너의 pg_dump를 쓰므로 이 설정과 상관없다. 내려받은 파일은 `restore.md`와 같은 방법(`pg_restore`)으로 복원할 수 있다.
+- 내려받은 파일에는 **모든 개인정보**가 들어 있다. 암호화된 저장소(BitLocker/FileVault 디스크, 암호 걸린 보관함)에만 두고, 메신저·메일로 보내지 않는다. 다 쓴 파일은 지운다.
+
 ## 9. 파일 목록
 
 | 파일 | 역할 |
 |---|---|
-| `../Dockerfile` | 멀티 스테이지 빌드, Node 22, Next.js standalone + `dist/worker.js`, ffmpeg·heif-convert·한중 글꼴 포함, non-root(node) 실행 |
+| `../Dockerfile` | 멀티 스테이지 빌드, Node 22, Next.js standalone + `dist/worker.js`, ffmpeg·heif-convert·한중 글꼴·PostgreSQL 16 클라이언트(pg_dump) 포함, non-root(node) 실행 |
 | `docker-compose.yml` | app / worker(profile worker, CPU·메모리 한도) / caddy / postgres(profile db), 미디어 임시 볼륨 |
 | `Caddyfile` | HTTPS 자동, www → 기본 도메인, 보안 헤더, 업로드 크기·시간, 접속 로그 |
 | `.env.example` | 서버 `.env` 견본 (값은 서버에서만 입력) |
