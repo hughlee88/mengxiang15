@@ -170,6 +170,9 @@ enum RawAssetStatus {
   uploaded
   in_use
   discarded
+  /// 원본 보관: the original was exported to the operator's PC (raw_archive_batches) and removed from storage.
+  /// Re-uploading the same bytes (sha256) on the same listing revives the row (statusBeforeArchive).
+  archived
 }
 
 /// listing = 매물 원본 자료, contract = 계약서 사본 (always private, PII-logged on download)
@@ -544,21 +547,21 @@ enum BrokerVatType {
 }
 
 model BrokerOffice {
-  id         String   @id @default(cuid())
-  name       String   @default("")
-  addr       String   @default("")
-  tel        String   @default("")
+  id         String         @id @default(cuid())
+  name       String         @default("")
+  addr       String         @default("")
+  tel        String         @default("")
   /// 중개사무소 개설등록번호 (공인중개사법 법정 표시 항목 — 등록증의 '제○○○○○-○○○○-○○○○○호'). NOT the 사업자등록번호.
-  regNo      String   @default("") @map("reg_no")
-  brokerName String   @default("") @map("broker_name")
+  regNo      String         @default("") @map("reg_no")
+  brokerName String         @default("") @map("broker_name")
   /// 사업자등록번호 (###-##-#####, optional) — staff screens only, never shown to customers
-  bizRegNo   String?  @map("biz_reg_no")
+  bizRegNo   String?        @map("biz_reg_no")
   /// 과세 유형 (optional) — staff only; SIMPLIFIED (간이과세자) → new contract submissions default brokerVatIncluded=false,
   /// GENERAL (일반과세자) → true; editable per submission
   vatType    BrokerVatType? @map("vat_type")
-  active     Boolean  @default(true)
-  createdAt  DateTime @default(now()) @map("created_at")
-  updatedAt  DateTime @updatedAt @map("updated_at")
+  active     Boolean        @default(true)
+  createdAt  DateTime       @default(now()) @map("created_at")
+  updatedAt  DateTime       @updatedAt @map("updated_at")
 
   users     User[]
   listings  Listing[]
@@ -1077,10 +1080,10 @@ model FeeRuleVersion {
   // QR매장 몫 = 배분 규칙표(splitRules)의 해당 당사자 유형 행. 상담 선지급·최소 보장은 2026-12-01 삭제 (HANDOFF 2.3 / 4장 1번).
 
   /// 끝수 처리 (원 단위)
-  roundingMode         RoundingMode @map("rounding_mode")
-  roundingUnit         Int          @map("rounding_unit")
+  roundingMode         RoundingMode      @map("rounding_mode")
+  roundingUnit         Int               @map("rounding_unit")
   /// rounding remainder goes to this party type
-  remainderPartyTypeId String       @map("remainder_party_type_id")
+  remainderPartyTypeId String            @map("remainder_party_type_id")
   /// share of a party type without a resolvable payee → remainder party (default) or held as UNRESOLVED.
   /// Versions created before 2026-12-05 owner decision: HOLD (migration w4_settlement_fixes).
   unresolvedShareTo    UnresolvedShareTo @default(REMAINDER_PARTY) @map("unresolved_share_to")
@@ -1364,70 +1367,70 @@ model FeeSplitTemplateRow {
 /// inquiry or directly. The product fee split version + payees + VAT rate + rounding + refund policy are copied into
 /// the order at creation (snapshots, immutable — DB trigger). Money columns are integer won.
 model Order {
-  id                   String         @id @default(cuid())
+  id                   String          @id @default(cuid())
   /// O-00001 (order_no_seq), immutable
-  orderNo              String         @unique @default(dbgenerated("('O-'::text || lpad((nextval('order_no_seq'::regclass))::text, 5, '0'::text))")) @map("order_no")
+  orderNo              String          @unique @default(dbgenerated("('O-'::text || lpad((nextval('order_no_seq'::regclass))::text, 5, '0'::text))")) @map("order_no")
   kind                 OrderKind
   category             SalesCategory
   /// shop_items.id (SHOP) / travel_products.id (TRAVEL)
-  itemId               String         @map("item_id")
+  itemId               String          @map("item_id")
   /// Korean title at order time (staff reports; customers get the reviewed translation of the live content)
-  itemTitle            String         @default("") @map("item_title")
-  sellerType           SellerType     @map("seller_type")
+  itemTitle            String          @default("") @map("item_title")
+  sellerType           SellerType      @map("seller_type")
   /// SELLER → users.id; AGENCY → agencies.id; PLATFORM → null
-  sellerId             String?        @map("seller_id")
+  sellerId             String?         @map("seller_id")
   /// source inquiry (SHOP / TOUR), if any — the customer is referenced, never copied (no extra PII)
-  inquiryId            String?        @map("inquiry_id")
-  userId               String?        @map("user_id")
-  visitorId            String?        @map("visitor_id")
+  inquiryId            String?         @map("inquiry_id")
+  userId               String?         @map("user_id")
+  visitorId            String?         @map("visitor_id")
   /// QR store the customer came through — aggregation for ADMIN only, never shown to STORE
-  storeId              String?        @map("store_id")
-  qty                  Int            @default(1)
-  unitPrice            BigInt         @map("unit_price")
+  storeId              String?         @map("store_id")
+  qty                  Int             @default(1)
+  unitPrice            BigInt          @map("unit_price")
   amount               BigInt
   /// why the unit price differs from the product price at order time (ADMIN), else null
-  priceNote            String?        @map("price_note")
+  priceNote            String?         @map("price_note")
   /// travel: service date (KST calendar date) — refund tiers count days before it
-  serviceDate          DateTime?      @map("service_date") @db.Date
-  memo                 String         @default("")
+  serviceDate          DateTime?       @map("service_date") @db.Date
+  memo                 String          @default("")
   /// product fee split version applied + full JSON copy (rows, party types, VAT rate, rounding, payees)
-  feeSplitVersionId    String         @map("fee_split_version_id")
-  feeSplitSnapshot     Json           @map("fee_split_snapshot")
+  feeSplitVersionId    String          @map("fee_split_version_id")
+  feeSplitSnapshot     Json            @map("fee_split_snapshot")
   /// refund / cancellation rule in force at order creation (settings row id + value)
-  refundPolicySnapshot Json?          @map("refund_policy_snapshot")
-  status               OrderStatus    @default(PENDING_PAYMENT)
-  createdBy            String?        @map("created_by")
+  refundPolicySnapshot Json?           @map("refund_policy_snapshot")
+  status               OrderStatus     @default(PENDING_PAYMENT)
+  createdBy            String?         @map("created_by")
   // 결제 확인 (manual)
-  paymentMethod        PaymentMethod? @map("payment_method")
-  paidAmount           BigInt?        @map("paid_amount")
-  paidAt               DateTime?      @map("paid_at")
-  paymentRef           String?        @map("payment_ref")
-  confirmedBy          String?        @map("confirmed_by")
-  confirmedAt          DateTime?      @map("confirmed_at")
+  paymentMethod        PaymentMethod?  @map("payment_method")
+  paidAmount           BigInt?         @map("paid_amount")
+  paidAt               DateTime?       @map("paid_at")
+  paymentRef           String?         @map("payment_ref")
+  confirmedBy          String?         @map("confirmed_by")
+  confirmedAt          DateTime?       @map("confirmed_at")
   /// shop: quantity taken from stock at payment (restored on cancellation when the item comes back)
-  stockDeducted        Int            @default(0) @map("stock_deducted")
+  stockDeducted        Int             @default(0) @map("stock_deducted")
   /// shop: received by the customer (KST day = refund rule "day of receipt"); travel: service done
-  fulfilledAt          DateTime?      @map("fulfilled_at")
-  fulfilledBy          String?        @map("fulfilled_by")
+  fulfilledAt          DateTime?       @map("fulfilled_at")
+  fulfilledBy          String?         @map("fulfilled_by")
   /// null until fulfilled (DB check: set iff fulfilled_at is set); NO_SHOW = travel no-show (POST …/no-show)
   fulfilmentType       FulfilmentType? @map("fulfilment_type")
   /// operator note given with the fulfilment (no-show)
-  fulfilmentNote       String?        @map("fulfilment_note")
-  closedAt             DateTime?      @map("closed_at")
-  closedBy             String?        @map("closed_by")
+  fulfilmentNote       String?         @map("fulfilment_note")
+  closedAt             DateTime?       @map("closed_at")
+  closedBy             String?         @map("closed_by")
   /// Σ order_refunds.amount
-  refundAmount         BigInt         @default(0) @map("refund_amount")
-  refundedAt           DateTime?      @map("refunded_at")
-  cancelledAt          DateTime?      @map("cancelled_at")
-  cancelledBy          String?        @map("cancelled_by")
-  cancelReason         String?        @map("cancel_reason")
+  refundAmount         BigInt          @default(0) @map("refund_amount")
+  refundedAt           DateTime?       @map("refunded_at")
+  cancelledAt          DateTime?       @map("cancelled_at")
+  cancelledBy          String?         @map("cancelled_by")
+  cancelReason         String?         @map("cancel_reason")
   /// YYYY-MM settlement month (= ORIGINAL order_splits.month): KST month of fulfilment, or of a cancellation before
   /// fulfilment that retained money; null while paid but not fulfilled. Sales statistics use paidAt instead.
-  settleMonth          String?        @map("settle_month")
+  settleMonth          String?         @map("settle_month")
   /// supplier statement that first included the payment
-  settlementId         String?        @map("settlement_id")
-  createdAt            DateTime       @default(now()) @map("created_at")
-  updatedAt            DateTime       @updatedAt @map("updated_at")
+  settlementId         String?         @map("settlement_id")
+  createdAt            DateTime        @default(now()) @map("created_at")
+  updatedAt            DateTime        @updatedAt @map("updated_at")
 
   feeSplitVersion ProductFeeSplitVersion @relation(fields: [feeSplitVersionId], references: [id], onDelete: Restrict)
   settlement      SellerSettlement?      @relation(fields: [settlementId], references: [id])
@@ -1679,32 +1682,88 @@ model Payout {
 /// 자료 올리기: ORIGINAL files a broker uploads for a listing (no category). Never public. ADMIN promotes photos into
 /// listing media; videos are transcoded in W3. purpose=contract → 계약서 사본 (PII-logged on download).
 model RawAsset {
-  id              String          @id @default(cuid())
-  listingId       String          @map("listing_id")
-  kind            RawAssetKind
-  purpose         RawAssetPurpose @default(listing)
+  id                  String          @id @default(cuid())
+  listingId           String          @map("listing_id")
+  kind                RawAssetKind
+  purpose             RawAssetPurpose @default(listing)
   /// original file name as sent by the browser (display / download only, never used as a path)
-  originalName    String          @map("original_name")
+  originalName        String          @map("original_name")
   /// detected from magic bytes (client Content-Type is not trusted)
-  mime            String
-  sizeBytes       BigInt          @map("size_bytes")
-  storageKey      String          @unique @map("storage_key")
+  mime                String
+  sizeBytes           BigInt          @map("size_bytes")
+  storageKey          String          @unique @map("storage_key")
   /// hex sha256 of the stored bytes
-  sha256          String
-  uploadedBy      String          @map("uploaded_by")
-  status          RawAssetStatus  @default(uploaded)
-  note            String          @default("")
+  sha256              String
+  uploadedBy          String          @map("uploaded_by")
+  status              RawAssetStatus  @default(uploaded)
+  note                String          @default("")
   /// media row created by "promote" (photos)
-  promotedMediaId String?         @map("promoted_media_id")
-  createdAt       DateTime        @default(now()) @map("created_at")
-  updatedAt       DateTime        @updatedAt @map("updated_at")
+  promotedMediaId     String?         @map("promoted_media_id")
+  /// 원본 보관 (status = archived): when / which batch; status to restore on re-upload
+  archivedAt          DateTime?       @map("archived_at")
+  archiveBatchId      String?         @map("archive_batch_id")
+  statusBeforeArchive RawAssetStatus? @map("status_before_archive")
+  createdAt           DateTime        @default(now()) @map("created_at")
+  updatedAt           DateTime        @updatedAt @map("updated_at")
 
   listing             Listing              @relation(fields: [listingId], references: [id], onDelete: Cascade)
   contractSubmissions ContractSubmission[]
+  archiveBatch        RawArchiveBatch?     @relation(fields: [archiveBatchId], references: [id], onDelete: SetNull)
+  archiveItems        RawArchiveItem[]
 
   @@index([listingId, purpose, createdAt])
   @@index([sha256])
   @@map("raw_assets")
+}
+
+/// 원본 보관 batch (ADMIN /admin/archive): a fixed set of raw originals exported as one ZIP. The ZIP's sha256 / size are
+/// recorded while it is streamed; after the operator confirms it was saved (typing `code`) the files are removed from
+/// storage once (purgedAt), only within raw.archive.purgeWindowDays of the last completed download.
+model RawArchiveBatch {
+  id                  String    @id @default(cuid())
+  /// short code shown after the download and in the ZIP name / manifest (typed to confirm the purge)
+  code                String    @unique
+  createdBy           String    @map("created_by")
+  /// selection used to build the batch {listingIds?, from?, to?} (audit / display)
+  selection           Json
+  fileCount           Int       @map("file_count")
+  totalBytes          BigInt    @map("total_bytes")
+  /// last fully streamed download
+  zipSha256           String?   @map("zip_sha256")
+  zipBytes            BigInt?   @map("zip_bytes")
+  downloadCount       Int       @default(0) @map("download_count")
+  downloadCompletedAt DateTime? @map("download_completed_at")
+  purgedAt            DateTime? @map("purged_at")
+  purgedBy            String?   @map("purged_by")
+  /// {archived, skipped, deletedKeys, keptKeys}
+  purgeResult         Json?     @map("purge_result")
+  createdAt           DateTime  @default(now()) @map("created_at")
+
+  items     RawArchiveItem[]
+  rawAssets RawAsset[]
+
+  @@index([createdAt])
+  @@map("raw_archive_batches")
+}
+
+/// one original in an archive batch (path inside the ZIP fixed at batch creation)
+model RawArchiveItem {
+  id         String @id @default(cuid())
+  batchId    String @map("batch_id")
+  rawAssetId String @map("raw_asset_id")
+  zipPath    String @map("zip_path")
+  sha256     String
+  sizeBytes  BigInt @map("size_bytes")
+  storageKey String @map("storage_key")
+  sort       Int
+
+  batch    RawArchiveBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  rawAsset RawAsset        @relation(fields: [rawAssetId], references: [id], onDelete: Cascade)
+
+  @@unique([batchId, rawAssetId])
+  @@unique([batchId, zipPath])
+  @@index([rawAssetId])
+  @@map("raw_archive_items")
 }
 
 /// 계약 내용 제출 (broker) → ADMIN confirm creates/updates the Contract (fee rule snapshot at confirm time).

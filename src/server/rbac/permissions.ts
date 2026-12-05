@@ -99,6 +99,10 @@ export const ACTIONS = [
   "jobs:run",
   /** notification outbox viewer (/admin/outbox: rendered text, recipient address — PII-logged) — ADMIN */
   "outbox:read",
+  /** 원본 보관: export raw originals of listings to the operator's PC as ZIP, then purge them from storage — ADMIN */
+  "archive:manage",
+  /** DB 백업 내려받기 (pg_dump -Fc; contains all personal data — PII-logged, rate-limited) — ADMIN */
+  "db:backup",
 ] as const;
 
 export type Action = (typeof ACTIONS)[number];

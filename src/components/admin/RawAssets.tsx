@@ -94,7 +94,7 @@ export function RawAssetTable({
           const canDelete = a.status === "uploaded" && (me.role === "ADMIN" || a.uploadedBy === me.id);
           return (
             <li key={a.id} className="rawrow">
-              {a.kind === "photo" && WEB_PHOTO.includes(a.mime) ? (
+              {a.kind === "photo" && WEB_PHOTO.includes(a.mime) && a.status !== "archived" ? (
                 // eslint-disable-next-line @next/next/no-img-element -- staff-only original, own /api/raw
                 <img className="rthumb" src={`${a.downloadUrl}?inline=1`} alt={`${a.originalName} 미리보기`} loading="lazy" />
               ) : (
@@ -111,7 +111,11 @@ export function RawAssetTable({
                   {a.kind === "photo" && /^image\/hei[cf]$/.test(a.mime) && a.status === "uploaded" && <span className="bd">HEIC · 등록 시 JPG로 변환</span>}
                 </div>
                 <div className="acts-row" style={{ marginTop: 6 }}>
-                  <a className="mini" href={a.downloadUrl} download aria-label={`${a.originalName} 내려받기`}>내려받기</a>
+                  {a.status === "archived" ? (
+                    <span className="fine">원본은 운영자 PC로 보관되었습니다. 같은 파일을 다시 올리면 복원됩니다.</span>
+                  ) : (
+                    <a className="mini" href={a.downloadUrl} download aria-label={`${a.originalName} 내려받기`}>내려받기</a>
+                  )}
                   {canDelete && (
                     <button className="mini" disabled={busy === a.id} onClick={() => del(a)} aria-label={`${a.originalName} 삭제`}>삭제</button>
                   )}

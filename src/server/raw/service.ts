@@ -76,6 +76,9 @@ export function serializeRawAsset(a: RawAsset, names?: Map<string, string>) {
     status: a.status,
     note: a.note,
     promotedMediaId: a.promotedMediaId,
+    /** 원본 보관: set while status = archived (file is on the operator's PC; download → 410) */
+    archivedAt: a.archivedAt?.toISOString() ?? null,
+    archiveBatchId: a.archiveBatchId,
     /** staff-only download (Content-Disposition: attachment; ?inline=1 to preview) */
     downloadUrl: `/api/raw/${a.id}`,
     createdAt: a.createdAt.toISOString(),
@@ -226,7 +229,18 @@ export async function uploadRawAsset(actor: Actor, listingId: string, input: Raw
   const sha256 = hash.digest("hex");
   const db = getDb();
 
-  const dup = await db.rawAsset.findFirst({ where: { listingId, purpose, sha256, status: { not: "discarded" } } });
+  const dup = await db.rawAsset.findFirst({ where: { listingId, purpose, sha256, status: { not: "discarded" } }, orderBy: { createdAt: "asc" } });
+  if (dup?.status === "archived") {
+    // 원본 보관 re-import: the same bytes (manifest.csv sha256) on the same listing revive the archived row with the new copy
+    const revived = await reviveArchivedRaw(actor, dup, key, l.listingNo, ip).catch(async (e) => {
+      await storage.delete(key).catch(() => {});
+      throw e;
+    });
+    if (revived) return { asset: serializeRawAsset(revived, await uploaderNames([revived.uploadedBy])), duplicate: true, revived: true };
+    const cur = await db.rawAsset.findUniqueOrThrow({ where: { id: dup.id } });
+    await storage.delete(key).catch(() => {});
+    return { asset: serializeRawAsset(cur, await uploaderNames([cur.uploadedBy])), duplicate: true };
+  }
   if (dup) {
     await storage.delete(key).catch(() => {});
     return { asset: serializeRawAsset(dup, await uploaderNames([dup.uploadedBy])), duplicate: true };
@@ -247,6 +261,28 @@ export async function uploadRawAsset(actor: Actor, listingId: string, input: Raw
     await storage.delete(key).catch(() => {});
     throw e;
   }
+}
+
+/**
+ * Re-import of an archived original (status archived → statusBeforeArchive): the row points at the freshly stored copy.
+ * Returns null when another request revived it first (the caller then discards its copy).
+ */
+async function reviveArchivedRaw(actor: Actor, row: RawAsset, newKey: string, listingNo: string, ip: string) {
+  return getDb().$transaction(async (tx) => {
+    const restore = row.statusBeforeArchive === "in_use" ? "in_use" : "uploaded";
+    const r = await tx.rawAsset.updateMany({
+      where: { id: row.id, status: "archived" },
+      data: { status: restore, storageKey: newKey, archivedAt: null, statusBeforeArchive: null },
+    });
+    if (r.count !== 1) return null;
+    await writeAudit(tx, {
+      actor, action: "listing.raw.revive", targetType: "listing", targetId: row.listingId,
+      before: { rawAssetId: row.id, status: row.status, storageKey: row.storageKey, archivedAt: row.archivedAt, archiveBatchId: row.archiveBatchId },
+      after: { rawAssetId: row.id, status: restore, storageKey: newKey, sha256: row.sha256, listingNo },
+      ip,
+    });
+    return tx.rawAsset.findUniqueOrThrow({ where: { id: row.id } });
+  });
 }
 
 export interface UploadUrlInput {
@@ -318,6 +354,7 @@ async function loadAsset(actor: Actor, assetId: string, mode: "read" | "write") 
 export async function authorizeRawDownload(actor: Actor, assetId: string, ip: string) {
   const a = await loadAsset(actor, assetId, "read");
   if (a.status === "discarded") throw new ApiError(410, "RAW_DISCARDED", "삭제된 자료입니다.");
+  if (a.status === "archived") throw rawArchivedError(a);
   if (a.kind === "document" || a.purpose === "contract") {
     await logPiiAccess(getDb(), {
       actor, targetType: "raw_asset", targetId: a.id, fields: ["document"], ip,
@@ -327,6 +364,13 @@ export async function authorizeRawDownload(actor: Actor, assetId: string, ip: st
   return a;
 }
 
+/** 410 for originals handed over to the operator's PC (원본 보관) */
+export function rawArchivedError(a: Pick<RawAsset, "id" | "archivedAt" | "archiveBatchId">) {
+  return new ApiError(410, "RAW_ARCHIVED", "원본은 운영자 PC로 보관되었습니다", {
+    rawAssetId: a.id, archivedAt: a.archivedAt?.toISOString() ?? null, archiveBatchId: a.archiveBatchId,
+  });
+}
+
 /** DELETE /api/raw/:assetId — the uploader (with listing access) or ADMIN; only while status = uploaded. */
 export async function deleteRawAsset(actor: Actor, assetId: string, ip: string) {
   const a = await loadAsset(actor, assetId, "read");
@@ -334,7 +378,8 @@ export async function deleteRawAsset(actor: Actor, assetId: string, ip: string) 
     assertListingAccess(actor, a.listing, "write");
     if (a.uploadedBy !== actor.id) throw forbidden("올린 사람 또는 운영자만 삭제할 수 있습니다.");
   }
-  if (a.status !== "uploaded") throw new ApiError(409, "RAW_IN_USE", a.status === "discarded" ? "이미 삭제된 자료입니다." : "사용 중인 자료는 삭제할 수 없습니다.", { status: a.status });
+  if (a.status !== "uploaded")
+    throw new ApiError(409, "RAW_IN_USE", a.status === "discarded" ? "이미 삭제된 자료입니다." : a.status === "archived" ? "원본은 운영자 PC로 보관되었습니다." : "사용 중인 자료는 삭제할 수 없습니다.", { status: a.status });
   const db = getDb();
   await db.$transaction(async (tx) => {
     const r = await tx.rawAsset.updateMany({ where: { id: assetId, status: "uploaded" }, data: { status: "discarded" } });
@@ -382,6 +427,7 @@ export async function promoteRawAsset(actor: Actor, assetId: string, body: Promo
   if (!can(actor.role, "listing:raw:promote")) throw forbidden();
   const a = await loadAsset(actor, assetId, "write");
   if (a.status === "discarded") throw new ApiError(410, "RAW_DISCARDED", "삭제된 자료입니다.");
+  if (a.status === "archived") throw rawArchivedError(a);
   if (a.status === "in_use") throw new ApiError(409, "RAW_ALREADY_IN_USE", "이미 매물 사진·영상으로 사용 중입니다.", { promotedMediaId: a.promotedMediaId });
   if ((a.kind !== "photo" && a.kind !== "video") || a.purpose !== "listing") throw new ApiError(409, "NOT_PROMOTABLE", "서류는 매물 사진으로 쓸 수 없습니다(비공개).");
   const kind = a.kind;

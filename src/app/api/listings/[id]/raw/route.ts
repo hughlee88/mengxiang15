@@ -17,7 +17,8 @@ const putQuery = z.object({
 /**
  * PUT /api/listings/:id/raw?name=<urlencoded>[&purpose=contract][&kind=document] — body = the raw file (one per
  * request; Content-Type + Content-Length recommended). Streamed to storage; type from magic bytes.
- * 201 { asset, duplicate:false } | 200 { asset, duplicate:true } (same sha256 already uploaded for this listing)
+ * 201 { asset, duplicate:false } | 200 { asset, duplicate:true[, revived:true] } (same sha256 already uploaded for this listing;
+ * revived = an archived original (원본 보관) was re-imported and restored)
  */
 export const PUT = authed<P>({ action: "listing:raw" }, async ({ req, params, user, ip }) => {
   const q = putQuery.parse(Object.fromEntries(req.nextUrl.searchParams));

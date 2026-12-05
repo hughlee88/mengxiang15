@@ -19,7 +19,7 @@ export interface RawAsset {
   uploadedBy: string;
   /** display name of the uploader (null when not resolved) */
   uploaderName: string | null;
-  status: "uploaded" | "in_use" | "discarded" | string;
+  status: "uploaded" | "in_use" | "discarded" | "archived" | string;
   note: string;
   promotedMediaId: string | null;
   downloadUrl: string;
@@ -35,7 +35,7 @@ export interface RawList {
 }
 
 export const RAW_KIND_KO: Record<string, string> = { video: "동영상", photo: "사진", document: "서류" };
-export const RAW_STATUS_KO: Record<string, string> = { uploaded: "업로드됨 · 처리 대기", in_use: "매물에 사용 중", discarded: "삭제됨" };
+export const RAW_STATUS_KO: Record<string, string> = { uploaded: "업로드됨 · 처리 대기", in_use: "매물에 사용 중", discarded: "삭제됨", archived: "원본은 운영자 PC로 보관됨" };
 
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n}B`;

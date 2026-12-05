@@ -41,6 +41,10 @@ export const SETTING_SCHEMAS = {
   "raw.maxBytes.video": bytes,
   "raw.maxBytes.photo": bytes,
   "raw.maxBytes.document": bytes,
+  /** 원본 보관 (/admin/archive): originals uploaded at least N days ago are offered for export — initial 30 (migration raw_archive) */
+  "raw.archive.minAgeDays": z.number().int().min(0).max(3650),
+  /** 원본 보관: a downloaded ZIP batch can be confirmed (files removed from the server) only within N days — initial 7 */
+  "raw.archive.purgeWindowDays": z.number().int().min(1).max(90),
   /** 같은 방문자가 같은 매장 QR을 다시 스캔해도 이 시간(분) 안에는 한 번만 기록 */
   "scan.dedupe.minutes": z.number().int().min(0).max(7 * 24 * 60),
   /** 최소 체류 기간 계산: 최소 개월 × 이 일수 (HANDOFF 3.3, 초기 28) */
