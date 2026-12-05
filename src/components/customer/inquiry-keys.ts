@@ -10,6 +10,7 @@ export const INQUIRY_KEYS = [
   "inq.peopleValue", "inq.peopleMax", "inq.peopleOverOk", "inq.message", "inq.messageAsk", "inq.messageAskPh",
   "inq.store.title", "inq.store.hint", "inq.store.code", "inq.store.photo",
   "inq.consent", "inq.consentMore", "inq.consentLess", "inq.consentVersion", "inq.consentFull",
+  "inq.consentCompanyFallback", "inq.consentOfficerFallback",
   "inq.submit", "inq.submitAsk", "inq.submitShop", "inq.submitTour", "inq.submitAd", "inq.submitReport", "inq.submitSell",
   "inq.submitting", "inq.done.title", "inq.done.body", "inq.done.duplicate", "inq.done.more", "inq.done.back",
   "inq.pop.title", "inq.pop.max", "inq.pop.ok", "inq.pop.change",

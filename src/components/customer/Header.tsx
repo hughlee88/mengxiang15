@@ -1,8 +1,10 @@
 import Link from "next/link";
+import { Suspense } from "react";
 import { translator, type Locale } from "@/i18n";
 import { LogoMark } from "./Logo";
 import { IconUser } from "./icons";
 import { LangSwitcher } from "./LangSwitcher";
+import { FooterBusinessInfo } from "./FooterBusinessInfo";
 
 export const TABS = [
   { key: "rent", path: "" },
@@ -44,12 +46,16 @@ export function Header({ locale, active }: { locale: Locale; active: TabKey | nu
   );
 }
 
+/** Customer footer; the 사업자 정보 block (전자상거래법 표시 사항) appears only when ADMIN has entered it (settings business.info). */
 export function Footer({ locale }: { locale: Locale }) {
   const tr = translator(locale);
   return (
     <footer className="foot">
       <span>{tr("footer.beta")}</span>
       <span>{tr("footer.contract")}</span>
+      <Suspense fallback={null}>
+        <FooterBusinessInfo locale={locale} />
+      </Suspense>
       <Link href="/admin/login" lang="ko" prefetch={false}>{tr("footer.staff")}</Link>
     </footer>
   );

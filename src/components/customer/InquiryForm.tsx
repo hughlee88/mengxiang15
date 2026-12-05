@@ -7,6 +7,7 @@ import { fillCount } from "@/i18n/plural";
 import type { InquiryKind, InquiryStrings, InquiryTerms, TourLimits } from "./inquiry-keys";
 import { SellPhotoPicker, type SellPhoto, type SellPhotoLimits } from "./SellPhotoPicker";
 import { clearResubmit, takeResubmit } from "./MyPageResubmit";
+import { consentVars, type PublicBusinessInfo } from "@/lib/business-info-view";
 
 type Kind = InquiryKind;
 interface Candidate { id: string; code: string; name: string; photoUrl: string | null }
@@ -67,6 +68,8 @@ export function InquiryForm({
   backHref?: string;
 }) {
   const [cfg, setCfg] = useState<Cfg | null>(null);
+  /** 사업자 정보 for the {company} / {privacyOfficer} consent placeholders (null → dictionary fallbacks) */
+  const [biz, setBiz] = useState<PublicBusinessInfo | null>(null);
   const [wechatId, setWechatId] = useState("");
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
@@ -93,6 +96,7 @@ export function InquiryForm({
   const isSell = kind === "SELL_REQUEST";
   const minP = tour?.minPeople ?? null;
   const capP = tour?.capacity ?? null;
+  const cvars = consentVars(biz, { company: s["inq.consentCompanyFallback"], privacyOfficer: s["inq.consentOfficerFallback"] });
 
   async function loadCfg() {
     const c = await getData<Cfg>(`/api/public/inquiries/store-candidates?lang=${locale}`);
@@ -105,8 +109,10 @@ export function InquiryForm({
     Promise.all([
       getData<Cfg>(`/api/public/inquiries/store-candidates?lang=${locale}`),
       getData<{ user: { role: string; wechatId: string | null; nickname: string | null; phone: string | null } | null }>("/api/auth/me"),
-    ]).then(([c, me]) => {
+      getData<PublicBusinessInfo | null>(`/api/public/business-info?lang=${locale}`),
+    ]).then(([c, me, b]) => {
       if (!live) return;
+      setBiz(b ?? null);
       // a failed config fetch still lets the form work: the server answers with STORE_CHOICE_REQUIRED and the list
       setCfg(c ?? { candidates: [], mode: "NONE", consentVersion: "", stayDaysPerMonth: 28 });
       const u = me?.user;
@@ -507,12 +513,12 @@ export function InquiryForm({
       <div className="consent">
         <label className="chk">
           <input data-field="consent" type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} aria-invalid={inv("consent")} aria-describedby="inq-consent-ver" />
-          <span>{s["inq.consent"]} {req}</span>
+          <span>{fill(s["inq.consent"], cvars)} {req}</span>
         </label>
         <button type="button" className="lnk" aria-expanded={consentOpen} aria-controls="inq-consent-full" onClick={() => setConsentOpen((v) => !v)}>
           {consentOpen ? s["inq.consentLess"] : s["inq.consentMore"]}
         </button>
-        {consentOpen && <div id="inq-consent-full" className="cfull">{s["inq.consentFull"]}</div>}
+        {consentOpen && <div id="inq-consent-full" className="cfull">{fill(s["inq.consentFull"], cvars)}</div>}
         {cfg?.consentVersion ? <span id="inq-consent-ver" className="fine" translate="no">{fill(s["inq.consentVersion"], { v: cfg.consentVersion })}</span> : null}
       </div>
 

@@ -537,13 +537,25 @@ model PiiAccessLog {
 // ───────────────────────────── brokers / listings ─────────────────────────────
 
 /// 중개사무소 법정 표시 5항목: 명칭, 소재지, 연락처, 등록번호, 개업공인중개사 성명
+/// 중개사무소 과세 유형: 일반과세자 / 간이과세자
+enum BrokerVatType {
+  GENERAL
+  SIMPLIFIED
+}
+
 model BrokerOffice {
   id         String   @id @default(cuid())
   name       String   @default("")
   addr       String   @default("")
   tel        String   @default("")
+  /// 중개사무소 개설등록번호 (공인중개사법 법정 표시 항목 — 등록증의 '제○○○○○-○○○○-○○○○○호'). NOT the 사업자등록번호.
   regNo      String   @default("") @map("reg_no")
   brokerName String   @default("") @map("broker_name")
+  /// 사업자등록번호 (###-##-#####, optional) — staff screens only, never shown to customers
+  bizRegNo   String?  @map("biz_reg_no")
+  /// 과세 유형 (optional) — staff only; SIMPLIFIED (간이과세자) → new contract submissions default brokerVatIncluded=false,
+  /// GENERAL (일반과세자) → true; editable per submission
+  vatType    BrokerVatType? @map("vat_type")
   active     Boolean  @default(true)
   createdAt  DateTime @default(now()) @map("created_at")
   updatedAt  DateTime @updatedAt @map("updated_at")

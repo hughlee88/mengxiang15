@@ -201,6 +201,19 @@ async function officetelSuggestion(db: DbLike, listing: ListingFacts) {
   return { suggested: suggestOfficetelQualified(listing.areaM2 ? listing.areaM2.toString() : null, v?.officetelMaxAreaM2), areaM2: listing.areaM2?.toString() ?? null, maxAreaM2: v?.officetelMaxAreaM2 ?? null };
 }
 
+/**
+ * Default of brokerVatIncluded (중개보수 부가세 별도 수령) for a NEW submission, from the office's 과세 유형:
+ * 일반과세자 (GENERAL) → true, 간이과세자 (SIMPLIFIED) → false, not set → false (previous behaviour). Only a default:
+ * the broker can change it on every submission.
+ */
+export function defaultBrokerVatIncluded(vatType: "GENERAL" | "SIMPLIFIED" | null | undefined): boolean {
+  return vatType === "GENERAL";
+}
+
+async function officeVatType(db: DbLike, officeId: string) {
+  return (await db.brokerOffice.findUnique({ where: { id: officeId }, select: { vatType: true } }))?.vatType ?? null;
+}
+
 /** GET /api/inquiries/:id/contract-submission — ADMIN, BROKER (own office). `submission` is null when none yet. */
 export async function getContractSubmission(db: Db, actor: Actor, inquiryId: string) {
   if (!can(actor.role, "contract:read")) throw forbidden();
@@ -228,6 +241,7 @@ export async function getContractSubmission(db: Db, actor: Actor, inquiryId: str
     // BROKER: fee amounts + only the office's own shares
     if (actor.role === "BROKER") settlement = settlement.map((f) => ({ ...f, splits: f.splits.filter((x) => x.accountKind === "OFFICE" && x.accountId === actor.officeId) }));
   }
+  const vatType = await officeVatType(db, listing.officeId);
   const feePreview = s && s.status !== "CONFIRMED" ? await feePreviewOrError(db, valuesOf(s), listing, { inquiryId: inq.id, withShares: actor.role === "ADMIN" }) : null;
   return {
     inquiryId: inq.id, listingId: listing.id, listingNo: listing.listingNo, submission: s ? serializeSubmission(s) : null, contract,
@@ -237,6 +251,9 @@ export async function getContractSubmission(db: Db, actor: Actor, inquiryId: str
     feePreview,
     /** officetel listings: { suggested, areaM2, maxAreaM2 } — default for officetelQualified; null otherwise */
     officetel: await officetelSuggestion(db, listing),
+    /** office 과세 유형 and the resulting default of brokerVatIncluded for a new submission (editable) */
+    officeVatType: vatType,
+    brokerVatDefault: defaultBrokerVatIncluded(vatType),
   };
 }
 
@@ -245,18 +262,18 @@ export async function previewContractFee(db: Db, actor: Actor, inquiryId: string
   if (!can(actor.role, "contract:submit") && !can(actor.role, "contract:review")) throw forbidden();
   const b = submissionCreateSchema.parse(body);
   const { inq, listing } = await loadInquiryScope(db, actor, inquiryId);
-  const v = valuesFromCreate(b);
+  const v = valuesFromCreate(b, defaultBrokerVatIncluded(await officeVatType(db, listing.officeId)));
   validateSubmissionValues(v);
   return computeFeePreview(db, v, listing, { inquiryId: inq.id, withShares: actor.role === "ADMIN" });
 }
 
-function valuesFromCreate(b: ReturnType<typeof submissionCreateSchema.parse>): SubmissionValues {
+function valuesFromCreate(b: ReturnType<typeof submissionCreateSchema.parse>, brokerVatDefault: boolean): SubmissionValues {
   return {
     dealKind: b.dealKind, contractDate: toDate(b.contractDate), deposit: b.deposit ?? null, monthlyRent: b.monthlyRent ?? null, salePrice: b.salePrice ?? null,
     leaseStart: b.leaseStart ? toDate(b.leaseStart) : null, leaseEnd: b.leaseEnd ? toDate(b.leaseEnd) : null,
     paymentCompletedAt: b.paymentCompletedAt ? new Date(b.paymentCompletedAt) : null, documentRawAssetId: b.documentRawAssetId ?? null, note: (b.note ?? "").trim(),
     annualRent: b.annualRent ?? null, officetelQualified: b.officetelQualified ?? null, agreedRateBp: b.agreedRateBp ?? {},
-    feeCollectedFrom: b.feeCollectedFrom ?? "BOTH", brokerVatIncluded: b.brokerVatIncluded ?? false,
+    feeCollectedFrom: b.feeCollectedFrom ?? "BOTH", brokerVatIncluded: b.brokerVatIncluded ?? brokerVatDefault,
   };
 }
 
@@ -265,7 +282,7 @@ export async function submitContract(db: Db, actor: Actor, inquiryId: string, bo
   if (!can(actor.role, "contract:submit")) throw forbidden("계약 내용은 담당 공인중개사가 입력합니다.");
   const b = submissionCreateSchema.parse(body);
   const { listing } = await loadInquiryScope(db, actor, inquiryId);
-  const v = valuesFromCreate(b);
+  const v = valuesFromCreate(b, defaultBrokerVatIncluded(await officeVatType(db, listing.officeId)));
   validateSubmissionValues(v);
   await assertFeeInputsNow(db, v, listing, inquiryId);
   const created = await db.$transaction(async (tx) => {

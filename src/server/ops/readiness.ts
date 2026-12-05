@@ -17,6 +17,7 @@ import { runTool } from "../media/ffmpeg";
 import { resolveDriver, type DriverState } from "../notify/senders";
 import { loadCjkFont } from "../qr/font";
 import { getSetting, SETTING_KEYS } from "../settings";
+import { isConfigured, type BusinessInfoSetting } from "@/lib/business-info";
 import { FEATURE_FLAG_KEYS, FEATURE_FLAGS } from "@/lib/feature-flags";
 import { translatorState } from "../translate";
 import { isProductionEnv, isTrialMode, trialModeIgnored } from "../trial";
@@ -113,6 +114,24 @@ export function storageDriverCheck(env: Env): Check | null {
   return null;
 }
 
+/**
+ * 사업자 정보 (settings business.info): required on customer screens by 전자상거래법 (상호·대표자·사업자등록번호·주소·연락처 …)
+ * and 개인정보 보호법 (보호책임자). Not entered → FAIL in production, WARN in trial / development.
+ */
+export function businessInfoCheck(value: BusinessInfoSetting | null, env: Env): Check {
+  if (isConfigured(value)) {
+    const missing = [!value.mailOrderRegNo && "통신판매업 신고번호", !value.hostingProvider && "호스팅 서비스 제공자"].filter(Boolean);
+    return c("business_info", "ok", "사업자 정보 입력됨", missing.length ? `비어 있는 선택 항목: ${missing.join(", ")} — 해당되면 설정 > 사업자 정보에서 입력하세요.` : "");
+  }
+  const strict = isProductionEnv(env) && !isTrialMode(env);
+  return c(
+    "business_info",
+    strict ? "fail" : "warn",
+    "사업자 정보 미입력",
+    "고객 화면 하단에 상호·대표자·사업자등록번호·주소·고객 연락처·개인정보 보호책임자가 표시되지 않습니다 (전자상거래법·개인정보 보호법 표시 의무). 관리 화면 설정 > 사업자 정보에서 입력하세요.",
+  );
+}
+
 export function envChecks(env: Env): Check[] {
   return [modeCheck(env), databaseUrlCheck(env), appOriginCheck(env), ipHashSecretCheck(env), driverCheck("EMAIL", env), driverCheck("KAKAO", env)];
 }
@@ -198,7 +217,7 @@ export async function toolChecks(env: Env): Promise<Check[]> {
 const REQUIRED_TEMPLATES = ["SHOP", "TRAVEL", "AD"] as const;
 const KNOWN_FLAGS = FEATURE_FLAG_KEYS;
 
-export async function dbChecks(db: Db, opts: { migrationsDir?: string | null } = {}): Promise<{ checks: Check[]; autoTranslate: boolean | null }> {
+export async function dbChecks(db: Db, opts: { migrationsDir?: string | null; env?: Env } = {}): Promise<{ checks: Check[]; autoTranslate: boolean | null }> {
   const out: Check[] = [];
   try {
     await db.$queryRawUnsafe("SELECT 1");
@@ -270,6 +289,14 @@ export async function dbChecks(db: Db, opts: { migrationsDir?: string | null } =
           ),
     );
 
+    let biz: BusinessInfoSetting | null = null;
+    try {
+      biz = await getSetting(db, "business.info");
+    } catch {
+      biz = null; // missing / invalid row is already reported by the settings check
+    }
+    out.push(businessInfoCheck(biz, opts.env ?? process.env));
+
     const admins = await db.user.count({ where: { role: "ADMIN", status: "ACTIVE" } });
     out.push(admins ? c("admin", "ok", `운영자 계정 ${admins}개`, "") : c("admin", "fail", "운영자(ADMIN) 계정 없음", "npm run admin:create (이미지 안에서는 node dist/admin-create.js) 로 첫 운영자를 만드세요."));
 
@@ -298,7 +325,7 @@ export async function runReadiness(db: Db | null, env: Env, opts: { migrationsDi
   const checks = envChecks(env);
   let autoTranslate: boolean | null = null;
   if (db) {
-    const r = await dbChecks(db, opts);
+    const r = await dbChecks(db, { ...opts, env });
     checks.push(...r.checks);
     autoTranslate = r.autoTranslate;
   }

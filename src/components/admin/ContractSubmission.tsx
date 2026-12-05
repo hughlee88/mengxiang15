@@ -55,6 +55,8 @@ interface ContractInfo { id: string; feeRuleVersion: number; createdAt: string; 
 interface View {
   inquiryId: string; listingId: string; listingNo: string; submission: Submission | null; contract?: ContractInfo | null;
   settlement?: PersistedFee[] | null; feePreview?: PreviewOrError | null; officetel?: OfficetelHint | null;
+  /** office 과세 유형 → default of brokerVatIncluded for a new submission (일반과세자 true, 간이과세자 / 미입력 false) */
+  officeVatType?: "GENERAL" | "SIMPLIFIED" | null; brokerVatDefault?: boolean;
 }
 
 const PAYER_SIDES: Record<"LEASE" | "SALE", Side[]> = { LEASE: ["TENANT", "LANDLORD"], SALE: ["BUYER", "SELLER"] };
@@ -288,7 +290,7 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
   const [annualRent, setAnnualRent] = useState(moneyStr(s?.annualRent ?? null));
   const [officetelQ, setOfficetelQ] = useState<boolean | null>(s?.officetelQualified ?? null); // never pre-selected: the broker chooses explicitly
   const [collected, setCollected] = useState<Collected>(s?.feeCollectedFrom ?? "BOTH");
-  const [vatIncl, setVatIncl] = useState(s?.brokerVatIncluded ?? false);
+  const [vatIncl, setVatIncl] = useState(s?.brokerVatIncluded ?? view.brokerVatDefault ?? false);
   const [agreed, setAgreed] = useState<Partial<Record<Side, string>>>(() => Object.fromEntries(Object.entries(s?.agreedRateBp ?? {}).map(([k, bp]) => [k, bpToInput(bp)])));
   /** sides whose bracket is 협의 (negotiable) → max rate (from the preview / AGREED_RATE_REQUIRED) */
   const [negSides, setNegSides] = useState<Partial<Record<Side, number>>>(() => Object.fromEntries(Object.keys(s?.agreedRateBp ?? {}).map((k) => [k, 10000])));
@@ -494,6 +496,11 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
         ))}
       </div>
       <label className="chkrow"><input type="checkbox" checked={vatIncl} onChange={(e) => setVatIncl(e.target.checked)} /> 중개보수 부가세를 별도로 받음 (표시만 · 배분하지 않음)</label>
+      {!s && view.officeVatType && (
+        <p className="fine" style={{ margin: "0 0 6px" }}>
+          사무소 과세 유형이 {view.officeVatType === "SIMPLIFIED" ? "간이과세자라서 처음에는 '받지 않음'" : "일반과세자라서 처음에는 '받음'"}으로 채워 두었습니다. 실제와 다르면 바꾸세요.
+        </p>
+      )}
       <div className="rs-sub" style={{ marginTop: 6 }}>
         {!amountsReady ? (
           <p className="fine" style={{ margin: 0 }}>계약일·금액·임대 기간{view.officetel ? "·오피스텔 요건" : ""}을 입력하면 중개보수를 미리 계산합니다.</p>

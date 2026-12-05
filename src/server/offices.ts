@@ -11,6 +11,7 @@ import { canAccessOffice, type Actor } from "./rbac/ownership";
 import { can } from "./rbac/permissions";
 import { enqueueTranslation, scheduleTranslationRun } from "./translate/jobs";
 import { Prisma } from "./db";
+import { BIZ_REG_NO_RE } from "@/lib/business-info";
 
 /** 중개사무소 법정 표시 5항목 */
 export const officeSchema = z
@@ -23,11 +24,29 @@ export const officeSchema = z
   })
   .strict();
 
-/** ADMIN may also start / stop an office (운영 중 / 운영 중지). Brokers edit only the 5 legal fields. */
-export const adminOfficeSchema = officeSchema.extend({ active: z.boolean() }).strict();
+/**
+ * ADMIN may also start / stop an office (운영 중 / 운영 중지) and set the staff-only tax fields. Brokers edit only the 5
+ * legal fields (regNo = 중개사무소 개설등록번호, not the 사업자등록번호).
+ *  - bizRegNo: 사업자등록번호 ###-##-##### ("" → null), never shown to customers
+ *  - vatType: GENERAL 일반과세자 / SIMPLIFIED 간이과세자 / null — default of brokerVatIncluded on new contract submissions
+ */
+export const adminOfficeSchema = officeSchema
+  .extend({
+    active: z.boolean(),
+    bizRegNo: z.preprocess(
+      (v) => (typeof v === "string" && v.trim() === "" ? null : v),
+      z.string().trim().regex(BIZ_REG_NO_RE, "사업자등록번호는 ###-##-##### 형식입니다").nullable(),
+    ),
+    vatType: z.enum(["GENERAL", "SIMPLIFIED"]).nullable(),
+  })
+  .strict();
 
+/** staff view (ADMIN, own-office BROKER). bizRegNo / vatType are staff-only: public listing views use officeOf (5 legal fields). */
 export function officeView(o: BrokerOffice) {
-  return { id: o.id, name: o.name, addr: o.addr, tel: o.tel, regNo: o.regNo, brokerName: o.brokerName, active: o.active, updatedAt: o.updatedAt.toISOString() };
+  return {
+    id: o.id, name: o.name, addr: o.addr, tel: o.tel, regNo: o.regNo, brokerName: o.brokerName,
+    bizRegNo: o.bizRegNo, vatType: o.vatType, active: o.active, updatedAt: o.updatedAt.toISOString(),
+  };
 }
 
 export async function listOffices(actor: Actor) {

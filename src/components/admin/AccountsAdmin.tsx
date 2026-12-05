@@ -10,7 +10,8 @@ import { useMe } from "./StaffShell";
 
 // ───────────────────────────── API shapes ─────────────────────────────
 
-interface Office { id: string; name: string; addr: string; tel: string; regNo: string; brokerName: string; active: boolean; updatedAt: string }
+type VatType = "GENERAL" | "SIMPLIFIED";
+interface Office { id: string; name: string; addr: string; tel: string; regNo: string; brokerName: string; bizRegNo: string | null; vatType: VatType | null; active: boolean; updatedAt: string }
 interface UserRow {
   id: string; role: string; email: string | null; name: string | null; phone: string | null; status: "ACTIVE" | "DISABLED";
   officeId: string | null; storeId: string | null; agencyId: string | null; partnerId: string | null;
@@ -88,15 +89,24 @@ export function AccountsAdmin() {
 
 // ───────────────────────────── 중개사무소 ─────────────────────────────
 
-const OFFICE_FIELDS: { key: "name" | "addr" | "tel" | "regNo" | "brokerName"; label: string; max: number }[] = [
+const OFFICE_FIELDS: { key: "name" | "addr" | "tel" | "regNo" | "brokerName"; label: string; max: number; help?: string }[] = [
   { key: "name", label: "명칭", max: 100 },
   { key: "addr", label: "소재지", max: 200 },
   { key: "tel", label: "연락처", max: 40 },
-  { key: "regNo", label: "등록번호", max: 60 },
+  {
+    key: "regNo",
+    label: "중개사무소 등록번호 (개설등록번호, 등록증의 '제○○○○○-○○○○-○○○○○호')",
+    max: 60,
+    help: "중개사무소등록증의 등록번호 (예: 가-0000-0000 또는 제00000-0000-00000호). 사업자등록번호가 아닙니다. 적힌 그대로 입력하면 고객 매물 화면에 그대로 표시됩니다.",
+  },
   { key: "brokerName", label: "개업공인중개사 성명", max: 40 },
 ];
-type OfficeDraft = Record<(typeof OFFICE_FIELDS)[number]["key"], string> & { active: boolean };
-const EMPTY_OFFICE: OfficeDraft = { name: "", addr: "", tel: "", regNo: "", brokerName: "", active: true };
+const VAT_KO: Record<VatType, string> = { GENERAL: "일반과세자", SIMPLIFIED: "간이과세자" };
+type OfficeDraft = Record<(typeof OFFICE_FIELDS)[number]["key"], string> & { active: boolean; bizRegNo: string; vatType: VatType | "" };
+const EMPTY_OFFICE: OfficeDraft = { name: "", addr: "", tel: "", regNo: "", brokerName: "", active: true, bizRegNo: "", vatType: "" };
+const draftOf = (o: Office): OfficeDraft => ({ name: o.name, addr: o.addr, tel: o.tel, regNo: o.regNo, brokerName: o.brokerName, active: o.active, bizRegNo: o.bizRegNo ?? "", vatType: o.vatType ?? "" });
+/** request body: empty 사업자등록번호 / 과세 유형 → null */
+const officeBody = (d: OfficeDraft) => ({ ...d, bizRegNo: d.bizRegNo.trim() || null, vatType: d.vatType || null });
 
 function OfficesPanel({ offices, limits, reload }: { offices: Office[] | null; limits: Limits | null; reload: () => Promise<void> }) {
   const [editing, setEditing] = useState<string | "new" | null>(null);
@@ -111,14 +121,14 @@ function OfficesPanel({ offices, limits, reload }: { offices: Office[] | null; l
           {editing === "new" ? "등록 닫기" : "＋ 새 사무소 등록"}
         </button>
       </div>
-      <p className="fine" style={{ marginTop: 0 }}>법정 표시 5항목(명칭·소재지·연락처·등록번호·개업공인중개사 성명)은 모든 매물 화면에 그대로 표시됩니다. 비어 있는 항목이 있으면 그 사무소 매물은 승인할 수 없습니다.</p>
+      <p className="fine" style={{ marginTop: 0 }}>법정 표시 5항목(명칭·소재지·연락처·중개사무소 등록번호·개업공인중개사 성명)은 모든 매물 화면에 그대로 표시됩니다. 비어 있는 항목이 있으면 그 사무소 매물은 승인할 수 없습니다. 사업자등록번호·과세 유형은 직원 화면에만 보입니다.</p>
       {ok && <p className="msg-ok" role="status">{ok}</p>}
       {editing === "new" && (
         <OfficeForm
           initial={EMPTY_OFFICE}
           submitLabel="사무소 등록"
           onSubmit={async (b) => {
-            await api("/api/offices", { method: "POST", json: b });
+            await api("/api/offices", { method: "POST", json: officeBody(b) });
             setEditing(null);
             setOk(`'${b.name}' 사무소를 등록했습니다.`);
             await reload();
@@ -136,7 +146,7 @@ function OfficesPanel({ offices, limits, reload }: { offices: Office[] | null; l
             <caption className="sr-only">중개사무소 목록</caption>
             <thead>
               <tr>
-                <th scope="col">명칭</th><th scope="col">소재지 · 연락처</th><th scope="col">등록번호 · 대표</th><th scope="col">상태</th><th scope="col">중개사</th><th scope="col">수정</th>
+                <th scope="col">명칭</th><th scope="col">소재지 · 연락처</th><th scope="col">중개사무소 등록번호 · 대표</th><th scope="col">상태</th><th scope="col">중개사</th><th scope="col">수정</th>
               </tr>
             </thead>
             <tbody>
@@ -144,7 +154,11 @@ function OfficesPanel({ offices, limits, reload }: { offices: Office[] | null; l
                 <tr key={o.id}>
                   <td><b>{o.name || "(명칭 없음)"}</b></td>
                   <td>{o.addr || "—"}<div className="fine">{o.tel || "연락처 없음"}</div></td>
-                  <td>{o.regNo || "—"}<div className="fine">{o.brokerName || "대표 미입력"}</div></td>
+                  <td>
+                    {o.regNo || "—"}
+                    <div className="fine">{o.brokerName || "대표 미입력"}</div>
+                    {(o.bizRegNo || o.vatType) && <div className="fine">사업자 {o.bizRegNo || "—"}{o.vatType ? ` · ${VAT_KO[o.vatType]}` : ""}</div>}
+                  </td>
                   <td><span className={`bd ${o.active ? "approved" : ""}`}>{o.active ? "운영 중" : "운영 중지"}</span></td>
                   <td className="money">{limits ? `${limits.activeBrokersByOffice[o.id] ?? 0} / ${limits.maxBrokersPerOffice}명` : "—"}</td>
                   <td><button className="mini" aria-expanded={editing === o.id} onClick={() => { setOk(null); setEditing(editing === o.id ? null : o.id); }}>{editing === o.id ? "닫기" : "수정"}</button></td>
@@ -158,10 +172,10 @@ function OfficesPanel({ offices, limits, reload }: { offices: Office[] | null; l
         <div style={{ marginTop: 12 }}>
           <h3 style={{ fontSize: 16 }}>{cur.name || "(명칭 없음)"} 수정</h3>
           <OfficeForm
-            initial={{ name: cur.name, addr: cur.addr, tel: cur.tel, regNo: cur.regNo, brokerName: cur.brokerName, active: cur.active }}
+            initial={draftOf(cur)}
             submitLabel="저장"
             onSubmit={async (b) => {
-              await api(`/api/offices/${cur.id}`, { method: "PATCH", json: b });
+              await api(`/api/offices/${cur.id}`, { method: "PATCH", json: officeBody(b) });
               setEditing(null);
               setOk(`'${b.name}' 사무소 정보를 저장했습니다.`);
               await reload();
@@ -195,8 +209,23 @@ function OfficeForm({ initial, submitLabel, onSubmit, onCancel }: { initial: Off
         <label key={f.key}>
           {f.label}
           <input value={d[f.key]} maxLength={f.max} onChange={(e) => setD({ ...d, [f.key]: e.target.value })} />
+          {f.help && <span className="fine">{f.help}</span>}
         </label>
       ))}
+      <label>
+        사업자등록번호 (선택)
+        <input value={d.bizRegNo} maxLength={12} inputMode="numeric" placeholder="123-45-67890" onChange={(e) => setD({ ...d, bizRegNo: e.target.value })} />
+        <span className="fine">사업자등록증의 등록번호(###-##-#####). 직원 화면에만 보이고 고객 화면에는 표시하지 않습니다.</span>
+      </label>
+      <label>
+        과세 유형 (선택)
+        <select value={d.vatType} onChange={(e) => setD({ ...d, vatType: e.target.value as VatType | "" })}>
+          <option value="">미입력</option>
+          <option value="GENERAL">{VAT_KO.GENERAL}</option>
+          <option value="SIMPLIFIED">{VAT_KO.SIMPLIFIED}</option>
+        </select>
+        <span className="fine">계약 내용 입력 때 &lsquo;중개보수 부가세 별도 수령&rsquo;의 처음 값으로 씁니다. 일반과세자는 받음, 간이과세자는 받지 않음 (건마다 바꿀 수 있음).</span>
+      </label>
       <label>
         상태
         <select value={d.active ? "1" : "0"} onChange={(e) => setD({ ...d, active: e.target.value === "1" })}>

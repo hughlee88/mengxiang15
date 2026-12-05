@@ -422,6 +422,10 @@ d("W4 commerce (DB)", () => {
     const route = await import("@/app/api/me/favorites/route");
     const req = (token: string) => new NextRequest("http://localhost/api/me/favorites?lang=zh-CN", { headers: { cookie: `${COOKIES.session}=${token}` } });
     const { token } = await createSession(customer2.id, "CUSTOMER", null, null);
+    // the /api/me routes are gated by the `mypage` feature flag (closed → 404 FEATURE_DISABLED)
+    await db.featureFlag.update({ where: { key: "mypage" }, data: { enabled: false } });
+    expect((await route.GET(req(token), { params: Promise.resolve({}) } as never)).status).toBe(404);
+    await db.featureFlag.update({ where: { key: "mypage" }, data: { enabled: true } });
     const res = await route.GET(req(token), { params: Promise.resolve({}) } as never);
     expect(res.status).toBe(200);
     expect((await res.json()).data.items.map((f: { id: string }) => f.id)).toEqual(["seed_partner_1"]);

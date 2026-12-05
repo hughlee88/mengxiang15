@@ -7,6 +7,7 @@
  */
 import { z } from "zod";
 import { BP_SCALE } from "@/lib/money";
+import { businessInfoSettingSchema } from "@/lib/business-info";
 import { ApiError } from "./errors";
 import { writeAudit } from "./audit";
 import type { Db, Role } from "./db";
@@ -76,6 +77,11 @@ export const SETTING_SCHEMAS = {
   "account.maxInterpreters": z.number().int().min(1).max(1000),
   /** 쇼핑·여행 수수료·부가세 끝수 처리 (HANDOFF 3.6 C) — copied into each order snapshot */
   "commerce.rounding": z.object({ mode: z.enum(["FLOOR", "ROUND", "CEIL"]), unit: z.number().int().min(1).max(1000) }).strict(),
+  /**
+   * 사업자 정보 (전자상거래법 표시 사항·개인정보 보호책임자) — {} until ADMIN enters it (migration business_info; NO values in
+   * code or migrations). Edited via /api/admin/business-info; shown by /api/public/business-info and the customer footer.
+   */
+  "business.info": businessInfoSettingSchema,
 } as const;
 
 export type SettingKey = keyof typeof SETTING_SCHEMAS;
@@ -112,7 +118,8 @@ export async function setSetting<K extends SettingKey>(
   actor: { id: string; role: Role },
   opts: { reason?: string; effectiveFrom?: Date; ip?: string } = {},
 ) {
-  const parsed = parseSettingValue(key, value);
+  // JSON round trip: drops keys whose parsed value is undefined (optional object fields left empty)
+  const parsed = JSON.parse(JSON.stringify(parseSettingValue(key, value))) as SettingValue<K>;
   const before = await getSettingRow(db, key);
   const row = await db.setting.create({
     data: { key, value: parsed as never, effectiveFrom: opts.effectiveFrom ?? new Date(), changedBy: actor.id, reason: opts.reason ?? null },
