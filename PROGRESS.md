@@ -11,8 +11,13 @@
 ### 다음 할 일
 - 사업자: 추가 디스크 100GB → 백업 버킷 → GitHub Secrets/Variables → 가비아 DNS → Server bootstrap → Deploy → Admin create → Check ready (`docs/owner-05-ncp-server.md`).
 
+- 서버 생성 완료: s2-g3a(2vCPU/8GB), Ubuntu 24.04, 기본 50GB + 추가 100GB, 공인 IP 211.233.217.123, DNS A(@, www) 입력, 백업 버킷 생성.
+- Server bootstrap 1차 성공. 경고 2건:
+  - 백업 버킷 AccessDenied → backup-bot 서브 계정에 Object Storage 정책 필요(사업자).
+  - 추가 디스크 미인식 → 초기 설정이 디스크 목록을 기록하고, 미리 포맷된 빈 디스크(ext4/xfs)도 포맷 없이 쓰도록 보완. 빈 골격 폴더 위에도 연결 가능하게 함.
+
 ### 나에게 받을 것
-- 서버 사양(vCPU/메모리), 공인 IP, 각 자동 작업 성공/실패 결과.
+- backup-bot 정책 추가 후 Server bootstrap 재실행 결과.
 
 ## 2026-12-07 · 작업 단위 9: 서버 확보 전 시험 운영 준비 + 오픈 리허설
 

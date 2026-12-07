@@ -151,16 +151,34 @@ install_docker() {
 # Extra block storage -> /opt/mengxiang15/data (DB files + customer media).
 # Formats ONLY a whole disk that has no partitions and no filesystem/RAID/LVM
 # signature, and only when exactly one such disk exists (or DATA_DISK names it).
+# A directory is "empty enough" to mount over when it holds no files at all
+# (the skeleton storage/ and postgres/ dirs a previous run created are fine).
+dir_has_files() { [ -n "$(find "$1" -mindepth 1 \( -type f -o -type l \) -print -quit 2>/dev/null)" ]; }
+
+# fs_is_empty DEV FSTYPE — mount read-only in a temp dir; empty = nothing but lost+found.
+fs_is_empty() {
+  local dev="$1" fstype="$2" tmp rc=1
+  tmp="$(mktemp -d)"
+  if mount -o ro -t "$fstype" "$dev" "$tmp" 2>/dev/null; then
+    if [ -z "$(find "$tmp" -mindepth 1 -maxdepth 1 ! -name lost+found -print -quit)" ]; then rc=0; fi
+    umount "$tmp"
+  fi
+  rmdir "$tmp"
+  return $rc
+}
+
 mount_data_disk() {
   install -d -m 0755 "$APP_DIR"
   if mountpoint -q "$DATA_DIR"; then
     log "data disk already mounted at $DATA_DIR ($(findmnt -no SOURCE "$DATA_DIR"))"
     return 0
   fi
-  local dev="" want; want="$(inp DATA_DISK)"
+  # Device list for the run log (names/sizes/filesystem types only — nothing secret).
+  log "block devices:"; lsblk -pno NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT | sed 's/^/    /'
+  local dev="" fstype="ext4" want; want="$(inp DATA_DISK)"
   local labeled; labeled="$(blkid -L "$DATA_LABEL" 2>/dev/null || true)"
   if [ -n "$labeled" ]; then
-    dev="$labeled"; log "found existing data disk (label $DATA_LABEL): $dev"
+    dev="$labeled"; fstype="$(blkid -s TYPE -o value "$dev")"; log "found existing data disk (label $DATA_LABEL): $dev"
   else
     local cands=() d
     if [ -n "$want" ]; then
@@ -174,40 +192,64 @@ mount_data_disk() {
         cands+=("$d")
       done < <(lsblk -dpnbo NAME,TYPE,SIZE,RO)
     fi
-    local blank=()
+    local blank=() reuse=() parts t
     for d in "${cands[@]}"; do
-      # no children (partitions/LVM), not mounted, no signature of any kind
-      [ "$(lsblk -nro NAME "$d" | wc -l)" -eq 1 ] || continue
-      [ -z "$(lsblk -nro MOUNTPOINT "$d" | tr -d '[:space:]')" ] || continue
-      if blkid -p "$d" >/dev/null 2>&1; then continue; fi
-      [ -z "$(wipefs -n "$d" 2>/dev/null | tail -n +2)" ] || continue
-      blank+=("$d")
+      # anything mounted on the disk or its partitions (root disk, swap...) -> skip
+      if [ -n "$(lsblk -nro MOUNTPOINT "$d" | tr -d '[:space:]')" ]; then log "  skip $d: in use"; continue; fi
+      if swapon --noheadings --show=NAME | grep -q "^$d"; then log "  skip $d: swap"; continue; fi
+      parts="$(lsblk -nrpo NAME "$d" | tail -n +2)"
+      if [ -z "$parts" ]; then
+        if ! blkid -p "$d" >/dev/null 2>&1 && [ -z "$(wipefs -n "$d" 2>/dev/null | tail -n +2)" ]; then
+          blank+=("$d"); continue
+        fi
+        t="$(blkid -s TYPE -o value "$d" 2>/dev/null || true)"
+        case "$t" in
+          ext4|xfs) if fs_is_empty "$d" "$t"; then reuse+=("$d:$t"); else log "  skip $d: $t filesystem with files"; fi ;;
+          *) log "  skip $d: signature '${t:-unknown}'" ;;
+        esac
+      elif [ "$(printf '%s\n' "$parts" | wc -l)" -eq 1 ]; then
+        # one partition holding an empty ext4/xfs (some providers pre-format)
+        t="$(blkid -s TYPE -o value "$parts" 2>/dev/null || true)"
+        case "$t" in
+          ext4|xfs) if fs_is_empty "$parts" "$t"; then reuse+=("$parts:$t"); else log "  skip $d: $parts has files"; fi ;;
+          *) log "  skip $d: partition $parts type '${t:-none}'" ;;
+        esac
+      else
+        log "  skip $d: several partitions"
+      fi
     done
-    if [ "${#blank[@]}" -eq 0 ]; then
-      if [ -n "$want" ]; then die "DATA_DISK=$want 는 비어 있지 않거나(파티션·파일시스템 있음) 사용 중입니다. 포맷하지 않았습니다."; fi
-      warn "추가 디스크(블록 스토리지)를 찾지 못했습니다. 데이터는 기본 디스크의 $DATA_DIR 에 저장합니다. (추가 디스크를 붙였다면 NCP 콘솔에서 '서버에 연결' 상태인지 확인 후 다시 실행)"
+    local total=$(( ${#blank[@]} + ${#reuse[@]} ))
+    if [ "$total" -eq 0 ]; then
+      if [ -n "$want" ]; then die "DATA_DISK=$want 는 사용 중이거나 파일이 있는 디스크입니다. 포맷하지 않았습니다."; fi
+      warn "추가 디스크(블록 스토리지)를 찾지 못했습니다. 데이터는 기본 디스크의 $DATA_DIR 에 저장합니다. (추가 디스크를 붙였다면 NCP 콘솔에서 '서버에 연결' 상태인지 확인 후 다시 실행. 위 'block devices' 목록을 개발 담당에게 전달)"
       install -d -m 0755 "$DATA_DIR"
       return 0
     fi
-    if [ "${#blank[@]}" -gt 1 ]; then
-      warn "빈 디스크가 여러 개입니다 (${blank[*]}). 어느 것을 쓸지 몰라 포맷하지 않았습니다. GitHub 변수 DATA_DISK 에 장치 이름(예: /dev/vdb)을 넣고 다시 실행하세요."
+    if [ "$total" -gt 1 ]; then
+      warn "사용할 수 있는 디스크가 여러 개입니다 (${blank[*]} ${reuse[*]}). 어느 것을 쓸지 몰라 연결하지 않았습니다. GitHub 변수 DATA_DISK 에 장치 이름(예: /dev/vdb)을 넣고 다시 실행하세요."
       install -d -m 0755 "$DATA_DIR"
       return 0
     fi
-    dev="${blank[0]}"
-    log "formatting blank disk $dev as ext4 (label $DATA_LABEL)"
-    mkfs.ext4 -q -L "$DATA_LABEL" -m 1 "$dev"
+    if [ "${#blank[@]}" -eq 1 ]; then
+      dev="${blank[0]}"
+      log "formatting blank disk $dev as ext4 (label $DATA_LABEL)"
+      mkfs.ext4 -q -L "$DATA_LABEL" -m 1 "$dev"
+    else
+      dev="${reuse[0]%%:*}"; fstype="${reuse[0]##*:}"
+      log "using empty $fstype filesystem on $dev (not reformatted)"
+    fi
   fi
-  # Never hide existing data under a mount.
-  if [ -d "$DATA_DIR" ] && [ -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ]; then
+  # Never hide existing files under a mount. Empty skeleton dirs are removed first.
+  if [ -d "$DATA_DIR" ] && dir_has_files "$DATA_DIR"; then
     warn "$DATA_DIR 에 이미 파일이 있어 디스크($dev)를 그 위에 연결하지 않았습니다. 개발 담당에게 문의하세요."
     return 0
   fi
+  if [ -d "$DATA_DIR" ]; then find "$DATA_DIR" -mindepth 1 -depth -type d -empty -delete; fi
   install -d -m 0755 "$DATA_DIR"
   local uuid; uuid="$(blkid -s UUID -o value "$dev")"
   [ -n "$uuid" ] || die "UUID of $dev not found"
   if ! grep -qE "[[:space:]]${DATA_DIR}[[:space:]]" /etc/fstab; then
-    printf 'UUID=%s %s ext4 defaults,nofail,x-systemd.device-timeout=30s 0 2\n' "$uuid" "$DATA_DIR" >> /etc/fstab
+    printf 'UUID=%s %s %s defaults,nofail,x-systemd.device-timeout=30s 0 2\n' "$uuid" "$DATA_DIR" "$fstype" >> /etc/fstab
   fi
   systemctl daemon-reload
   mount "$DATA_DIR"
