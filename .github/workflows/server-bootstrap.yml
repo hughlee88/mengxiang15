@@ -32,7 +32,7 @@ on:
   workflow_dispatch:
     inputs:
       confirm:
-        description: "서버 초기 설정을 실행하려면 확인 이라고 입력하세요"
+        description: "서버 초기 설정을 실행하려면 yes (또는 확인) 라고 입력하세요"
         required: true
         default: ""
       wipe_disk:
@@ -61,8 +61,10 @@ jobs:
         env:
           CONFIRM: ${{ inputs.confirm }}
         run: |
-          if [ "$CONFIRM" != "확인" ]; then
-            echo "::error::실행하지 않았습니다. confirm 칸에 '확인' 이라고 입력해야 합니다."
+          c="$(printf '%s' "$CONFIRM" | tr -d '[:space:]')"
+          # 한글 입력기에서 마지막 글자가 빠지는 일이 있어 yes 도 받는다.
+          if [ "$c" != "확인" ] && [ "${c,,}" != "yes" ]; then
+            echo "::error::실행하지 않았습니다. confirm 칸에 '확인' 또는 yes 라고 입력해야 합니다. (받은 값: '$c')"
             exit 1
           fi
 
