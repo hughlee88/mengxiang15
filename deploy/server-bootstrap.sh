@@ -88,6 +88,33 @@ check_os() {
   esac
 }
 
+# ---------------------------------------------------------------- small servers
+# The cheapest NCP specs have 1-2GB RAM. Postgres + app + worker + Caddy need
+# headroom, so on < 4GB: add a swap file (root disk) once and shrink the
+# worker memory cap in a NEW .env. Never removes an existing swap.
+MEM_MB=0
+check_memory() {
+  MEM_MB=$(( $(awk '/^MemTotal:/ {print $2}' /proc/meminfo) / 1024 ))
+  log "memory: ${MEM_MB}MB, vCPU: $(nproc)"
+  if [ "$MEM_MB" -lt 1800 ]; then
+    warn "서버 메모리가 ${MEM_MB}MB 입니다. 2GB 미만이면 앱이 자주 멈출 수 있습니다. NCP 콘솔에서 서버 사양을 4GB 이상으로 올리는 것을 권장합니다."
+  elif [ "$MEM_MB" -lt 3500 ]; then
+    warn "서버 메모리가 ${MEM_MB}MB 입니다. 동작은 하지만 동영상 변환이 느리거나 실패할 수 있습니다. 매물이 늘면 사양 업그레이드를 권장합니다."
+  fi
+  if [ "$MEM_MB" -lt 3500 ] && ! swapon --noheadings --show=NAME | grep -q .; then
+    if [ ! -f /swapfile ]; then
+      log "creating 2GB swap file (small server)"
+      fallocate -l 2G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=2048 status=none
+      chmod 600 /swapfile
+      mkswap /swapfile >/dev/null
+    fi
+    swapon /swapfile 2>/dev/null || warn "swap 켜기 실패 (계속 진행)"
+    grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+    sysctl -q -w vm.swappiness=10 || true
+    echo 'vm.swappiness=10' > /etc/sysctl.d/90-mengxiang15-swap.conf
+  fi
+}
+
 base_packages() {
   timedatectl set-timezone Asia/Seoul 2>/dev/null || ln -sf /usr/share/zoneinfo/Asia/Seoul /etc/localtime
   log "timezone: $(date +%Z) ($(cat /etc/timezone 2>/dev/null || echo Asia/Seoul))"
@@ -284,6 +311,7 @@ setup_env() {
     set_env "$tmp" EMAIL_DRIVER none
     set_env "$tmp" KAKAO_DRIVER none
     if [ "$(nproc)" -le 2 ]; then set_env "$tmp" WORKER_CPUS 1.0; else set_env "$tmp" WORKER_CPUS 1.5; fi
+    if [ "$MEM_MB" -gt 0 ] && [ "$MEM_MB" -lt 3500 ]; then set_env "$tmp" WORKER_MEM_LIMIT 768m; fi
     # Any remaining CHANGE_ME placeholder becomes empty (filled later when the account exists).
     sed -i -E 's/^([A-Z0-9_]+)=@?CHANGE_ME[^[:space:]]*$/\1=/' "$tmp"
     del_env "$tmp" TRIAL_MODE
@@ -368,6 +396,7 @@ case "${1:-}" in
     src="${2:?usage: server-bootstrap.sh setup <dir>}"
     read_inputs "$src/inputs.env"
     check_os
+    check_memory
     base_packages
     install_docker
     mount_data_disk

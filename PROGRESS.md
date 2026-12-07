@@ -1,5 +1,19 @@
 # 진행 기록 (PROGRESS.md)
 
+## 2026-12-07 · 작업 단위 10: 작은 서버 대응
+
+### 한 일
+- 사업자가 NCP 최저 사양 서버로 시작하기로 했다.
+- 초기 설정 작업(server-bootstrap)이 메모리를 확인하도록 했다.
+  - 3.5GB 미만: 2GB 스왑 파일 생성, 동영상 변환 메모리 상한 768MB.
+  - 2GB 미만: 사양 업그레이드 권장 경고.
+
+### 다음 할 일
+- 사업자: 추가 디스크 100GB → 백업 버킷 → GitHub Secrets/Variables → 가비아 DNS → Server bootstrap → Deploy → Admin create → Check ready (`docs/owner-05-ncp-server.md`).
+
+### 나에게 받을 것
+- 서버 사양(vCPU/메모리), 공인 IP, 각 자동 작업 성공/실패 결과.
+
 ## 2026-12-07 · 작업 단위 9: 서버 확보 전 시험 운영 준비 + 오픈 리허설
 
 ### 한 일
