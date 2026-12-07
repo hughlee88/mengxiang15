@@ -63,7 +63,7 @@ async function AdBody({ locale, searchParams }: { locale: Locale; searchParams: 
           return (
             <article className="post" key={x.id} aria-label={x.text.title}>
               <header className="ph">
-                <span className="av" aria-hidden="true" style={{ background: "#b8572b" }}>{tr("ad.avatar")}</span>
+                <span className="av av-ad" aria-hidden="true">{tr("ad.avatar")}</span>
                 <div>
                   <b lang={x.text.lang}>{x.text.title}</b>
                   <small>
@@ -73,8 +73,8 @@ async function AdBody({ locale, searchParams }: { locale: Locale; searchParams: 
                 </div>
               </header>
               <CoverMedia card={x} href={detail} label={tr("feed.openDetail", { title: x.text.title })} priority={i === 0} chip={tr("ad.chip")} />
-              <div className="cap" style={{ paddingTop: 8 }}>
-                <div className="price" style={{ fontSize: 15, color: "var(--accent)" }} lang={x.extra.benefitShort ? x.text.lang : undefined}>{benefit}</div>
+              <div className="cap">
+                <div className="price ben" lang={x.extra.benefitShort ? x.text.lang : undefined}>{benefit}</div>
                 <Link className="more" href={detail} prefetch={false}>{tr("ad.more")}</Link>
               </div>
             </article>

@@ -9,7 +9,7 @@ import { listPublicContent } from "@/server/content/public";
 import { FeedVideo } from "./FeedVideo";
 import type { CarouselItem } from "./Carousel";
 import { IconBack } from "./icons";
-import { LangSwitcher } from "./LangSwitcher";
+import { LangMenu } from "./LangMenu";
 import type { FavoriteType } from "./FavoriteButton";
 import { FavoriteSlot } from "./MyPageFavorite";
 
@@ -84,9 +84,9 @@ export function ContentHeader({ locale, back, titleKey, fav }: { locale: Locale;
       <Link className="ib" href={back} aria-label={tr("nav.back")}>
         <IconBack />
       </Link>
-      <span style={{ fontWeight: 700, flex: 1 }}>{tr(titleKey)}</span>
+      <span className="shh-t">{tr(titleKey)}</span>
       {fav && <FavoriteSlot type={fav.type} id={fav.id} locale={locale} />}
-      <LangSwitcher locale={locale} label={tr("lang.label")} names={{ "zh-CN": tr("lang.zh-CN"), ko: tr("lang.ko"), en: tr("lang.en") }} />
+      <LangMenu locale={locale} />
     </header>
   );
 }

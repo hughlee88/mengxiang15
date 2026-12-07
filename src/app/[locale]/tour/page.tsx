@@ -55,15 +55,15 @@ async function TourBody({ locale, searchParams }: { locale: Locale; searchParams
           return (
             <article className="post" key={x.id} aria-label={x.text.title}>
               <header className="ph">
-                <span className="av" aria-hidden="true" style={{ background: "#2e8b6a" }}>{tr("tour.avatar")}</span>
+                <span className="av av-tour" aria-hidden="true">{tr("tour.avatar")}</span>
                 <div>
                   <b lang={x.text.lang}>{x.text.title}</b>
                   <small>{x.area ? tr(`tour.area.${x.area}` as MsgKey) : tr("tour.default")}{x.agency ? ` · ${x.agency.name}` : ""}</small>
                 </div>
               </header>
               <CoverMedia card={x} href={href} label={label} priority={i === 0} />
-              <div className="cap" style={{ paddingTop: 8 }}>
-                {x.text.desc && <div lang={x.text.lang}>{x.text.desc.length > 70 ? x.text.desc.slice(0, 70) + "…" : x.text.desc}</div>}
+              <div className="cap">
+                {x.text.desc && <p className="ttl" lang={x.text.lang}>{x.text.desc.length > 70 ? x.text.desc.slice(0, 70) + "…" : x.text.desc}</p>}
                 <Tags tags={x.text.tags} lang={x.text.lang} />
                 <Link className="more" href={href} prefetch={false}>{tr("tour.more")}</Link>
               </div>

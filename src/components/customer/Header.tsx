@@ -2,10 +2,11 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { translator, type Locale } from "@/i18n";
 import { LogoMark } from "./Logo";
-import { IconUser } from "./icons";
-import { LangSwitcher } from "./LangSwitcher";
+import { IconBag, IconBuilding, IconChat, IconCompass, IconHome, IconUser } from "./icons";
+import { LangMenu } from "./LangMenu";
 import { FooterBusinessInfo } from "./FooterBusinessInfo";
 
+/** The 6 customer sections (HANDOFF 1: 租房 / 房产 / 购物 / 景点 / 商家 / 咨询). */
 export const TABS = [
   { key: "rent", path: "" },
   { key: "estate", path: "/estate" },
@@ -17,32 +18,64 @@ export const TABS = [
 export type TabKey = (typeof TABS)[number]["key"];
 
 /**
- * Sticky header: logo, language switcher, account, 6 tabs (demo .top/.bar/.tabs). Server component.
+ * Bottom tab bar: max 5 items (Instagram pattern). 景点 and 商家 share the 发现 (Explore) item — both are "what is
+ * around me" content, and a 2-way 景点 | 商家 switch sits under the top bar on those two pages (EXPLORE).
+ */
+const BOTTOM = [
+  { key: "rent", path: "", label: "tab.rent", Icon: IconHome, tabs: ["rent"] },
+  { key: "estate", path: "/estate", label: "tab.estate", Icon: IconBuilding, tabs: ["estate"] },
+  { key: "shop", path: "/shop", label: "tab.shop", Icon: IconBag, tabs: ["shop"] },
+  { key: "explore", path: "/tour", label: "nav.explore", Icon: IconCompass, tabs: ["tour", "ad"] },
+  { key: "ask", path: "/ask", label: "tab.ask", Icon: IconChat, tabs: ["ask"] },
+] as const;
+const EXPLORE = ["tour", "ad"] as const;
+
+/**
+ * Slim sticky top bar (logo · language · account) + fixed bottom tab bar. Server component.
  * The person icon opens /me (마이페이지); /me sends guests — and everyone while the `mypage` flag is off — to login.
+ * Rendered as a fragment: the bottom bar is a sibling of <header> so its position:fixed never depends on the
+ * sticky header, and `.bnav ~ .foot` reserves room for it at the end of the page.
  */
 export function Header({ locale, active }: { locale: Locale; active: TabKey | null }) {
   const tr = translator(locale);
+  const explore = active === "tour" || active === "ad";
   return (
-    <header className="top">
-      <div className="bar">
-        <Link className="logo" href={`/${locale}`} aria-label={tr("nav.home")}>
-          <LogoMark />
-          <span>{tr("app.name")}</span>
-        </Link>
-        <span className="sp" />
-        <LangSwitcher locale={locale} label={tr("lang.label")} names={{ "zh-CN": tr("lang.zh-CN"), ko: tr("lang.ko"), en: tr("lang.en") }} />
-        <Link className="ib" href={`/${locale}/me`} prefetch={false} aria-label={tr("nav.account")}>
-          <IconUser />
-        </Link>
-      </div>
-      <nav className="tabs" aria-label={tr("nav.tabs")}>
-        {TABS.map((tb) => (
-          <Link key={tb.key} href={`/${locale}${tb.path}`} prefetch={false} aria-current={active === tb.key ? "page" : undefined}>
-            {tr(`tab.${tb.key}`)}
+    <>
+      <header className="top">
+        <div className="bar">
+          <Link className="logo" href={`/${locale}`} aria-label={tr("nav.home")}>
+            <LogoMark />
+            <span>{tr("app.name")}</span>
           </Link>
-        ))}
+          <LangMenu locale={locale} />
+          <Link className="ib" href={`/${locale}/me`} prefetch={false} aria-label={tr("nav.account")}>
+            <IconUser />
+          </Link>
+        </div>
+        {explore && (
+          <nav className="subtabs" aria-label={tr("nav.explore")}>
+            {EXPLORE.map((k) => (
+              <Link key={k} href={`/${locale}/${k}`} prefetch={false} aria-current={active === k ? "page" : undefined}>
+                {tr(`tab.${k}`)}
+              </Link>
+            ))}
+          </nav>
+        )}
+      </header>
+      <nav className="bnav" aria-label={tr("nav.tabs")}>
+        {BOTTOM.map(({ key, path, label, Icon, tabs }) => {
+          const on = active !== null && (tabs as readonly string[]).includes(active);
+          // "page" only when the link is this exact page (发现 on /ad links to /tour → "true" = current section)
+          const cur = on ? (active === tabs[0] ? "page" : "true") : undefined;
+          return (
+            <Link key={key} href={`/${locale}${path}`} prefetch={false} aria-current={cur}>
+              <Icon />
+              <span>{tr(label)}</span>
+            </Link>
+          );
+        })}
       </nav>
-    </header>
+    </>
   );
 }
 
@@ -51,8 +84,8 @@ export function Footer({ locale }: { locale: Locale }) {
   const tr = translator(locale);
   return (
     <footer className="foot">
-      <span>{tr("footer.beta")}</span>
-      <span>{tr("footer.contract")}</span>
+      <p>{tr("footer.beta")}</p>
+      <p>{tr("footer.contract")}</p>
       <Suspense fallback={null}>
         <FooterBusinessInfo locale={locale} />
       </Suspense>

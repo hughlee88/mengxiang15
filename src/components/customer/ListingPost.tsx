@@ -51,7 +51,7 @@ export function ListingPost({ card, locale, priority }: { card: PublicCard; loca
         <div className="price">
           {p1} {p2 && <small>{p2}</small>}
         </div>
-        <div lang={card.text.lang}>{title}</div>
+        <p className="ttl" lang={card.text.lang}>{title}</p>
         {card.text.tags.length > 0 && (
           <div className="tags" lang={card.text.lang}>
             {card.text.tags.map((tg) => (

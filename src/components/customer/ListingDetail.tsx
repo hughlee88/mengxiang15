@@ -14,7 +14,7 @@ import { Gallery, type DefectItem, type GalleryGroup } from "./Gallery";
 import { IntentButton } from "./IntentButton";
 import { INQUIRY_KEYS } from "./inquiry-keys";
 import { IconBack } from "./icons";
-import { LangSwitcher } from "./LangSwitcher";
+import { LangMenu } from "./LangMenu";
 import { FavoriteSlot } from "./MyPageFavorite";
 import { priceLine, subLabel } from "./format";
 import type { PublicListing } from "./types";
@@ -29,8 +29,8 @@ export function DetailHeader({ locale }: { locale: Locale }) {
       <Link className="ib" href={`/${locale}`} aria-label={tr("nav.back")}>
         <IconBack />
       </Link>
-      <span style={{ fontWeight: 700, flex: 1 }}>{tr("detail.title")}</span>
-      <LangSwitcher locale={locale} label={tr("lang.label")} names={{ "zh-CN": tr("lang.zh-CN"), ko: tr("lang.ko"), en: tr("lang.en") }} />
+      <span className="shh-t">{tr("detail.title")}</span>
+      <LangMenu locale={locale} />
     </header>
   );
 }
