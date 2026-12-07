@@ -58,8 +58,10 @@ jobs:
             -in samples/sample-package.tar.gz.enc -out "$RUNNER_TEMP/pkg.tar.gz" \
             || { rm -f "$RUNNER_TEMP/k"; echo "::error::복호화 실패: SAMPLE_PACKAGE_KEY 값을 확인하세요."; exit 1; }
           rm -f "$RUNNER_TEMP/k"
-          tar -tzf "$RUNNER_TEMP/pkg.tar.gz" | grep -qx 'manifest.json' || { echo "::error::manifest.json 이 없습니다."; exit 1; }
-          echo "package: $(tar -tzf "$RUNNER_TEMP/pkg.tar.gz" | wc -l) files"
+          tar -tzf "$RUNNER_TEMP/pkg.tar.gz" > "$RUNNER_TEMP/pkg.list"
+          grep -qxE '(\./)?manifest\.json' "$RUNNER_TEMP/pkg.list" || { echo "::error::manifest.json 이 없습니다."; exit 1; }
+          echo "package: $(grep -cv '/$' "$RUNNER_TEMP/pkg.list") files"
+          rm -f "$RUNNER_TEMP/pkg.list"
 
       - name: Set up SSH
         env:
