@@ -42,6 +42,11 @@ FROM node:${NODE_VERSION}-bookworm-slim AS prod-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+# Prisma picks the schema engine by the OpenSSL it finds. Without openssl here it
+# downloads the wrong variant, and at deploy time (non-root, read-only node_modules)
+# `migrate deploy` fails with "Can't write to /app/node_modules/@prisma/engines".
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
 # `prisma migrate deploy` runs inside this image at deploy time. The CLI comes
 # from the line above (peer dependency of @prisma/client, so not omitted);
 # its postinstall (skipped above) downloads the schema engine -> run it now.
@@ -51,6 +56,9 @@ RUN test -f node_modules/prisma/build/index.js || { \
  && npm rebuild @prisma/engines prisma \
  && ls node_modules/@prisma/engines/schema-engine-* >/dev/null 2>&1 || { \
       echo 'ERROR: prisma schema engine was not downloaded (npm rebuild @prisma/engines).'; exit 1; }
+RUN test -f node_modules/@prisma/engines/schema-engine-debian-openssl-3.0.x || { \
+      echo 'ERROR: schema-engine-debian-openssl-3.0.x missing (runtime is bookworm / OpenSSL 3).'; \
+      ls node_modules/@prisma/engines/; exit 1; }
 
 ############################
 # 3) builder: next build (standalone)
@@ -167,6 +175,9 @@ LABEL org.opencontainers.image.revision=${GIT_SHA} \
 RUN mkdir -p /app/.next/cache /var/tmp/m15media \
  && chown -R node:node /app/.next/cache /var/tmp/m15media \
  && chmod 0700 /var/tmp/m15media
+
+# migrate deploy must find its engine without downloading anything (code is read-only for `node`).
+RUN test -f node_modules/@prisma/engines/schema-engine-debian-openssl-3.0.x
 
 USER node
 EXPOSE 3000
