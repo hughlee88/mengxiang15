@@ -96,7 +96,7 @@ storage_backup() {
   local day cutoff
   day="$(date '+%Y%m%d')"
   cutoff="$(date -d "-${RETENTION_DAYS} days" '+%Y%m%d')"
-  log "storage sync $STORAGE_SRC -> s3://$BACKUP_S3_BUCKET/$SPREFIX/current/ ($(du -sh "$STORAGE_SRC" 2>/dev/null | cut -f1))"
+  log "storage sync $STORAGE_SRC -> s3://$BACKUP_S3_BUCKET/$SPREFIX/current/ ($( { du -sh "$STORAGE_SRC" 2>/dev/null || true; } | cut -f1))"
   docker run --rm \
     -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
     -e AWS_DEFAULT_REGION="$S3_REGION" \

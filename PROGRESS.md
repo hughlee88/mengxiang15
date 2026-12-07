@@ -1,5 +1,26 @@
 # 진행 기록 (PROGRESS.md)
 
+## 2026-12-08 · 작업 단위 11: 첫 운영 배포 성공
+
+### 한 일
+- 서버 초기 설정 완료(4차): 추가 디스크 /dev/vdb 98G 연결, 백업 버킷 접속, root·비밀번호 SSH 꺼짐.
+- 첫 배포 실패 원인 2개를 고침
+  - CI 타입 검사: Next 16의 PageProps/LayoutProps는 생성 타입이라 `next typegen` 후 tsc 하도록 변경(12/5부터 CI가 실패하던 문제).
+  - 운영 이미지에서 DB 마이그레이션 실패: prod-deps 단계에 OpenSSL이 없어 Prisma 엔진 종류가 달랐음 → OpenSSL 설치 + 엔진 파일 검사.
+- 3차 배포 성공(275b8a8): 마이그레이션 → 앱 정상 → https://mengxiang15.com 인증서 정상(GitHub 서버에서 확인).
+- 운영 점검(Check ready) 실행: 통과 15 · 주의 3(메일·알림톡·번역 미설정, 정상) · 실패 2(운영자 계정 없음, 사업자 정보 미입력 → 사업자 할 일).
+- 백업 수동 실행: DB 백업 업로드 OK, 사진 폴더 동기화 OK.
+  - 폴더 크기 계산(du) 권한 오류가 'ERROR'로 기록되던 문제 수정, 수동 백업도 backup.log에 남기도록 수정.
+
+### 다음 할 일 (사업자)
+1. 휴대폰·PC로 https://mengxiang15.com 열어 보기
+2. 첫 운영자 계정: Secrets에 ADMIN_EMAIL, ADMIN_NAME, (선택) ADMIN_PHONE, ADMIN_INITIAL_PASSWORD → Actions → Admin create 실행 → 로그인 후 4개 Secret 삭제
+3. 관리자 화면 → 설정 → 사업자 정보 입력
+4. Actions → Check ready 다시 실행 → 실패 0 확인
+
+### 나에게 받을 것
+- 사이트 접속 결과(휴대폰 화면), Admin create 결과.
+
 ## 2026-12-07 · 작업 단위 10: 작은 서버 대응
 
 ### 한 일

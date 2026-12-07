@@ -66,7 +66,8 @@ jobs:
 
       - name: Backup now
         if: inputs.run_backup
-        run: ssh server "${DEPLOY_PATH}/backup.sh"
+        # Same log file as the daily cron, so "Latest backup results" below sees this run too.
+        run: ssh server "set -o pipefail; ${DEPLOY_PATH}/backup.sh 2>&1 | tee -a ${DEPLOY_PATH}/backup.log"
 
       - name: Latest backup results
         run: |
