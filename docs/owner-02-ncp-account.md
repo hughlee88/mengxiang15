@@ -35,12 +35,12 @@
 | 서비스 | 쓰는 곳 |
 |---|---|
 | **Server** | 사이트가 돌아가는 서버 1대 |
-| **Object Storage** | 사진·동영상 저장, DB 백업 보관 |
-| **Container Registry** | 사이트 프로그램(이미지) 보관 → 서버로 배포 |
+| **Object Storage** | DB·사진·동영상 **백업** 보관 (나중에 사진·동영상 저장소로도 사용) |
 | **SENS** (Simple & Easy Notification Service) | 카카오 알림톡 발송 (안내 3 참고) |
 | **Cloud Outbound Mailer** | 문의 알림 이메일 발송 |
 | Cloud DB for PostgreSQL | **지금은 신청하지 않아도 됩니다.** 처음에는 서버 안의 DB를 쓰고, 나중에 필요하면 옮깁니다 |
 | Global DNS (선택) | 도메인 연결 관리를 NCP로 옮길 때만 |
+| ~~Container Registry~~ | **신청하지 않아도 됩니다.** 사이트 프로그램(이미지)은 GitHub의 무료 저장소(GitHub Container Registry)에 보관합니다 |
 
 ## 5단계. 개발자용 서브 계정 만들기
 
@@ -51,12 +51,13 @@
 
 | 서브 계정 | 용도 | 줄 권한 (정책 이름은 화면에서 비슷한 것을 고름) | 주지 않을 권한 |
 |---|---|---|---|
-| `dev-ops` (개발 담당 사람용) | 콘솔 로그인, 서버·저장소 설정 | Server, Object Storage, Container Registry, SENS, Cloud Outbound Mailer **관리** 권한 | 결제·청구, 서브 계정 관리, 계정 설정 |
-| `ci-deploy` (자동 배포용, 사람 아님) | GitHub에서 프로그램을 레지스트리에 올리기 | Container Registry 관련 권한만 (레지스트리가 Object Storage를 함께 쓰는 구조라 저장소 권한도 필요한지 확인 필요) | 그 외 전부 |
-| `app-server` (서버 프로그램용, 사람 아님) | 사진 저장, 알림톡·메일 발송, 백업, 레지스트리에서 프로그램 받기 | Object Storage, SENS, Cloud Outbound Mailer 사용 권한, Container Registry 읽기(pull) 권한 | 서버 생성·삭제, 결제 |
+| `dev-ops` (개발 담당 사람용, **유지**) | 콘솔 로그인, 서버·저장소 설정 | Server, Object Storage, SENS, Cloud Outbound Mailer **관리** 권한 | 결제·청구, 서브 계정 관리, 계정 설정 |
+| `backup-bot` (매일 백업용, 사람 아님) | 서버가 DB·사진·동영상 백업을 백업 버킷에 올리기 | **Object Storage 권한만** (가능하면 백업 버킷으로만 제한 — 지원 여부 확인 필요) | 그 외 전부 |
+| `app-server` (서버 프로그램용, 사람 아님, **나중에**) | 알림톡·메일 발송 (안내 3·4가 끝난 뒤) | SENS, Cloud Outbound Mailer 사용 권한 | 서버 생성·삭제, 결제, Object Storage |
 
 - `dev-ops` 계정은 **콘솔 로그인 허용**, 2단계 인증 **필수**로 설정합니다.
-- `ci-deploy`, `app-server` 는 **API 접근만 허용**(콘솔 로그인 끔)으로 설정합니다.
+- `backup-bot`, `app-server` 는 **API 접근만 허용**(콘솔 로그인 끔)으로 설정합니다.
+- 예전 안내의 `ci-deploy`(자동 배포용) 계정은 **필요 없습니다.** 자동 배포는 GitHub 자체 권한으로 프로그램을 올리고 받습니다. 이미 만들었다면 키를 삭제하고 계정도 지웁니다.
 - 정책 이름이 위 표와 다르게 보이면, 고르기 전에 화면을 캡처해 저희에게 보여 주세요. (캡처에 키 값이 보이지 않게)
 
 ## 6단계. 키와 비밀번호를 안전하게 전달하기 (중요)
@@ -73,14 +74,16 @@
    - **첫 비밀번호는 전화로** 알려 주시고, 첫 로그인 때 바로 바꾸도록 설정합니다.
    - 서브 계정이 자기 API 키를 직접 만들 수 있게 설정할 수 있다면(가능 여부 확인 필요), 개발 담당이 필요한 키를 직접 만들어 씁니다. 그러면 사업자가 키를 옮길 일이 없어집니다.
 
-2. `ci-deploy` 키 (자동 배포용) — **사업자가 GitHub에 직접 입력**
-   1. 서브 계정 화면에서 `ci-deploy` 의 Access Key를 만듭니다. Secret Key는 **이때 한 번만** 보입니다.
+2. `backup-bot` 키 (백업용) — **사업자가 GitHub에 직접 입력**
+   1. 서브 계정 화면에서 `backup-bot` 의 Access Key를 만듭니다. Secret Key는 **이때 한 번만** 보입니다.
    2. 다른 창에서 GitHub 저장소 → **Settings** → **Secrets and variables** → **Actions** → **New repository secret**
-   3. 이름 `REGISTRY_USERNAME` 에 Access Key, 이름 `REGISTRY_PASSWORD` 에 Secret Key를 붙여 넣고 저장합니다.
-   4. 복사해 둔 내용은 지웁니다. GitHub에 넣은 값은 다시 볼 수 없고, 저희도 볼 수 없습니다(정상입니다).
+   3. 이름 `BACKUP_S3_ACCESS_KEY_ID` 에 Access Key, 이름 `BACKUP_S3_SECRET_ACCESS_KEY` 에 Secret Key를 붙여 넣고 저장합니다.
+   4. 서버 초기 설정 작업(안내 5, 8-1)이 이 값을 서버 설정 파일에 옮겨 넣습니다. 그 뒤에는 GitHub에서 지워도 됩니다.
+   5. 복사해 둔 내용은 지웁니다. GitHub에 넣은 값은 다시 볼 수 없고, 저희도 볼 수 없습니다(정상입니다).
+   - 자세한 순서: `docs/owner-05-ncp-server.md` 5장
 
-3. `app-server` 키 (서버용) — 둘 중 하나
-   - (권장) 서버가 준비되면 **화면 공유로 함께** 서버 설정 파일(`.env`)에 직접 입력
+3. `app-server` 키 (알림톡·메일 발송용, 안내 3·4가 끝난 뒤) — 둘 중 하나
+   - (권장) 같은 방식으로 GitHub Secrets에 넣고, 서버 설정 파일에 옮기는 작업을 개발 담당에게 요청(채팅에는 "넣었다"만 알림)
    - 또는 회사가 쓰는 비밀번호 관리 도구(예: 1Password, Bitwarden 등의 공유 금고)를 통해 전달
 
 4. 키가 새어 나간 것 같으면: 서브 계정 화면에서 **그 키를 바로 삭제(비활성화)** 하고 새로 만듭니다. 저희에게도 알려 주세요.
@@ -89,7 +92,7 @@
 
 - [ ] 가입 완료 여부, 2단계 인증 켬 여부
 - [ ] 서브 계정 `dev-ops` 로그인 주소·아이디 (비밀번호는 전화로)
-- [ ] `ci-deploy` 키를 GitHub에 넣었는지 여부 (키 값은 보내지 않음)
+- [ ] `backup-bot` 키를 GitHub에 넣었는지 여부 (키 값은 보내지 않음)
 - [ ] 4단계 서비스 이용 신청 완료 여부
 - [ ] 결제 수단 등록 완료 여부
 
@@ -98,6 +101,7 @@
 - [ ] 법인 회원 가입 (회사 공용 메일)
 - [ ] 결제 수단 등록, 비용 알림 설정
 - [ ] 메인 계정 2단계 인증
-- [ ] 서비스 이용 신청: Server, Object Storage, Container Registry, SENS, Cloud Outbound Mailer
-- [ ] 서브 계정 3개 생성 (dev-ops / ci-deploy / app-server), 결제 권한 제외
+- [ ] 서비스 이용 신청: Server, Object Storage, SENS, Cloud Outbound Mailer (Container Registry는 불필요)
+- [ ] 서브 계정 생성: dev-ops, backup-bot (app-server는 알림톡·메일 준비 후), 결제 권한 제외. ci-deploy는 만들지 않음
+- [ ] 다음: 서버 만들기와 첫 배포 → `docs/owner-05-ncp-server.md`
 - [ ] 키는 GitHub 시크릿·서버 설정에 직접 입력 (채팅·메일 금지)

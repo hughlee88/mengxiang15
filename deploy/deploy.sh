@@ -7,9 +7,19 @@
 #   ./deploy.sh rollback <tag> go to a specific earlier tag (see ./deploy.sh history)
 #   ./deploy.sh status         show current / previous tag and container state
 #   ./deploy.sh history        list recently deployed tags (newest last)
+#   ./deploy.sh check-ready    readiness report (node dist/check-ready.js in the app container)
+#   ./deploy.sh admin-create   create the first ADMIN; reads 4 lines from stdin:
+#                              email, name, phone (may be empty), password  (used by admin-create.yml)
+#
+# Optional environment (set by .github/workflows/deploy.yml):
+#   APP_IMAGE=<registry/name>  image repository; stored in release.env next to APP_TAG
+#                              (overrides APP_IMAGE in .env)
+#   M15_REGISTRY_LOGIN=<host>  read "user\ntoken" from stdin and `docker login <host>` into a
+#                              temporary DOCKER_CONFIG that is deleted when this script exits
+#                              (short-lived GITHUB_TOKEN; nothing is stored on the server)
 #
 # State files (next to this script):
-#   release.env         APP_TAG=<current>        (read by docker compose)
+#   release.env         APP_TAG=<current> [+ APP_IMAGE=<repo>]   (read by docker compose)
 #   .deploy/previous    previous tag
 #   .deploy/history     one tag per line, append-only
 set -Eeuo pipefail
@@ -22,7 +32,29 @@ touch "$STATE_DIR/history"
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-120}"
 log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
 
-[ -f .env ] || { echo "missing .env (copy from .env.example)"; exit 1; }
+[ -f .env ] || { echo "missing .env (run the server-bootstrap workflow, or copy from .env.example)"; exit 1; }
+
+# Data disk guard: if bootstrap mounted a block storage volume, refuse to run
+# while it is not mounted (postgres would otherwise create an EMPTY database
+# on the root disk and the app would come up without customer files).
+if [ -f .data-disk ]; then
+  mp="$(cat .data-disk)"
+  mountpoint -q "$mp" || { log "ERROR: data disk is not mounted at $mp — not starting anything. Check the block storage in the NCP console."; exit 1; }
+fi
+[ -d data/storage ] && [ -d data/postgres ] || { log "ERROR: data/storage or data/postgres missing (run the server-bootstrap workflow)"; exit 1; }
+
+if [ -n "${M15_REGISTRY_LOGIN:-}" ]; then
+  [[ "$M15_REGISTRY_LOGIN" =~ ^[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || { echo "invalid registry host"; exit 1; }
+  IFS= read -r _reg_user || true
+  IFS= read -r _reg_token || true
+  if [ -n "${_reg_token:-}" ]; then
+    DOCKER_CONFIG="$(mktemp -d)"; export DOCKER_CONFIG
+    trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+    printf '%s' "$_reg_token" | docker login "$M15_REGISTRY_LOGIN" -u "${_reg_user:-token}" --password-stdin >/dev/null
+    log "registry login: $M15_REGISTRY_LOGIN (temporary)"
+  fi
+  unset _reg_user _reg_token
+fi
 
 compose() { docker compose --env-file .env --env-file release.env "$@"; }
 
@@ -30,10 +62,18 @@ current_tag() { sed -n 's/^APP_TAG=//p' release.env 2>/dev/null || true; }
 
 valid_tag() { [[ "$1" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || { echo "invalid tag: $1"; exit 1; }; }
 
+current_image() { sed -n 's/^APP_IMAGE=//p' release.env 2>/dev/null || true; }
+
 set_tag() {
   valid_tag "$1"
-  local tmp; tmp="$(mktemp release.env.XXXX)"
+  local image="${APP_IMAGE:-$(current_image)}" tmp
+  if [ -n "$image" ]; then
+    [[ "$image" =~ ^[a-z0-9._/:-]{1,200}$ ]] || { echo "invalid image: $image"; exit 1; }
+  fi
+  tmp="$(mktemp release.env.XXXX)"
   printf 'APP_TAG=%s\n' "$1" > "$tmp"
+  [ -z "$image" ] || printf 'APP_IMAGE=%s\n' "$image" >> "$tmp"
+  chmod 644 "$tmp"
   mv "$tmp" release.env
 }
 
@@ -50,7 +90,12 @@ wait_healthy() {
     sleep 5; waited=$((waited + 5))
   done
   log "app not healthy after ${HEALTH_TIMEOUT}s (last status: $status)"
-  compose logs --tail=80 app || true
+  # Never print app logs here: this script's output appears in GitHub Actions logs, which are PUBLIC
+  # for this repository and app logs may contain personal data. Save them on the server instead.
+  local f="$STATE_DIR/failed-$(date +%Y%m%d-%H%M%S).log"
+  compose logs --tail=200 app > "$f" 2>&1 || true
+  chmod 600 "$f" 2>/dev/null || true
+  log "app logs saved on the server: $f (not printed — Actions logs are public)"
   return 1
 }
 
@@ -115,10 +160,31 @@ cmd_rollback() {
   log "rollback OK: now $target (previous=$cur)"
 }
 
+app_cid() {
+  local cid; cid="$(compose ps -q app)"
+  [ -n "$cid" ] || { log "app container is not running (deploy first)"; exit 1; }
+  printf '%s' "$cid"
+}
+
+cmd_check_ready() {
+  docker exec "$(app_cid)" node dist/check-ready.js
+}
+
+cmd_admin_create() {
+  # Values come on stdin and go straight into the container's stdin, so they
+  # never appear in a command line (ps), a file, or the logs.
+  docker exec -i "$(app_cid)" sh -c '
+    IFS= read -r ADMIN_EMAIL; IFS= read -r ADMIN_NAME; IFS= read -r ADMIN_PHONE; IFS= read -r ADMIN_PASSWORD
+    export ADMIN_EMAIL ADMIN_NAME ADMIN_PHONE ADMIN_PASSWORD
+    exec node dist/admin-create.js'
+}
+
 case "${1:-}" in
   deploy)   shift; cmd_deploy "$@" ;;
   rollback) shift; cmd_rollback "$@" ;;
   status)   echo "current:  $(current_tag)"; echo "previous: $(cat "$STATE_DIR/previous" 2>/dev/null)"; compose ps ;;
   history)  tail -n 20 "$STATE_DIR/history" ;;
-  *) sed -n '2,15p' "$0"; exit 1 ;;
+  check-ready)  cmd_check_ready ;;
+  admin-create) cmd_admin_create ;;
+  *) sed -n '2,27p' "$0"; exit 1 ;;
 esac

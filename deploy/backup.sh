@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
-# deploy/backup.sh — daily PostgreSQL backup to S3-compatible Object Storage.
+# deploy/backup.sh — daily backup to S3-compatible Object Storage (NCP, KR).
 #
+# DB:
 #   1. pg_dump (custom format, -Fc) using a postgres:16 container
 #   2. verify the dump is readable (pg_restore --list)
 #   3. upload dump + .sha256 to s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX/YYYY/MM/
 #   4. delete remote backups older than $BACKUP_RETENTION_DAYS (default 30)
 #   5. keep the last 3 dumps locally in $BACKUP_LOCAL_DIR
+# Files (customer media, raw uploads, private documents = ./data/storage):
+#   6. incremental `aws s3 sync` to s3://$BACKUP_S3_BUCKET/$BACKUP_STORAGE_PREFIX/current/
+#      Files deleted on the server are first MOVED to .../deleted/YYYYMMDD/ and
+#      purged after $BACKUP_RETENTION_DAYS, so an accidental delete can be undone
+#      for 30 days and deleted personal data does not live forever in the backup.
+#      (Media files are write-once — a new upload gets a new key — so an
+#      in-place overwrite is not versioned.)
 #
 # Only Docker is needed on the host (pg_dump and aws-cli run in containers).
 # Works for both the on-server `postgres` service and NCP Cloud DB (DATABASE_URL).
@@ -13,10 +21,13 @@
 # Cron (server timezone Asia/Seoul), every day 04:10:
 #   10 4 * * * /opt/mengxiang15/backup.sh >> /opt/mengxiang15/backup.log 2>&1
 #
-# Manual run:   ./backup.sh
+# Manual run:   ./backup.sh            (DB + files)   ./backup.sh db   ./backup.sh storage
+# Check access: ./backup.sh check      (bucket reachable with the backup key)
 # List backups: ./backup.sh list
 # Download:     ./backup.sh fetch <key from list>     (verifies sha256)
 # Restore:      ./backup.sh restore <local .dump>     (see restore.md; asks for confirmation)
+# Files:        ./backup.sh fetch-storage [YYYYMMDD]  download storage/current (or deleted/<day>)
+#                                                     into data/storage-restore-<stamp>/ (see restore.md)
 set -Eeuo pipefail
 
 cd "$(dirname "$(readlink -f "$0")")"
@@ -40,6 +51,8 @@ export PGURL
 S3_ENDPOINT="${S3_ENDPOINT:-https://kr.object.ncloudstorage.com}"
 S3_REGION="${S3_REGION:-kr-standard}"
 PREFIX="${BACKUP_S3_PREFIX:-db}"
+SPREFIX="${BACKUP_STORAGE_PREFIX:-storage}"
+STORAGE_SRC="${BACKUP_STORAGE_DIR:-$PWD/data/storage}"
 RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-30}"
 LOCAL_DIR="${BACKUP_LOCAL_DIR:-/var/backups/mengxiang15}"
 NETWORK="${BACKUP_DOCKER_NETWORK:-mengxiang15_net}"
@@ -76,7 +89,78 @@ aws_cli() {
     "$AWS_IMAGE" --endpoint-url "$S3_ENDPOINT" "$@"
 }
 
+# Sync ./data/storage -> s3://bucket/<SPREFIX>/current/ (see header, step 6).
+# One aws-cli container runs the whole sequence.
+storage_backup() {
+  [ -d "$STORAGE_SRC" ] || { alert "storage dir not found: $STORAGE_SRC"; return 1; }
+  local day cutoff
+  day="$(date '+%Y%m%d')"
+  cutoff="$(date -d "-${RETENTION_DAYS} days" '+%Y%m%d')"
+  log "storage sync $STORAGE_SRC -> s3://$BACKUP_S3_BUCKET/$SPREFIX/current/ ($(du -sh "$STORAGE_SRC" 2>/dev/null | cut -f1))"
+  docker run --rm \
+    -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
+    -e AWS_DEFAULT_REGION="$S3_REGION" \
+    -e AWS_REQUEST_CHECKSUM_CALCULATION=when_required \
+    -e AWS_RESPONSE_CHECKSUM_VALIDATION=when_required \
+    -e EP="$S3_ENDPOINT" -e BUCKET="$BACKUP_S3_BUCKET" -e SP="$SPREFIX" -e DAY="$day" -e CUTOFF="$cutoff" \
+    -v "$STORAGE_SRC:/data:ro" \
+    --entrypoint /bin/bash "$AWS_IMAGE" -c '
+      set -euo pipefail
+      cur="s3://$BUCKET/$SP/current"; del="s3://$BUCKET/$SP/deleted/$DAY"
+      a() { aws --endpoint-url "$EP" "$@"; }
+      # 1) objects the sync would delete -> keep them under deleted/<today>/
+      moved=0
+      a s3 sync /data "$cur" --delete --no-follow-symlinks --dryrun > /tmp/plan.txt
+      while IFS= read -r line; do
+        case "$line" in
+          "(dryrun) delete: $cur/"*)
+            key="${line#"(dryrun) delete: $cur/"}"
+            a s3 mv "$cur/$key" "$del/$key" --only-show-errors
+            moved=$((moved + 1)) ;;
+        esac
+      done < /tmp/plan.txt
+      echo "moved to deleted/$DAY: $moved"
+      # 2) upload new / changed files (and drop anything left over)
+      a s3 sync /data "$cur" --delete --no-follow-symlinks --only-show-errors
+      # 3) purge deleted/<day>/ older than the retention window
+      { a s3 ls "s3://$BUCKET/$SP/deleted/" 2>/dev/null || true; } | awk "/ PRE /{print \$2}" | tr -d / | while read -r d; do
+        if [[ "$d" =~ ^[0-9]{8}$ ]] && [ "$d" -lt "$CUTOFF" ]; then
+          echo "purge deleted/$d"
+          a s3 rm "s3://$BUCKET/$SP/deleted/$d/" --recursive --only-show-errors
+        fi
+      done
+    '
+  log "storage backup OK"
+}
+
 case "${1:-}" in
+  check)
+    aws_cli s3 ls "s3://$BACKUP_S3_BUCKET/" > /dev/null
+    log "backup bucket access OK: $BACKUP_S3_BUCKET"
+    exit 0 ;;
+  storage)
+    trap 'alert "storage backup failed at line $LINENO"' ERR
+    storage_backup
+    exit 0 ;;
+  fetch-storage)
+    # ./backup.sh fetch-storage            -> latest copy (storage/current/)
+    # ./backup.sh fetch-storage 20261215   -> files deleted on that day (storage/deleted/20261215/)
+    trap - ERR
+    src="s3://$BACKUP_S3_BUCKET/$SPREFIX/current/"
+    if [ -n "${2:-}" ]; then
+      [[ "$2" =~ ^[0-9]{8}$ ]] || { echo "usage: backup.sh fetch-storage [YYYYMMDD]"; exit 1; }
+      src="s3://$BACKUP_S3_BUCKET/$SPREFIX/deleted/$2/"
+    fi
+    dest="$PWD/data/storage-restore-$(date '+%Y%m%d-%H%M%S')"
+    mkdir -p "$dest"
+    log "download $src -> $dest"
+    docker run --rm -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION="$S3_REGION" \
+      -e AWS_REQUEST_CHECKSUM_CALCULATION=when_required -e AWS_RESPONSE_CHECKSUM_VALIDATION=when_required \
+      -v "$dest:/restore" "$AWS_IMAGE" --endpoint-url "$S3_ENDPOINT" s3 sync "$src" /restore --only-show-errors
+    # same owner as the live storage (uid 1000 = node in the app image)
+    docker run --rm -v "$dest:/restore" --entrypoint chown "$AWS_IMAGE" -R 1000:1000 /restore
+    log "fetched $(find "$dest" -type f | wc -l) files into $dest (see restore.md, 'files')"
+    exit 0 ;;
   list)
     mkdir -p "$LOCAL_DIR"
     aws_cli s3 ls "s3://$BACKUP_S3_BUCKET/$PREFIX/" --recursive
@@ -106,8 +190,8 @@ case "${1:-}" in
              --single-transaction --exit-on-error "/restore/$1"' sh "$(basename "$file")"
     log "restore OK from $(basename "$file")"
     exit 0 ;;
-  ""|run) ;;
-  *) sed -n '2,20p' "$0"; exit 1 ;;
+  ""|run|db) ;;
+  *) sed -n '2,33p' "$0"; exit 1 ;;
 esac
 
 mkdir -p "$LOCAL_DIR"
@@ -155,3 +239,8 @@ ls -1t "$LOCAL_DIR"/mengxiang15-*.dump 2>/dev/null | tail -n +4 | while read -r 
 done
 
 log "backup OK: $NAME ($SIZE)"
+
+if [ "${1:-}" != db ]; then
+  trap 'alert "storage backup failed at line $LINENO"' ERR
+  storage_backup
+fi

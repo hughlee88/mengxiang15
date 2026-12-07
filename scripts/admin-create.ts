@@ -117,7 +117,7 @@ async function main(): Promise<number> {
     operator = os.hostname();
   }
   const r = await bootstrapAdmin(getDb(), { email, name, password, phone }, { forceAdditional, via: "cli", operator });
-  console.log(`운영자 계정을 만들었습니다: ${r.email} (id ${r.id})${r.existingAdmins ? ` — 기존 운영자 ${r.existingAdmins}명에 추가` : ""}`);
+  console.log(`운영자 계정을 만들었습니다: ${maskEmail(r.email)} (id ${r.id})${r.existingAdmins ? ` — 기존 운영자 ${r.existingAdmins}명에 추가` : ""}`);
   console.log("관리 화면 /admin/login 에서 로그인하세요.");
   if (process.env.ADMIN_PASSWORD) console.log("주의: ADMIN_PASSWORD 를 .env·셸 기록·compose 파일에서 지우세요.");
   return 0;
@@ -143,3 +143,10 @@ main()
       // ignore
     }
   });
+
+/** Output may end up in public CI logs (GitHub Actions on a public repo): never print the full address. */
+function maskEmail(email: string | null | undefined): string {
+  if (!email) return "(이메일 없음)";
+  const [user, domain] = email.split("@");
+  return `${(user ?? "").slice(0, 2)}***@${domain ?? ""}`;
+}

@@ -3,18 +3,31 @@ name: Deploy
 # Inert until the server exists: every job is guarded by
 #   repository variable DEPLOY_ENABLED == 'true'
 # (Settings > Secrets and variables > Actions > Variables).
+# First-time server setup: server-bootstrap.yml (docs/owner-05-ncp-server.md).
+#
+# Image registry: GitHub Container Registry (ghcr.io/<owner>/mengxiang15) by
+# default, pushed with the job's own GITHUB_TOKEN (no registry keys to manage).
+# The server pulls with a short-lived token handed over per deploy (the job's
+# GITHUB_TOKEN with packages:read, or GHCR_READ_TOKEN if set) into a temporary
+# docker config that deploy.sh deletes afterwards. If the package is Public,
+# the login is simply not needed.
 #
 # Repository VARIABLES (not secret):
 #   DEPLOY_ENABLED   'true' to turn deploys on
-#   REGISTRY         e.g. <registry-name>.kr.ncr.ntruss.com   (NCP Container Registry)
+#   REGISTRY         optional override. Empty = ghcr.io/<repo owner>.
+#                    Other registry: full prefix, e.g. <name>.kr.ncr.ntruss.com
+#                    (then also set secrets REGISTRY_USERNAME / REGISTRY_PASSWORD for push,
+#                    and REGISTRY_PULL_USERNAME / REGISTRY_PULL_PASSWORD for the server)
 #   IMAGE_NAME       optional, default mengxiang15
+#   DOMAIN           optional, default mengxiang15.com (post-deploy HTTPS check only)
+#   DEPLOY_USER      optional, default deploy
 #   DEPLOY_PORT      optional, default 22
 #   DEPLOY_PATH      optional, default /opt/mengxiang15
-# Repository SECRETS (environment "production" recommended):
-#   REGISTRY_USERNAME / REGISTRY_PASSWORD   NCP sub-account API access key / secret key (push-only scope)
-#   DEPLOY_HOST, DEPLOY_USER                server public IP/hostname, deploy user
-#   DEPLOY_SSH_KEY                          private key (ed25519) for DEPLOY_USER, deploy-only
-#   DEPLOY_KNOWN_HOSTS                      output of: ssh-keyscan -t ed25519 <host>  (verify fingerprint!)
+# Repository SECRETS:
+#   SERVER_HOST          server public IP (DEPLOY_HOST is accepted as an older name)
+#   DEPLOY_SSH_KEY       private key of the `deploy` user   (stored by server-bootstrap.yml)
+#   DEPLOY_KNOWN_HOSTS   server host key line                (stored by server-bootstrap.yml)
+#   GHCR_READ_TOKEN      optional: read-only token (classic PAT, read:packages) instead of GITHUB_TOKEN
 
 on:
   push:
@@ -39,7 +52,8 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ${{ vars.REGISTRY }}/${{ vars.IMAGE_NAME || 'mengxiang15' }}
+  REGISTRY_VAR: ${{ vars.REGISTRY }}
+  IMAGE_NAME: ${{ vars.IMAGE_NAME || 'mengxiang15' }}
   DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/mengxiang15' }}
 
 jobs:
@@ -52,16 +66,36 @@ jobs:
     if: vars.DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - id: meta
-        run: echo "tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+        name: Image name and tag
+        run: |
+          set -euo pipefail
+          if [ -z "$REGISTRY_VAR" ] || [ "$REGISTRY_VAR" = "ghcr.io" ]; then
+            image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}"; registry=ghcr.io
+          else
+            image="${REGISTRY_VAR%/}/${IMAGE_NAME}"; registry="${REGISTRY_VAR%%/*}"
+          fi
+          { echo "image=$image"; echo "registry=$registry"; echo "tag=${GITHUB_SHA::12}"; } >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - name: Log in to ghcr.io (GITHUB_TOKEN)
+        if: steps.meta.outputs.registry == 'ghcr.io'
+        uses: docker/login-action@v3
         with:
-          registry: ${{ vars.REGISTRY }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Log in to custom registry
+        if: steps.meta.outputs.registry != 'ghcr.io'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ steps.meta.outputs.registry }}
           username: ${{ secrets.REGISTRY_USERNAME }}
           password: ${{ secrets.REGISTRY_PASSWORD }}
       - uses: docker/build-push-action@v6
@@ -71,8 +105,11 @@ jobs:
           # Immutable SHA tag is what gets deployed (and rolled back to).
           # "main" is a moving convenience tag only.
           tags: |
-            ${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}
-            ${{ env.IMAGE }}:main
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+            ${{ steps.meta.outputs.image }}:main
+          # Links the ghcr package to this repository (Actions access + visibility settings).
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           build-args: GIT_SHA=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -86,52 +123,93 @@ jobs:
       (needs.build.result == 'success' ||
        (github.event_name == 'workflow_dispatch' && inputs.action != 'deploy'))
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     environment: production
+    permissions:
+      contents: read
+      packages: read
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up SSH
         env:
+          HOST: ${{ secrets.SERVER_HOST || secrets.DEPLOY_HOST }}
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          USER_NAME: ${{ vars.DEPLOY_USER || 'deploy' }}
+          PORT: ${{ vars.DEPLOY_PORT || '22' }}
         run: |
+          set -euo pipefail
+          for v in HOST SSH_KEY KNOWN_HOSTS; do
+            [ -n "${!v}" ] || { echo "::error::missing secret for $v — run the 'Server bootstrap' workflow first (docs/owner-05-ncp-server.md)"; exit 1; }
+          done
           install -m 700 -d ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
           cat > ~/.ssh/config <<EOF
           Host server
-            HostName ${{ secrets.DEPLOY_HOST }}
-            User ${{ secrets.DEPLOY_USER }}
-            Port ${{ vars.DEPLOY_PORT || '22' }}
+            HostName ${HOST}
+            User ${USER_NAME}
+            Port ${PORT}
             IdentityFile ~/.ssh/id_deploy
             IdentitiesOnly yes
             StrictHostKeyChecking yes
+            BatchMode yes
+            ConnectTimeout 20
+            ServerAliveInterval 20
           EOF
 
       - name: Sync deploy files (never touches the server .env)
         run: |
           scp deploy/docker-compose.yml deploy/Caddyfile deploy/deploy.sh deploy/backup.sh deploy/.env.example \
-              "server:${DEPLOY_PATH}/"
-          ssh server "chmod +x ${DEPLOY_PATH}/deploy.sh ${DEPLOY_PATH}/backup.sh"
+              deploy/restore.md deploy/server-bootstrap.sh "server:${DEPLOY_PATH}/"
+          ssh server "chmod 750 ${DEPLOY_PATH}/deploy.sh ${DEPLOY_PATH}/backup.sh ${DEPLOY_PATH}/server-bootstrap.sh"
 
       - name: Deploy / rollback on server
         env:
           ACTION: ${{ inputs.action || 'deploy' }}
           INPUT_TAG: ${{ inputs.tag }}
           BUILT_TAG: ${{ needs.build.outputs.tag }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+          JOB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PULL_USERNAME: ${{ secrets.REGISTRY_PULL_USERNAME }}
+          PULL_PASSWORD: ${{ secrets.REGISTRY_PULL_PASSWORD }}
         run: |
           set -euo pipefail
           for t in "$INPUT_TAG" "$BUILT_TAG"; do
             [ -z "$t" ] || [[ "$t" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || { echo "invalid tag: $t"; exit 1; }
           done
+          if [ -z "$REGISTRY_VAR" ] || [ "$REGISTRY_VAR" = "ghcr.io" ]; then
+            image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}"; registry=ghcr.io
+            user="$GITHUB_ACTOR"; token="${GHCR_READ_TOKEN:-$JOB_TOKEN}"
+          else
+            image="${REGISTRY_VAR%/}/${IMAGE_NAME}"; registry="${REGISTRY_VAR%%/*}"
+            user="$PULL_USERNAME"; token="$PULL_PASSWORD"   # empty = server already logged in
+          fi
+          [[ "$image" =~ ^[a-z0-9._/:-]+$ ]] || { echo "invalid image: $image"; exit 1; }
+          remote() {   # $1 = deploy.sh arguments; registry credentials go over stdin, never argv
+            printf '%s\n%s\n' "$user" "$token" | \
+              ssh server "M15_REGISTRY_LOGIN=${registry} APP_IMAGE=${image} ${DEPLOY_PATH}/deploy.sh $1"
+          }
           case "$ACTION" in
-            deploy)   ssh server "${DEPLOY_PATH}/deploy.sh deploy ${BUILT_TAG}" ;;
+            deploy)   remote "deploy ${BUILT_TAG}" ;;
             redeploy) test -n "$INPUT_TAG" || { echo "tag is required for redeploy"; exit 1; }
-                      ssh server "${DEPLOY_PATH}/deploy.sh deploy ${INPUT_TAG}" ;;
-            rollback) ssh server "${DEPLOY_PATH}/deploy.sh rollback ${INPUT_TAG}" ;;
+                      remote "deploy ${INPUT_TAG}" ;;
+            rollback) remote "rollback ${INPUT_TAG}" ;;
           esac
           ssh server "${DEPLOY_PATH}/deploy.sh status"
+
+      - name: HTTPS check (warning only — needs DNS pointing at the server)
+        env:
+          DOMAIN: ${{ vars.DOMAIN || 'mengxiang15.com' }}
+        run: |
+          for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            if curl -fsS -o /dev/null -m 10 "https://${DOMAIN}/api/health"; then
+              echo "https://${DOMAIN} OK (certificate valid)"; exit 0
+            fi
+            sleep 10
+          done
+          echo "::warning::https://${DOMAIN}/api/health 에 접속하지 못했습니다. DNS(A 레코드)가 서버 IP를 가리키는지, ACG 80/443이 열려 있는지 확인하세요. DNS 반영 후 몇 분 안에 Caddy가 인증서를 자동으로 받습니다."
 
       - name: Clean up key
         if: always()

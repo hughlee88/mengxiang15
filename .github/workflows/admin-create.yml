@@ -1,0 +1,88 @@
+name: Admin create (첫 운영자 계정)
+
+# Creates the first ADMIN account on the production server, once, after the
+# first successful deploy. Owner guide: docs/owner-05-ncp-server.md 8장.
+#
+# The values are taken from repository SECRETS, not from run inputs: this
+# repository is public, and run inputs/logs can be seen by anyone. Secret values
+# are masked in the log automatically. DELETE these secrets after a successful run:
+#   ADMIN_EMAIL              login e-mail
+#   ADMIN_NAME               display name
+#   ADMIN_PHONE              optional mobile number (알림톡 test messages)
+#   ADMIN_INITIAL_PASSWORD   10–128 chars, letters + digits, must not contain the e-mail id
+#
+# Values travel over SSH stdin into the app container's stdin
+# (deploy.sh admin-create) — never in a command line, file or log.
+# Refuses (exit 3) when an ADMIN already exists.
+
+on:
+  workflow_dispatch: {}
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  admin-create:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    env:
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/mengxiang15' }}
+    steps:
+      - name: Set up SSH
+        env:
+          HOST: ${{ secrets.SERVER_HOST || secrets.DEPLOY_HOST }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          USER_NAME: ${{ vars.DEPLOY_USER || 'deploy' }}
+          PORT: ${{ vars.DEPLOY_PORT || '22' }}
+        run: |
+          set -euo pipefail
+          for v in HOST SSH_KEY KNOWN_HOSTS; do
+            [ -n "${!v}" ] || { echo "::error::missing secret for $v — run 'Server bootstrap' first"; exit 1; }
+          done
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF2
+          Host server
+            HostName ${HOST}
+            User ${USER_NAME}
+            Port ${PORT}
+            IdentityFile ~/.ssh/id_deploy
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            BatchMode yes
+            ConnectTimeout 20
+          EOF2
+
+      - name: Create first ADMIN
+        env:
+          ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
+          ADMIN_NAME: ${{ secrets.ADMIN_NAME }}
+          ADMIN_PHONE: ${{ secrets.ADMIN_PHONE }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_INITIAL_PASSWORD }}
+          DOMAIN: ${{ vars.DOMAIN || 'mengxiang15.com' }}
+        run: |
+          set -uo pipefail
+          for v in ADMIN_EMAIL ADMIN_NAME ADMIN_PASSWORD; do
+            [ -n "${!v}" ] || { echo "::error::secret $v 이(가) 없습니다 (비밀번호는 ADMIN_INITIAL_PASSWORD)."; exit 1; }
+            case "${!v}" in *$'\n'*) echo "::error::$v 값에 줄바꿈이 있습니다."; exit 1 ;; esac
+          done
+          printf '%s\n%s\n%s\n%s\n' "$ADMIN_EMAIL" "$ADMIN_NAME" "$ADMIN_PHONE" "$ADMIN_PASSWORD" \
+            | ssh server "${DEPLOY_PATH}/deploy.sh admin-create"
+          rc=$?
+          case "$rc" in
+            0) echo "운영자 계정을 만들었습니다. https://${DOMAIN}/admin/login 에서 로그인하세요."
+               echo "### 운영자 계정 생성 완료 — 이제 secret ADMIN_INITIAL_PASSWORD, ADMIN_EMAIL, ADMIN_NAME, ADMIN_PHONE 를 삭제하세요." >> "$GITHUB_STEP_SUMMARY" ;;
+            3) echo "::notice::운영자 계정이 이미 있습니다. 새로 만들지 않았습니다. 위 secret 들은 삭제하세요." ;;
+            *) echo "::error::계정 생성 실패 (위 메시지 참고: 비밀번호 규칙 — 10자 이상, 영문+숫자, 이메일 아이디 포함 불가)"; exit "$rc" ;;
+          esac
+
+      - name: Clean up key
+        if: always()
+        run: rm -f ~/.ssh/id_deploy

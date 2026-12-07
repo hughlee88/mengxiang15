@@ -1,0 +1,229 @@
+name: Server bootstrap (서버 초기 설정)
+
+# One-time (re-runnable) setup of a fresh NCP Ubuntu server, so that nobody has
+# to SSH in by hand. Owner guide: docs/owner-05-ncp-server.md
+#
+# What it does (deploy/server-bootstrap.sh, idempotent):
+#   timezone Asia/Seoul, Docker Engine + compose plugin (official apt repo),
+#   ufw 22/80/443, extra block storage -> /opt/mengxiang15/data (formats ONLY a
+#   blank disk), user `deploy` (docker group, key-only), deploy files,
+#   server .env with random secrets generated ON THE SERVER, daily backup cron.
+#   Then it verifies the deploy key and turns off root / password SSH login.
+#
+# Deploy key — how the private key reaches GitHub without anyone copying it:
+#   * Default: the key pair is generated on the runner; the public half is put
+#     on the server and the private half is written straight into the repo
+#     secret DEPLOY_SSH_KEY with `gh secret set` (encrypted in transit, never
+#     printed). GITHUB_TOKEN cannot write secrets, so this needs a short-lived
+#     fine-grained token in secret BOOTSTRAP_GH_TOKEN (this repository only,
+#     permission "Secrets: Read and write", 1-day expiry). Delete it afterwards.
+#   * If DEPLOY_SSH_KEY already exists (re-run, or a key the owner made), that
+#     key is used and no token is needed.
+#   Root credentials (SERVER_ROOT_PASSWORD or SERVER_ROOT_KEY) are needed only
+#   until hardening; re-runs connect as `deploy` (passwordless sudo).
+#
+# Secrets used: SERVER_HOST, SERVER_ROOT_PASSWORD | SERVER_ROOT_KEY, BOOTSTRAP_GH_TOKEN,
+#   DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS (written/used), BACKUP_S3_ACCESS_KEY_ID, BACKUP_S3_SECRET_ACCESS_KEY
+# Variables used: ACME_EMAIL (required), DOMAIN, BACKUP_S3_BUCKET, DATA_DISK, DEPLOY_PORT, REGISTRY, IMAGE_NAME
+#
+# This repository is public: run logs are public. Nothing secret or personal is printed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "서버 초기 설정을 실행하려면 확인 이라고 입력하세요"
+        required: true
+        default: ""
+      harden_ssh:
+        description: "deploy 키 확인 후 root 로그인·비밀번호 로그인 끄기 (권장)"
+        type: boolean
+        default: true
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: production
+    steps:
+      - name: Check confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "확인" ]; then
+            echo "::error::실행하지 않았습니다. confirm 칸에 '확인' 이라고 입력해야 합니다."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - name: Bootstrap server
+        id: boot
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SSHPASS: ${{ secrets.SERVER_ROOT_PASSWORD }}
+          ROOT_KEY: ${{ secrets.SERVER_ROOT_KEY }}
+          BOOTSTRAP_GH_TOKEN: ${{ secrets.BOOTSTRAP_GH_TOKEN }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          BACKUP_S3_ACCESS_KEY_ID: ${{ secrets.BACKUP_S3_ACCESS_KEY_ID }}
+          BACKUP_S3_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_S3_SECRET_ACCESS_KEY }}
+          BACKUP_S3_BUCKET: ${{ vars.BACKUP_S3_BUCKET }}
+          ACME_EMAIL: ${{ vars.ACME_EMAIL }}
+          DOMAIN: ${{ vars.DOMAIN || 'mengxiang15.com' }}
+          DATA_DISK: ${{ vars.DATA_DISK }}
+          PORT: ${{ vars.DEPLOY_PORT || '22' }}
+          REGISTRY_VAR: ${{ vars.REGISTRY }}
+          IMAGE_NAME: ${{ vars.IMAGE_NAME || 'mengxiang15' }}
+          HARDEN: ${{ inputs.harden_ssh }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          note() { printf '%s\n' "$*" >> "$GITHUB_STEP_SUMMARY"; }
+          work="$RUNNER_TEMP/m15"; install -m 700 -d "$work" ~/.ssh
+
+          # ---------- 1. check settings before touching the server
+          [ -n "$SERVER_HOST" ] || fail "secret SERVER_HOST(서버 공인 IP)가 없습니다."
+          [[ "$SERVER_HOST" =~ ^[A-Za-z0-9.:-]+$ ]] || fail "SERVER_HOST 형식 오류 (IP 주소만 넣으세요)"
+          [[ "$PORT" =~ ^[0-9]+$ ]] || fail "DEPLOY_PORT 형식 오류"
+          [[ "$DOMAIN" =~ ^[a-z0-9.-]+$ ]] || fail "DOMAIN 형식 오류"
+          if [ -z "$REGISTRY_VAR" ] || [ "$REGISTRY_VAR" = "ghcr.io" ]; then
+            image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}"
+          else
+            image="${REGISTRY_VAR%/}/${IMAGE_NAME}"
+          fi
+          for v in BACKUP_S3_ACCESS_KEY_ID BACKUP_S3_SECRET_ACCESS_KEY BACKUP_S3_BUCKET ACME_EMAIL DATA_DISK; do
+            case "${!v}" in *$'\n'*|*$'\r'*) fail "$v 값에 줄바꿈이 있습니다." ;; esac
+          done
+
+          # ---------- 2. deploy key: existing secret, or new pair stored via BOOTSTRAP_GH_TOKEN
+          key_generated=false
+          if [ -n "$DEPLOY_SSH_KEY" ]; then
+            printf '%s\n' "$DEPLOY_SSH_KEY" > "$work/deploy_key"; chmod 600 "$work/deploy_key"
+            ssh-keygen -y -f "$work/deploy_key" > "$work/deploy_key.pub" 2>/dev/null \
+              || fail "DEPLOY_SSH_KEY 가 올바른 OpenSSH 개인키가 아닙니다 (암호 없는 키여야 함)."
+            echo "deploy key: existing secret DEPLOY_SSH_KEY"
+          else
+            [ -n "$BOOTSTRAP_GH_TOKEN" ] || fail "secret BOOTSTRAP_GH_TOKEN 이 없습니다. docs/owner-05-ncp-server.md 6장대로 1일짜리 토큰을 만들어 넣으세요."
+            GH_TOKEN="$BOOTSTRAP_GH_TOKEN" gh api "repos/$GITHUB_REPOSITORY/actions/secrets/public-key" >/dev/null 2>&1 \
+              || fail "BOOTSTRAP_GH_TOKEN 으로 이 저장소의 Secrets 에 접근할 수 없습니다 (저장소 선택, 'Secrets: Read and write' 권한, 만료일 확인)."
+            ssh-keygen -q -t ed25519 -N '' -C "mengxiang15-deploy@github-actions" -f "$work/deploy_key"
+            key_generated=true
+            echo "deploy key: generated on this runner (private key never printed)"
+          fi
+          pub="$(cat "$work/deploy_key.pub")"
+
+          # ---------- 3. server host key (pinned secret, or trust-on-first-use)
+          hostkey_new=false
+          if [ -n "$DEPLOY_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          else
+            for _ in 1 2 3 4 5 6; do
+              ssh-keyscan -T 10 -p "$PORT" -t ed25519 "$SERVER_HOST" 2>/dev/null > ~/.ssh/known_hosts || true
+              [ -s ~/.ssh/known_hosts ] && break
+              sleep 10
+            done
+            [ -s ~/.ssh/known_hosts ] || fail "서버 $PORT 번 포트에 연결할 수 없습니다. 서버가 '운영중'인지, 공인 IP가 맞는지, ACG에 22번이 열려 있는지 확인하세요."
+            hostkey_new=true
+          fi
+          chmod 644 ~/.ssh/known_hosts
+          fp="$(ssh-keygen -lf ~/.ssh/known_hosts | awk '{print $2}' | head -1)"
+          echo "server host key: $fp"
+
+          common=(-p "$PORT" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts"
+                  -o ConnectTimeout=20 -o ServerAliveInterval=20)
+          as_deploy=(ssh "${common[@]}" -o BatchMode=yes -o IdentitiesOnly=yes -i "$work/deploy_key" "deploy@$SERVER_HOST")
+
+          # ---------- 4. how to get in: deploy key (re-run) > root key > root password
+          if "${as_deploy[@]}" 'sudo -n true' 2>/dev/null; then
+            mode=deploy; echo "connected as deploy (re-run)"
+          elif [ -n "$ROOT_KEY" ]; then
+            printf '%s\n' "$ROOT_KEY" > "$work/root_key"; chmod 600 "$work/root_key"
+            mode=rootkey
+          elif [ -n "$SSHPASS" ]; then
+            { sudo apt-get update -q && sudo apt-get install -y -q sshpass; } >/dev/null
+            mode=rootpw
+          else
+            fail "서버에 접속할 방법이 없습니다. secret SERVER_ROOT_PASSWORD(NCP 콘솔 '관리자 비밀번호 확인' 값)를 넣으세요."
+          fi
+          as_root() {
+            case "$mode" in
+              deploy)  "${as_deploy[@]}" "sudo -n bash -c $(printf '%q' "$1")" ;;
+              rootkey) ssh "${common[@]}" -o BatchMode=yes -o IdentitiesOnly=yes -i "$work/root_key" "root@$SERVER_HOST" "$1" ;;
+              rootpw)  sshpass -e ssh "${common[@]}" -o PubkeyAuthentication=no -o IdentitiesOnly=yes \
+                         -o PreferredAuthentications=password,keyboard-interactive -o NumberOfPasswordPrompts=1 \
+                         "root@$SERVER_HOST" "$1" ;;
+            esac
+          }
+          as_root 'true' || fail "root 로 접속하지 못했습니다 (비밀번호/키 확인). 이미 초기 설정이 끝났다면 DEPLOY_SSH_KEY 가 맞는지 확인하세요."
+
+          # ---------- 5. upload deploy files + inputs, run setup
+          pkg="$work/pkg"; install -m 700 -d "$pkg"
+          cp deploy/server-bootstrap.sh deploy/docker-compose.yml deploy/Caddyfile deploy/deploy.sh \
+             deploy/backup.sh deploy/.env.example deploy/restore.md "$pkg/"
+          ( umask 077
+            {
+              printf 'DEPLOY_PUBKEY=%s\n' "$pub"
+              printf 'APP_IMAGE=%s\n' "$image"
+              printf 'DOMAIN=%s\n' "$DOMAIN"
+              printf 'ACME_EMAIL=%s\n' "$ACME_EMAIL"
+              printf 'SSH_PORT=%s\n' "$PORT"
+              printf 'DATA_DISK=%s\n' "$DATA_DISK"
+              printf 'BACKUP_S3_BUCKET=%s\n' "$BACKUP_S3_BUCKET"
+              printf 'BACKUP_S3_ACCESS_KEY_ID=%s\n' "$BACKUP_S3_ACCESS_KEY_ID"
+              printf 'BACKUP_S3_SECRET_ACCESS_KEY=%s\n' "$BACKUP_S3_SECRET_ACCESS_KEY"
+            } > "$pkg/inputs.env" )
+          tar -C "$pkg" -czf - . | as_root 'set -e; d=$(mktemp -d /root/m15-bootstrap.XXXXXX); trap "rm -rf \"$d\"" EXIT; tar -xzf - -C "$d"; bash "$d/server-bootstrap.sh" setup "$d"'
+          rm -rf "$pkg"
+
+          # ---------- 6. the deploy key must work on a fresh connection
+          "${as_deploy[@]}" 'sudo -n true && docker compose version >/dev/null && test -f /opt/mengxiang15/.env' \
+            || fail "deploy 사용자 키 접속 확인 실패. root 로그인은 그대로 두었습니다. 이 작업을 다시 실행하세요."
+          echo "deploy key login OK"
+
+          # ---------- 7. store the key / host key as repository secrets
+          stored=false
+          if [ -n "$BOOTSTRAP_GH_TOKEN" ]; then
+            if $key_generated; then
+              GH_TOKEN="$BOOTSTRAP_GH_TOKEN" gh secret set DEPLOY_SSH_KEY --repo "$GITHUB_REPOSITORY" < "$work/deploy_key" \
+                || fail "DEPLOY_SSH_KEY 저장 실패. root 로그인은 그대로 두었습니다. 토큰 권한을 확인하고 다시 실행하세요."
+              echo "secret DEPLOY_SSH_KEY stored"
+            fi
+            if $hostkey_new; then
+              GH_TOKEN="$BOOTSTRAP_GH_TOKEN" gh secret set DEPLOY_KNOWN_HOSTS --repo "$GITHUB_REPOSITORY" < ~/.ssh/known_hosts \
+                || fail "DEPLOY_KNOWN_HOSTS 저장 실패. 토큰 권한을 확인하고 다시 실행하세요."
+              echo "secret DEPLOY_KNOWN_HOSTS stored"
+            fi
+            stored=true
+          elif $hostkey_new; then
+            note "### DEPLOY_KNOWN_HOSTS 를 직접 넣어 주세요"
+            note "Settings → Secrets and variables → Actions → New repository secret, 이름 \`DEPLOY_KNOWN_HOSTS\`, 값은 아래 한 줄 전체(공개 정보, 비밀 아님):"
+            note '```'; note "$(cat ~/.ssh/known_hosts)"; note '```'
+          fi
+
+          # ---------- 8. harden SSH only when the deploy key is safely in GitHub
+          if [ "$HARDEN" = "true" ] && { ! $key_generated || $stored; }; then
+            "${as_deploy[@]}" 'sudo -n bash /opt/mengxiang15/server-bootstrap.sh harden'
+            "${as_deploy[@]}" 'true' || fail "SSH 설정 변경 후 deploy 접속 확인 실패 — 개발 담당에게 알려 주세요."
+            hardened=true
+          else
+            hardened=false
+          fi
+          rm -f "$work/deploy_key" "$work/root_key"
+
+          note "## 서버 초기 설정 완료"
+          note "- 서버 호스트 키 지문: \`$fp\`"
+          note "- deploy 키: $($key_generated && echo '새로 만들어 GitHub secret DEPLOY_SSH_KEY 에 저장' || echo '기존 DEPLOY_SSH_KEY 사용')"
+          note "- root·비밀번호 SSH 로그인: $($hardened && echo '꺼짐' || echo '아직 켜져 있음 (harden_ssh 를 켜고 다시 실행)')"
+          note ""
+          note "### 다음 할 일 (docs/owner-05-ncp-server.md 7장)"
+          note "1. GitHub secret **SERVER_ROOT_PASSWORD** (또는 SERVER_ROOT_KEY) 삭제"
+          note "2. GitHub secret **BOOTSTRAP_GH_TOKEN** 삭제 + GitHub 설정 → Developer settings 에서 그 토큰 삭제(Delete)"
+          note "3. 변수 **DEPLOY_ENABLED** = \`true\` → Actions → Deploy → Run workflow"

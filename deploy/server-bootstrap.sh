@@ -1,0 +1,387 @@
+#!/usr/bin/env bash
+# deploy/server-bootstrap.sh — runs ON THE SERVER as root. Normally started by
+# .github/workflows/server-bootstrap.yml (nobody needs to SSH in by hand).
+#
+#   server-bootstrap.sh setup <dir>   <dir> holds the deploy files + inputs.env
+#   server-bootstrap.sh harden        turn off root login and password login for SSH
+#                                     (only after the deploy key was verified)
+#
+# Idempotent: safe to run again. It never overwrites an existing
+# /opt/mengxiang15/.env (only the backup keys / ACME_EMAIL are updated when given),
+# never formats a disk that has a partition table or any filesystem signature,
+# and never prints secrets.
+#
+# inputs.env (KEY=VALUE, one per line, written by the workflow, deleted afterwards):
+#   DEPLOY_PUBKEY      ssh public key installed for the `deploy` user (required)
+#   APP_IMAGE          e.g. ghcr.io/hughlee88/mengxiang15 (required; also kept in release.env by deploy.sh)
+#   DOMAIN             e.g. mengxiang15.com (required)
+#   ACME_EMAIL         certificate expiry notices (required for a new .env)
+#   SSH_PORT           default 22
+#   DATA_DISK          optional block device to use for /opt/mengxiang15/data (e.g. /dev/vdb);
+#                      empty = auto-detect exactly one blank extra disk
+#   BACKUP_S3_BUCKET, BACKUP_S3_ACCESS_KEY_ID, BACKUP_S3_SECRET_ACCESS_KEY   optional
+set -Eeuo pipefail
+umask 077
+
+APP_DIR=/opt/mengxiang15
+DATA_DIR=$APP_DIR/data
+DEPLOY_USER=deploy
+APP_UID=1000          # `node` user inside the app image (node:22-bookworm-slim)
+DATA_LABEL=m15data
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
+
+log()  { printf '[bootstrap %s] %s\n' "$(date '+%F %T')" "$*"; }
+warn() { printf '::warning::%s\n' "$*"; }
+die()  { printf '::error::%s\n' "$*"; exit 1; }
+trap 'printf "::error::server-bootstrap.sh failed at line %s\n" "$LINENO"' ERR
+
+[ "$(id -u)" = 0 ] || die "root 권한으로 실행해야 합니다."
+
+# ---------------------------------------------------------------- inputs
+declare -A IN=()
+read_inputs() {
+  local f="$1" line key val
+  [ -f "$f" ] || die "inputs file missing: $f"
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    key="${line%%=*}"; val="${line#*=}"
+    case "$key" in *[!A-Z0-9_]*|'') continue ;; esac
+    IN[$key]="$val"
+  done < "$f"
+}
+inp() { printf '%s' "${IN[$1]:-}"; }
+
+# ---------------------------------------------------------------- .env helpers
+# set_env FILE KEY VALUE — replace the first KEY= line (commented or not), drop duplicates, or append.
+set_env() {
+  local file="$1" key="$2" val="$3" tmp
+  tmp="$(mktemp "$file.XXXX")"
+  KEY="$key" VAL="$val" awk '
+    BEGIN { k = ENVIRON["KEY"]; v = ENVIRON["VAL"]; done = 0 }
+    {
+      line = $0
+      if (line ~ "^#? ?" k "=") {
+        if (!done) { print k "=" v; done = 1 }
+        next
+      }
+      print line
+    }
+    END { if (!done) print k "=" v }
+  ' "$file" > "$tmp"
+  cat "$tmp" > "$file"; rm -f "$tmp"
+}
+del_env() {
+  local file="$1" key="$2" tmp
+  tmp="$(mktemp "$file.XXXX")"
+  grep -v -E "^${key}=" "$file" > "$tmp" || true
+  cat "$tmp" > "$file"; rm -f "$tmp"
+}
+rand_hex() { openssl rand -hex "$1"; }
+
+# ---------------------------------------------------------------- steps
+check_os() {
+  . /etc/os-release
+  [ "${ID:-}" = ubuntu ] || die "Ubuntu 서버가 아닙니다 (${PRETTY_NAME:-unknown}). Ubuntu 22.04 또는 24.04 LTS로 만들어 주세요."
+  case "${VERSION_ID:-}" in
+    22.04|24.04) log "OS: $PRETTY_NAME" ;;
+    *) warn "검증하지 않은 Ubuntu 버전: ${VERSION_ID:-?} (22.04/24.04 권장). 계속 진행합니다." ;;
+  esac
+}
+
+base_packages() {
+  timedatectl set-timezone Asia/Seoul 2>/dev/null || ln -sf /usr/share/zoneinfo/Asia/Seoul /etc/localtime
+  log "timezone: $(date +%Z) ($(cat /etc/timezone 2>/dev/null || echo Asia/Seoul))"
+  apt-get update -q
+  apt-get install -y -q --no-install-recommends ca-certificates curl gnupg ufw cron logrotate openssl e2fsprogs util-linux
+  systemctl restart cron 2>/dev/null || true   # pick up the new timezone
+}
+
+install_docker() {
+  if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
+    log "docker already installed: $(docker --version)"
+  else
+    log "installing Docker Engine + compose plugin (official apt repository)"
+    for p in docker.io docker-doc docker-compose docker-compose-v2 podman-docker containerd runc; do
+      apt-get remove -y -q "$p" >/dev/null 2>&1 || true
+    done
+    install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+    chmod a+r /etc/apt/keyrings/docker.asc
+    gpg --show-keys --with-colons /etc/apt/keyrings/docker.asc \
+      | grep -q '^fpr:::::::::9DC858229FC7DD38854AE2D88D81803C0EBFCD88:' \
+      || die "Docker apt signing key fingerprint mismatch"
+    . /etc/os-release
+    printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu %s stable\n' \
+      "$(dpkg --print-architecture)" "${UBUNTU_CODENAME:-$VERSION_CODENAME}" > /etc/apt/sources.list.d/docker.list
+    chmod 644 /etc/apt/sources.list.d/docker.list
+    apt-get update -q
+    apt-get install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  fi
+  systemctl enable --now docker >/dev/null
+  docker compose version >/dev/null || die "docker compose plugin missing"
+}
+
+# Extra block storage -> /opt/mengxiang15/data (DB files + customer media).
+# Formats ONLY a whole disk that has no partitions and no filesystem/RAID/LVM
+# signature, and only when exactly one such disk exists (or DATA_DISK names it).
+mount_data_disk() {
+  install -d -m 0755 "$APP_DIR"
+  if mountpoint -q "$DATA_DIR"; then
+    log "data disk already mounted at $DATA_DIR ($(findmnt -no SOURCE "$DATA_DIR"))"
+    return 0
+  fi
+  local dev="" want; want="$(inp DATA_DISK)"
+  local labeled; labeled="$(blkid -L "$DATA_LABEL" 2>/dev/null || true)"
+  if [ -n "$labeled" ]; then
+    dev="$labeled"; log "found existing data disk (label $DATA_LABEL): $dev"
+  else
+    local cands=() d
+    if [ -n "$want" ]; then
+      [ -b "$want" ] || die "DATA_DISK=$want 는 디스크 장치가 아닙니다."
+      cands=("$want")
+    else
+      while read -r d type size ro; do
+        [ "$type" = disk ] && [ "$ro" = 0 ] || continue
+        case "$d" in /dev/zram*|/dev/loop*|/dev/sr*|/dev/fd*) continue ;; esac
+        [ "$size" -ge $((10 * 1024 * 1024 * 1024)) ] || continue
+        cands+=("$d")
+      done < <(lsblk -dpnbo NAME,TYPE,SIZE,RO)
+    fi
+    local blank=()
+    for d in "${cands[@]}"; do
+      # no children (partitions/LVM), not mounted, no signature of any kind
+      [ "$(lsblk -nro NAME "$d" | wc -l)" -eq 1 ] || continue
+      [ -z "$(lsblk -nro MOUNTPOINT "$d" | tr -d '[:space:]')" ] || continue
+      if blkid -p "$d" >/dev/null 2>&1; then continue; fi
+      [ -z "$(wipefs -n "$d" 2>/dev/null | tail -n +2)" ] || continue
+      blank+=("$d")
+    done
+    if [ "${#blank[@]}" -eq 0 ]; then
+      if [ -n "$want" ]; then die "DATA_DISK=$want 는 비어 있지 않거나(파티션·파일시스템 있음) 사용 중입니다. 포맷하지 않았습니다."; fi
+      warn "추가 디스크(블록 스토리지)를 찾지 못했습니다. 데이터는 기본 디스크의 $DATA_DIR 에 저장합니다. (추가 디스크를 붙였다면 NCP 콘솔에서 '서버에 연결' 상태인지 확인 후 다시 실행)"
+      install -d -m 0755 "$DATA_DIR"
+      return 0
+    fi
+    if [ "${#blank[@]}" -gt 1 ]; then
+      warn "빈 디스크가 여러 개입니다 (${blank[*]}). 어느 것을 쓸지 몰라 포맷하지 않았습니다. GitHub 변수 DATA_DISK 에 장치 이름(예: /dev/vdb)을 넣고 다시 실행하세요."
+      install -d -m 0755 "$DATA_DIR"
+      return 0
+    fi
+    dev="${blank[0]}"
+    log "formatting blank disk $dev as ext4 (label $DATA_LABEL)"
+    mkfs.ext4 -q -L "$DATA_LABEL" -m 1 "$dev"
+  fi
+  # Never hide existing data under a mount.
+  if [ -d "$DATA_DIR" ] && [ -n "$(ls -A "$DATA_DIR" 2>/dev/null)" ]; then
+    warn "$DATA_DIR 에 이미 파일이 있어 디스크($dev)를 그 위에 연결하지 않았습니다. 개발 담당에게 문의하세요."
+    return 0
+  fi
+  install -d -m 0755 "$DATA_DIR"
+  local uuid; uuid="$(blkid -s UUID -o value "$dev")"
+  [ -n "$uuid" ] || die "UUID of $dev not found"
+  if ! grep -qE "[[:space:]]${DATA_DIR}[[:space:]]" /etc/fstab; then
+    printf 'UUID=%s %s ext4 defaults,nofail,x-systemd.device-timeout=30s 0 2\n' "$uuid" "$DATA_DIR" >> /etc/fstab
+  fi
+  systemctl daemon-reload
+  mount "$DATA_DIR"
+  mountpoint -q "$DATA_DIR" || die "mount $DATA_DIR failed"
+  log "data disk mounted: $dev -> $DATA_DIR ($(df -h --output=size "$DATA_DIR" | tail -1 | tr -d ' '))"
+}
+
+# If the data disk is in fstab, Docker must not start without it (otherwise
+# postgres would initialise an empty database on the root disk after a reboot
+# where the disk did not attach). deploy.sh checks the same marker.
+guard_docker_on_mount() {
+  if mountpoint -q "$DATA_DIR"; then
+    install -d -m 0755 /etc/systemd/system/docker.service.d
+    printf '[Unit]\nRequiresMountsFor=%s\n' "$DATA_DIR" > /etc/systemd/system/docker.service.d/10-mengxiang15-data.conf
+    chmod 644 /etc/systemd/system/docker.service.d/10-mengxiang15-data.conf
+    systemctl daemon-reload
+    printf '%s\n' "$DATA_DIR" > "$APP_DIR/.data-disk"
+    chmod 644 "$APP_DIR/.data-disk"
+  fi
+}
+
+setup_user() {
+  local pub; pub="$(inp DEPLOY_PUBKEY)"
+  case "$pub" in ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-*) ;; *) die "DEPLOY_PUBKEY 형식 오류" ;; esac
+  if ! id "$DEPLOY_USER" >/dev/null 2>&1; then
+    useradd -m -s /bin/bash "$DEPLOY_USER"
+    log "created user $DEPLOY_USER"
+  fi
+  passwd -l "$DEPLOY_USER" >/dev/null 2>&1 || true      # no password login, key only
+  usermod -aG docker "$DEPLOY_USER"
+  # The docker group already equals root on this host; passwordless sudo only
+  # makes that explicit and lets later workflow runs (re-bootstrap) work after
+  # root SSH login is disabled.
+  printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$DEPLOY_USER" > /etc/sudoers.d/90-mengxiang15-deploy
+  chmod 440 /etc/sudoers.d/90-mengxiang15-deploy
+  visudo -cf /etc/sudoers.d/90-mengxiang15-deploy >/dev/null || { rm -f /etc/sudoers.d/90-mengxiang15-deploy; die "sudoers check failed"; }
+  local home; home="$(getent passwd "$DEPLOY_USER" | cut -d: -f6)"
+  install -d -m 700 -o "$DEPLOY_USER" -g "$DEPLOY_USER" "$home/.ssh"
+  # Replace (not append): exactly one key = the current deploy key (rotation-safe).
+  printf '%s\n' "$pub" > "$home/.ssh/authorized_keys"
+  chown "$DEPLOY_USER:$DEPLOY_USER" "$home/.ssh/authorized_keys"
+  chmod 600 "$home/.ssh/authorized_keys"
+  log "deploy key installed for $DEPLOY_USER ($(ssh-keygen -lf "$home/.ssh/authorized_keys" | awk '{print $2}'))"
+}
+
+setup_firewall() {
+  local port; port="$(inp SSH_PORT)"; port="${port:-22}"
+  ufw allow "$port/tcp" >/dev/null
+  ufw allow 80/tcp >/dev/null
+  ufw allow 443/tcp >/dev/null
+  ufw allow 443/udp >/dev/null
+  ufw --force enable >/dev/null
+  log "ufw: allow $port/tcp, 80/tcp, 443/tcp, 443/udp (NCP ACG must allow the same)"
+}
+
+setup_dirs_and_files() {
+  local src="$1"
+  install -d -m 0750 -o "$DEPLOY_USER" -g "$DEPLOY_USER" "$APP_DIR"
+  chmod 0755 "$DATA_DIR"
+  # customer media / raw uploads / private documents (STORAGE_DIR in the app container)
+  install -d -m 0750 -o "$APP_UID" -g "$APP_UID" "$DATA_DIR/storage"
+  # PostgreSQL data (the postgres image chowns it to its own user on first start)
+  install -d -m 0700 "$DATA_DIR/postgres"
+  install -d -m 0700 -o "$DEPLOY_USER" -g "$DEPLOY_USER" /var/backups/mengxiang15
+  local f
+  for f in docker-compose.yml Caddyfile deploy.sh backup.sh .env.example restore.md server-bootstrap.sh; do
+    [ -f "$src/$f" ] || die "missing deploy file: $f"
+    install -m 0640 -o "$DEPLOY_USER" -g "$DEPLOY_USER" "$src/$f" "$APP_DIR/$f"
+  done
+  chmod 0750 "$APP_DIR/deploy.sh" "$APP_DIR/backup.sh" "$APP_DIR/server-bootstrap.sh"
+  log "deploy files copied to $APP_DIR"
+}
+
+setup_env() {
+  local env="$APP_DIR/.env" domain image acme
+  domain="$(inp DOMAIN)"; image="$(inp APP_IMAGE)"; acme="$(inp ACME_EMAIL)"
+  [[ "$domain" =~ ^[a-z0-9.-]+$ ]] || die "DOMAIN 형식 오류"
+  [[ "$image" =~ ^[a-z0-9._/:-]+$ ]] || die "APP_IMAGE 형식 오류"
+  if [ ! -f "$env" ]; then
+    [[ "$acme" =~ ^[^@[:space:]]+@[^@[:space:]]+$ ]] || die "ACME_EMAIL(인증서 알림 메일 주소)이 없습니다. GitHub 변수 ACME_EMAIL 을 넣으세요."
+    log "creating $env from .env.example with new random secrets"
+    local tmp; tmp="$(mktemp "$APP_DIR/.env.new.XXXX")"
+    {
+      echo "# Generated by server-bootstrap.sh on $(date '+%F %T %Z'). Server only — never commit, never paste in chat."
+      echo "# 알림 채널(이메일·알림톡) 켜기/끄기는 관리자 화면 설정 notify.channels 에서 한다. 계정·템플릿 승인 전에는 아래 *_DRIVER=none 그대로 둔다."
+      cat "$APP_DIR/.env.example"
+    } > "$tmp"
+    local dbpw; dbpw="$(rand_hex 24)"
+    set_env "$tmp" APP_IMAGE "$image"
+    set_env "$tmp" COMPOSE_PROFILES "db,worker"
+    set_env "$tmp" DOMAIN "$domain"
+    set_env "$tmp" ACME_EMAIL "$acme"
+    set_env "$tmp" NODE_ENV production
+    set_env "$tmp" APP_ORIGIN "https://$domain"
+    set_env "$tmp" POSTGRES_DB mengxiang15
+    set_env "$tmp" POSTGRES_USER mengxiang15
+    set_env "$tmp" POSTGRES_PASSWORD "$dbpw"
+    set_env "$tmp" DATABASE_URL "postgresql://mengxiang15:${dbpw}@postgres:5432/mengxiang15?schema=public"
+    set_env "$tmp" IP_HASH_SECRET "$(rand_hex 32)"
+    set_env "$tmp" STORAGE_DRIVER local
+    set_env "$tmp" EMAIL_DRIVER none
+    set_env "$tmp" KAKAO_DRIVER none
+    if [ "$(nproc)" -le 2 ]; then set_env "$tmp" WORKER_CPUS 1.0; else set_env "$tmp" WORKER_CPUS 1.5; fi
+    # Any remaining CHANGE_ME placeholder becomes empty (filled later when the account exists).
+    sed -i -E 's/^([A-Z0-9_]+)=@?CHANGE_ME[^[:space:]]*$/\1=/' "$tmp"
+    del_env "$tmp" TRIAL_MODE
+    unset dbpw
+    install -m 0600 -o "$DEPLOY_USER" -g "$DEPLOY_USER" "$tmp" "$env"
+    rm -f "$tmp"
+  else
+    log "$env exists — kept (only backup keys / ACME_EMAIL updated when given)"
+    if [ -n "$acme" ]; then set_env "$env" ACME_EMAIL "$acme"; fi
+    if grep -q '^TRIAL_MODE=' "$env"; then del_env "$env" TRIAL_MODE; warn "TRIAL_MODE 를 서버 .env 에서 지웠습니다 (운영 서버)."; fi
+  fi
+  local k v
+  for k in BACKUP_S3_BUCKET BACKUP_S3_ACCESS_KEY_ID BACKUP_S3_SECRET_ACCESS_KEY; do
+    v="$(inp "$k")"
+    if [ -n "$v" ]; then set_env "$env" "$k" "$v"; fi
+  done
+  chown "$DEPLOY_USER:$DEPLOY_USER" "$env"; chmod 600 "$env"
+}
+
+setup_cron() {
+  cat > /etc/cron.d/mengxiang15-backup <<EOF
+# mengxiang15 — daily DB dump + storage (media) sync to Object Storage. Server time zone: Asia/Seoul.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+10 4 * * * $DEPLOY_USER $APP_DIR/backup.sh >> $APP_DIR/backup.log 2>&1
+EOF
+  chmod 644 /etc/cron.d/mengxiang15-backup
+  cat > /etc/logrotate.d/mengxiang15-backup <<EOF
+$APP_DIR/backup.log {
+  monthly
+  rotate 12
+  compress
+  missingok
+  notifempty
+  su $DEPLOY_USER $DEPLOY_USER
+  create 0640 $DEPLOY_USER $DEPLOY_USER
+}
+EOF
+  chmod 644 /etc/logrotate.d/mengxiang15-backup
+  log "backup cron installed: every day 04:10 KST"
+}
+
+check_backup_access() {
+  if grep -qE '^BACKUP_S3_BUCKET=.+' "$APP_DIR/.env" && grep -qE '^BACKUP_S3_SECRET_ACCESS_KEY=.+' "$APP_DIR/.env"; then
+    if (cd "$APP_DIR" && sudo -u "$DEPLOY_USER" ./backup.sh check); then
+      log "backup bucket reachable"
+    else
+      warn "백업 버킷에 접속하지 못했습니다. 버킷 이름·백업용 API 키를 확인하세요 (docs/owner-05-ncp-server.md 5장)."
+    fi
+  else
+    warn "백업 설정(BACKUP_S3_BUCKET / 키)이 아직 없습니다. 매일 백업이 실패로 기록됩니다. docs/owner-05-ncp-server.md 5장을 보고 넣은 뒤 이 작업을 다시 실행하세요."
+  fi
+}
+
+harden_ssh() {
+  local conf=/etc/ssh/sshd_config.d/00-mengxiang15.conf
+  install -d -m 0755 /etc/ssh/sshd_config.d
+  cat > "$conf" <<'EOF'
+# mengxiang15: key-only SSH, no root login (set by server-bootstrap.sh harden).
+# "00-" so it wins over later drop-ins such as 50-cloud-init.conf (first value wins).
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+EOF
+  chmod 644 "$conf"
+  if ! grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' /etc/ssh/sshd_config; then
+    warn "sshd_config 에 Include 줄이 없어 본문도 수정합니다."
+    sed -i -E 's/^#?[[:space:]]*PermitRootLogin.*/PermitRootLogin no/; s/^#?[[:space:]]*PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+  fi
+  sshd -t || { rm -f "$conf"; die "sshd config test failed; nothing changed"; }
+  systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || systemctl restart ssh
+  local eff; eff="$(sshd -T 2>/dev/null | grep -Ei '^(permitrootlogin|passwordauthentication) ' | tr '\n' ' ')"
+  log "sshd effective: $eff"
+  case "$eff" in *"passwordauthentication no"*) ;; *) warn "비밀번호 로그인이 아직 켜져 있을 수 있습니다: $eff" ;; esac
+  # The root password itself is NOT locked: it stays usable on the NCP web
+  # console (emergency access) — only SSH login with it is off.
+}
+
+case "${1:-}" in
+  setup)
+    src="${2:?usage: server-bootstrap.sh setup <dir>}"
+    read_inputs "$src/inputs.env"
+    check_os
+    base_packages
+    install_docker
+    mount_data_disk
+    guard_docker_on_mount
+    setup_user
+    setup_firewall
+    setup_dirs_and_files "$src"
+    setup_env
+    setup_cron
+    check_backup_access
+    log "setup done. disk: $(df -h --output=avail "$DATA_DIR" | tail -1 | tr -d ' ') free in $DATA_DIR"
+    ;;
+  harden)
+    harden_ssh
+    ;;
+  *) sed -n '2,24p' "$0"; exit 1 ;;
+esac

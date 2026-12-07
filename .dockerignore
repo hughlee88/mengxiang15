@@ -16,17 +16,26 @@ coverage
 .idea
 .DS_Store
 
-# secrets — never bake into an image
+# secrets — never bake into an image (root and any subfolder)
 .env
 .env.*
+**/.env
+**/.env.*
 !.env.example
 *.pem
 *.key
+**/*.pem
+**/*.key
+**/id_rsa*
+**/id_ed25519*
+release.env
 
 # not part of the app image (demo/media is kept: build:scripts copies it to dist/demo-media for trial:demo)
 demo/*
 !demo/media
 storage
+data
+backups
 media
 index.html
 .nojekyll

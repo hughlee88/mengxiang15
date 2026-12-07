@@ -12,8 +12,12 @@
                         ├─ app       : Next.js (standalone, node server.js), 포트 3000 (내부망 전용, 외부 공개 금지)
                         ├─ worker    : 같은 이미지, node dist/worker.js — 알림 발송·15분 재알림·번역 (profile "worker")
                         └─ postgres  : PostgreSQL 16 (profile "db") — 아래 2장 결정
+                        데이터: /opt/mengxiang15/data (추가 블록 스토리지 100GB)
+                          ├─ storage/  사진·동영상·원본·비공개 서류 (STORAGE_DRIVER=local)
+                          └─ postgres/ DB 파일
                      │
-                     ├─> NCP Object Storage (S3 호환) : 사진·동영상 (버킷 A), DB 백업 (버킷 B, 비공개)
+                     ├─> NCP Object Storage (S3 호환, 비공개 백업 버킷) : 매일 DB 덤프 + storage/ 증분 사본
+                     │     (앱의 s3 저장 어댑터가 생기면(W5) 사진·동영상도 Object Storage로 옮긴다)
                      ├─> NCP SENS : 카카오 알림톡
                      └─> NCP Cloud Outbound Mailer : 이메일
 ```
@@ -23,7 +27,7 @@
 - DB는 표준 PostgreSQL 16. 옮길 때는 `pg_dump` → `pg_restore`.
 - 파일 저장은 S3 호환 API만 쓴다(엔드포인트·키는 환경변수). AWS S3, Cloudflare R2 등으로 바꿀 때 값만 바꾼다.
 - 알림(알림톡·이메일)은 앱 안에서 어댑터 뒤에 둔다. 공급자를 바꿔도 앱 로직은 그대로다.
-- 레지스트리 주소도 변수(`vars.REGISTRY`)다. NCP Container Registry 대신 다른 레지스트리를 써도 된다.
+- 이미지 레지스트리는 기본 GitHub Container Registry(`ghcr.io/hughlee88/mengxiang15`, 워크플로의 `GITHUB_TOKEN`으로 push). 변수 `vars.REGISTRY`로 NCP Container Registry 등으로 바꿀 수 있다.
 
 ## 2. 결정: 운영 DB는 "같은 서버의 PostgreSQL + 매일 외부 백업"으로 시작
 
@@ -62,7 +66,8 @@
 | 네트워크 송신(아웃바운드) 트래픽 | 동영상 시청량에 비례. 월 GB 추정 필요 | 공식 요금표 확인 필요 | |
 | Object Storage 저장 용량 | 사진·동영상 (원본 + 변환본), DB 백업 30일분 | 공식 요금표 확인 필요 | |
 | Object Storage 요청·전송 | GET/PUT 요청 수, 다운로드 트래픽 | 공식 요금표 확인 필요 | |
-| Container Registry | 이미지 저장 (Object Storage 요금으로 과금되는지 확인 필요) | 공식 요금표 확인 필요 | |
+| 추가 블록 스토리지 | 100GB SSD (`/opt/mengxiang15/data`: DB + 사진·동영상) | 공식 요금표 확인 필요 | |
+| 이미지 레지스트리 | GitHub Container Registry. 공개 패키지는 무료(비공개는 무료 용량 초과 시 과금 — GitHub 요금 정책 확인 필요) | 0원(공개 시) | |
 | SENS 알림톡 | 문의 1건당 3명(운영자·중개사·통역원) + 15분 재알림. 월 건수 추정 필요 | 공식 요금표 확인 필요 | |
 | SENS SMS (알림톡 실패 시 대체 발송, 선택) | | 공식 요금표 확인 필요 | |
 | Cloud Outbound Mailer | 문의 1건당 3통 수준 | 공식 요금표 확인 필요 | |
@@ -72,95 +77,88 @@
 | 도메인 | mengxiang15.com 연 1회 (월 환산) | 등록업체 요금 확인 필요 | |
 | **합계** | | | 목표: 월 20만~50만 원 |
 
-## 4. 서버 준비 (최초 1회)
+## 4. 서버 준비 (최초 1회) — 사람이 SSH 하지 않는다
 
-### 4.1 NCP에서 만들 것 (사업자 계정 또는 위임받은 서브 계정)
-1. VPC + Subnet(공인), Server 1대 (Ubuntu LTS), 공인 IP 연결
-2. ACG(방화벽) 인바운드
-   - 80/tcp, 443/tcp, 443/udp: 전체 허용
-   - 22/tcp: SSH. GitHub Actions 실행 서버 IP가 매번 바뀌어 IP로 좁히기 어렵다. **비밀번호 로그인 금지 + 키 전용 + 배포 전용 사용자**로 운영한다. (더 좁히려면 배포를 서버에서 pull하는 방식으로 바꿀 수 있다.)
-3. Object Storage 버킷 2개
-   - `<이름>-media`: 사진·동영상. 공개 읽기 범위는 앱 설계에 맞춘다(원본은 비공개 권장)
-   - `<이름>-db-backup`: **비공개**. DB 백업 전용
-4. Container Registry 1개 (예: `mengxiang15`)
-5. Sub Account 키 (docs/owner-02 참고)
-   - 서버용: 레지스트리 pull + 미디어 버킷 읽기/쓰기 + 백업 버킷 쓰기
-   - GitHub Actions용: 레지스트리 push만
+사업자용 클릭 안내: `docs/owner-05-ncp-server.md`. 순서: NCP 콘솔(VPC·ACG·서버·추가 디스크·백업 버킷·백업 키) → GitHub Secrets/Variables → 가비아 DNS → 워크플로 `Server bootstrap` → `Deploy` → `Admin create` → `Check ready`.
 
-### 4.2 서버 초기 설정
-```bash
-# (root) 시간대, 업데이트, Docker
-timedatectl set-timezone Asia/Seoul
-apt-get update && apt-get -y upgrade
-curl -fsSL https://get.docker.com | sh          # 또는 Docker 공식 apt 저장소 절차
+### 4.1 NCP에서 만들 것 (사업자 계정 또는 `dev-ops` 서브 계정)
+1. VPC + Public Subnet, Server 1대 (Ubuntu 22.04/24.04 LTS), 공인 IP, 반납 보호
+2. ACG 인바운드: 80/tcp, 443/tcp, 443/udp, 22/tcp 전체 허용. 22는 GitHub 러너 IP가 매번 달라 좁힐 수 없음 → 부트스트랩이 **키 전용 + root 로그인 금지**로 잠근다. 5432·3000은 열지 않는다.
+3. 추가 블록 스토리지 100GB SSD를 서버에 연결 (**부트스트랩 전에**)
+4. Object Storage 비공개 백업 버킷 1개 (`BACKUP_S3_BUCKET`), 서버 측 암호화 옵션이 있으면 켬
+5. 서브 계정 `backup-bot` (API 전용, Object Storage 권한만) Access Key
+- NCP Container Registry, `ci-deploy` 서브 계정은 **필요 없다**(GHCR 사용).
 
-# 배포 전용 사용자
-adduser --disabled-password --gecos "" deploy
-usermod -aG docker deploy
-install -d -o deploy -g deploy -m 750 /opt/mengxiang15
-install -d -o deploy -g deploy -m 700 /var/backups/mengxiang15
+### 4.2 서버 초기 설정: `.github/workflows/server-bootstrap.yml`
+수동 실행(`confirm` = `확인`). 러너 → SSH → `deploy/server-bootstrap.sh setup` (root, 멱등):
+- 시간대 Asia/Seoul, Docker Engine + compose plugin (Docker 공식 apt 저장소, 서명 키 지문 확인), ufw 22/80/443
+- **추가 디스크**: 이미 `m15data` 라벨이 있으면 그 디스크를, 없으면 "파티션·파일시스템 서명 없는 10GB 이상 디스크가 정확히 1개"일 때만 ext4로 포맷해 `/opt/mengxiang15/data`에 연결(fstab UUID, `nofail`). 여러 개면 건너뛰고 변수 `DATA_DISK`를 요구. 이미 파일이 있는 폴더 위에는 연결하지 않는다. 연결되면 `docker.service`에 `RequiresMountsFor`를 걸고 `.data-disk` 표시 파일을 남겨, 디스크가 없을 때 Docker/`deploy.sh`가 빈 DB로 뜨지 않게 한다.
+- 사용자 `deploy` (docker 그룹, 비밀번호 잠금, NOPASSWD sudo — docker 그룹이 이미 root와 같은 권한이라 실질 권한은 같고, root 로그인을 끈 뒤에도 부트스트랩을 다시 돌릴 수 있게 함), `authorized_keys`는 현재 배포 키 1개로 **교체**
+- `/opt/mengxiang15`에 배포 파일, `data/storage`(uid 1000 = 이미지의 node), `data/postgres`
+- `.env`가 없을 때만 `.env.example`로 생성: `POSTGRES_PASSWORD`·`IP_HASH_SECRET`을 **서버 안에서** `openssl rand`로 생성, `APP_ORIGIN=https://<DOMAIN>`, `NODE_ENV=production`, `STORAGE_DRIVER=local`, `EMAIL_DRIVER/KAKAO_DRIVER=none`, `TRIAL_MODE` 없음, `WORKER_CPUS`는 vCPU 수로 결정, 남은 `CHANGE_ME`는 빈 값. 이미 있으면 그대로 두고 백업 키·`ACME_EMAIL`만 갱신
+- `/etc/cron.d/mengxiang15-backup` (매일 04:10 KST, deploy 사용자), logrotate, 백업 버킷 접속 확인(`backup.sh check`)
 
-# SSH: 비밀번호 로그인 끄기
-sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
-systemctl reload ssh
-```
-`deploy` 사용자의 `~/.ssh/authorized_keys`에 **배포 전용** 공개키를 넣는다. 개인키는 GitHub 시크릿 `DEPLOY_SSH_KEY`에만 둔다.
+**배포 키를 GitHub에 넣는 방법 (결정)**
+- 러너에서 ed25519 키쌍을 만들고 공개키만 서버에 설치, 개인키는 `gh secret set DEPLOY_SSH_KEY`로 저장소 시크릿에 바로 저장(로그 출력 없음). 호스트 키도 `DEPLOY_KNOWN_HOSTS`로 저장(최초 접속 시 ssh-keyscan으로 받은 값 = TOFU, 지문은 실행 요약에 표시).
+- `GITHUB_TOKEN`은 시크릿을 쓸 수 없어, 사업자가 **1일 만료·이 저장소만·"Secrets: Read and write"만** 가진 fine-grained 토큰을 `BOOTSTRAP_GH_TOKEN`에 잠깐 넣고, 끝나면 시크릿과 토큰을 지운다.
+- 고려한 대안: (a) 사업자가 PC에서 키 생성 → 터미널 작업이라 비개발자에게 어렵고 개인키가 PC에 남음. 지원은 한다(`DEPLOY_SSH_KEY`를 먼저 넣으면 토큰 없이 그 키를 씀; 이때 `DEPLOY_KNOWN_HOSTS`는 실행 요약에 나온 줄을 직접 넣음). (b) 배포 때마다 root 비밀번호로 접속 → 영구 root 비밀번호가 GitHub에 남고 비밀번호 SSH를 끌 수 없음 → 기각.
+- **순서 안전장치**: 새 키로 deploy 접속 확인 → 시크릿 저장 성공 → 그 다음에만 `server-bootstrap.sh harden`(sshd drop-in `00-mengxiang15.conf`: `PermitRootLogin no`, `PasswordAuthentication no`, `sshd -t` 검사 후 reload) → 다시 deploy 접속 확인. 중간에 실패하면 root 로그인은 남겨 둔 채 멈추므로 재실행하면 된다. root 비밀번호 자체는 잠그지 않는다(NCP 웹 콘솔 비상 접속용).
+- 재실행: `DEPLOY_SSH_KEY`로 deploy 접속(sudo)되면 root 자격 없이 동작.
 
-### 4.3 환경 파일
-```bash
-sudo -iu deploy
-cd /opt/mengxiang15
-# 첫 배포 전에 deploy/ 파일을 한 번 복사해 둔다 (이후에는 deploy.yml이 자동 동기화)
-cp .env.example .env && chmod 600 .env
-vi .env          # 값 입력. 비밀값은 서버에서 직접 입력한다. 채팅·메일로 주고받지 않는다.
-docker login <registry-name>.kr.ncr.ntruss.com   # 서버용 서브 계정 키로 1회 로그인
-```
-- `DATABASE_URL`의 비밀번호에 특수문자가 있으면 URL 인코딩한다(`@`→`%40` 등). Docker Compose는 `.env` 값의 `$`를 변수로 해석하므로, 비밀값은 영문·숫자만으로 길게 만든다(`openssl rand -hex 24`).
+### 4.3 환경 파일 (`/opt/mengxiang15/.env`)
+- 부트스트랩이 만든다. 나중에 알림톡·메일 키(`NCP_*`, `*_DRIVER=ncp`)를 넣을 때는 개발 담당이 deploy 키로 접속해 수정하거나, 같은 방식(시크릿 → 워크플로)으로 넣는 작업을 추가한다.
+- `.env` 원본(특히 `POSTGRES_PASSWORD`, `IP_HASH_SECRET`)은 서버 고장 대비로 사업자 비밀번호 관리 도구에도 보관한다(개발 담당이 화면 공유로 옮김). `IP_HASH_SECRET`은 바꾸지 않는다.
+- Docker Compose는 `.env` 값의 `$`를 변수로 해석하므로 비밀값은 영문·숫자만(`openssl rand -hex`).
 
 ### 4.4 DNS
-- `mengxiang15.com` A 레코드 → 서버 공인 IP, `www` A 레코드(또는 CNAME) → 같은 IP
-- DNS가 반영되면 Caddy가 첫 요청 때 인증서를 자동 발급한다. 반영 전에는 발급이 실패하니 DNS 먼저.
+- 가비아 DNS: `@`, `www` A 레코드 → 서버 공인 IP (TTL 600). **DNS 먼저, 배포 나중.**
+- DNS가 반영되면 Caddy가 첫 요청 때 Let's Encrypt 인증서를 자동 발급·갱신한다. 반영 전에는 발급이 실패하고 Caddy가 알아서 다시 시도한다.
 
-### 4.5 백업 cron
-```bash
-sudo -iu deploy crontab -e
-# 매일 04:10 (서버 시간대 Asia/Seoul)
-10 4 * * * /opt/mengxiang15/backup.sh >> /opt/mengxiang15/backup.log 2>&1
-# (W4 이후 권장) 6시간마다 추가
-# 10 */6 * * * /opt/mengxiang15/backup.sh >> /opt/mengxiang15/backup.log 2>&1
-```
-- 30일 지난 백업은 스크립트가 지운다(`BACKUP_RETENTION_DAYS`).
-- 백업 실패 알림을 받으려면 `.env`의 `BACKUP_ALERT_WEBHOOK`을 설정한다.
-- 백업 목록: `./backup.sh list`. 복구 절차: `restore.md`.
+### 4.5 백업 (`backup.sh`, cron 04:10 KST)
+- DB: `pg_dump -Fc` → `s3://<버킷>/db/YYYY/MM/`, sha256 첨부, 30일 지난 것 삭제, 로컬 3개 보관
+- 파일: `data/storage` → `s3://<버킷>/storage/current/` 증분 `aws s3 sync`. 서버에서 지워진 파일은 먼저 `storage/deleted/YYYYMMDD/`로 옮겨 30일 보관 후 삭제(실수 삭제 복구 + 지운 개인정보가 영원히 남지 않음). 미디어 파일은 한 번 쓰고 바꾸지 않는(키가 매번 새로움) 구조라 덮어쓰기 버전은 따로 남기지 않는다.
+- `private/`(계약서 사본 등 비공개 서류)도 포함된다 → 백업 버킷은 반드시 비공개, 키는 `backup-bot`(Object Storage 전용), 버킷 서버 측 암호화가 제공되면 켠다(확인 필요). 클라이언트 측 암호화는 하지 않는다(복구 단순성 우선, 필요 시 재검토).
+- 결과 확인: 워크플로 `Check ready`의 "Latest backup results"(`backup OK`, `storage backup OK`). 실패 알림은 `.env`의 `BACKUP_ALERT_WEBHOOK`.
+- 수동: `./backup.sh`, `./backup.sh db`, `./backup.sh storage`, `./backup.sh check`, `./backup.sh list`. 복구: `restore.md`.
+- (W4 이후 권장) 6시간마다: `/etc/cron.d/mengxiang15-backup`에 줄 추가.
 
 ### 4.6 Cloud DB for PostgreSQL로 옮길 때
 1. Cloud DB(PostgreSQL 16, 같은 VPC) 생성, 앱용 DB·사용자 생성
 2. 점검 공지 → `docker compose ... stop app worker`
-3. `./backup.sh` 로 최신 덤프 생성 → `restore.md` 4장 절차로 새 DB에 복원
+3. `./backup.sh db` 로 최신 덤프 생성 → `restore.md` 4장 절차로 새 DB에 복원
 4. `.env`: `DATABASE_URL`을 Cloud DB 사설 엔드포인트로 변경, `COMPOSE_PROFILES`에서 `db` 제거
-5. `./deploy.sh deploy <현재 태그>` → 정상 확인 후 로컬 postgres 볼륨은 일정 기간 보관 후 삭제
+5. `./deploy.sh deploy <현재 태그>` → 정상 확인 후 `data/postgres`는 일정 기간 보관 후 삭제
 
 ## 5. 배포 (main 반영 시 자동)
 
-흐름: `main` push → **CI(lint·typecheck·test·build)** 통과 → 이미지 빌드 → 레지스트리에 `<git sha 12자리>` 태그로 push → SSH로 서버 접속 → `deploy.sh deploy <tag>`
-- `deploy.sh`는 ① 이미지 pull ② DB 마이그레이션(`prisma migrate deploy`) ③ `docker compose up -d` ④ 헬스체크(`/api/health`) 순서로 진행한다.
-- 헬스체크가 실패하면 **이전 태그로 자동 복귀**한다.
+흐름: `main` push → **CI(lint·typecheck·test·build)** 통과 → 이미지 빌드 → `ghcr.io/hughlee88/mengxiang15:<git sha 12자리>` push(`GITHUB_TOKEN`, `packages: write`) → SSH(deploy 키) → `deploy.sh deploy <tag>` → `https://<DOMAIN>/api/health` 확인(경고만)
+- 서버의 이미지 pull: 워크플로가 그 실행의 `GITHUB_TOKEN`(`packages: read`, 실행이 끝나면 만료) 또는 `GHCR_READ_TOKEN`을 SSH 표준입력으로 넘기고, `deploy.sh`가 임시 `DOCKER_CONFIG`에 로그인한 뒤 끝나면 지운다. 서버에 레지스트리 자격이 남지 않는다. 패키지를 Public으로 바꾸면 로그인 없이도 받는다(공개 저장소라 이미지 공개는 문제없음, 이미지에 비밀값 없음 — `.dockerignore`가 `.env*`, `*.pem`, `*.key`, `storage`, `data` 등 제외).
+- `deploy.sh`는 ① 이미지 pull ② DB 마이그레이션(`prisma migrate deploy`) ③ `docker compose up -d` ④ 헬스체크(`/api/health`) 순서로 진행한다. 헬스체크가 실패하면 **이전 태그로 자동 복귀**한다.
+- `release.env`에 `APP_TAG`와 `APP_IMAGE`를 같이 기록한다(.env의 `APP_IMAGE`보다 우선).
 - 서버가 준비되기 전에는 동작하지 않는다. 저장소 변수 `DEPLOY_ENABLED`를 `true`로 바꿔야 켜진다.
+- 첫 운영자 계정: 워크플로 `Admin create` (시크릿 `ADMIN_EMAIL`·`ADMIN_NAME`·`ADMIN_PHONE`·`ADMIN_INITIAL_PASSWORD` → SSH 표준입력 → 컨테이너 표준입력, `deploy.sh admin-create`). 공개 저장소라 실행 입력칸 대신 시크릿을 쓴다(로그에서 `***`로 가려짐). 생성 후 시크릿 삭제.
+- 점검: 워크플로 `Check ready` (`deploy.sh status`, 디스크, 백업 결과, `node dist/check-ready.js`, 선택: 즉시 백업).
+- **공개 저장소 주의**: Actions 로그는 누구나 본다. 워크플로·스크립트는 비밀값·개인정보를 출력하지 않는다. 배포 실패 시 `deploy.sh`가 새 컨테이너의 앱 로그 마지막 80줄을 출력하는데, 앱 로그에 개인정보를 남기지 않는 것이 전제다(`docs/ops-checklist.md` 6장 샘플 검사).
 
 GitHub 설정 (Settings → Secrets and variables → Actions)
 
-| 종류 | 이름 | 값 |
-|---|---|---|
-| Variable | `DEPLOY_ENABLED` | `true` (서버 준비 후) |
-| Variable | `REGISTRY` | `<registry-name>.kr.ncr.ntruss.com` (형식은 NCP 콘솔에서 확인 필요) |
-| Variable | `IMAGE_NAME` | (선택) 기본 `mengxiang15` |
-| Variable | `DEPLOY_PORT`, `DEPLOY_PATH` | (선택) 기본 `22`, `/opt/mengxiang15` |
-| Secret | `REGISTRY_USERNAME`, `REGISTRY_PASSWORD` | GitHub용 서브 계정 Access Key / Secret Key |
-| Secret | `DEPLOY_HOST`, `DEPLOY_USER` | 서버 공인 IP, `deploy` |
-| Secret | `DEPLOY_SSH_KEY` | 배포 전용 개인키 |
-| Secret | `DEPLOY_KNOWN_HOSTS` | `ssh-keyscan -t ed25519 <서버IP>` 결과 (서버 콘솔에서 지문 대조) |
+| 종류 | 이름 | 값 | 비고 |
+|---|---|---|---|
+| Secret | `SERVER_HOST` | 서버 공인 IP | 상시 |
+| Secret | `SERVER_ROOT_PASSWORD` (또는 `SERVER_ROOT_KEY`) | NCP "관리자 비밀번호 확인" 값 (또는 root 로그인 가능한 개인키) | 부트스트랩 후 삭제 |
+| Secret | `BOOTSTRAP_GH_TOKEN` | fine-grained PAT: 이 저장소만, Secrets read/write, 1일 | 부트스트랩 후 삭제 + 토큰 삭제 |
+| Secret | `BACKUP_S3_ACCESS_KEY_ID`, `BACKUP_S3_SECRET_ACCESS_KEY` | `backup-bot` 키 | 부트스트랩이 서버 `.env`로 옮김, 이후 삭제 가능 |
+| Secret | `DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS` | (부트스트랩이 자동 저장) | 상시 |
+| Secret | `ADMIN_EMAIL`, `ADMIN_NAME`, `ADMIN_PHONE`(선택), `ADMIN_INITIAL_PASSWORD` | 첫 운영자 | `Admin create` 후 삭제 |
+| Secret | `GHCR_READ_TOKEN` | (선택) read:packages 토큰 — 보통 불필요 | |
+| Variable | `ACME_EMAIL` | 인증서 알림용 회사 메일 | 부트스트랩 필수 |
+| Variable | `BACKUP_S3_BUCKET` | 백업 버킷 이름 | |
+| Variable | `DEPLOY_ENABLED` | `true` (부트스트랩 후) | |
+| Variable | (선택) `DOMAIN`, `DATA_DISK`, `REGISTRY`, `IMAGE_NAME`, `DEPLOY_USER`, `DEPLOY_PORT`, `DEPLOY_PATH` | 기본 `mengxiang15.com`, 자동, `ghcr.io/<owner>`, `mengxiang15`, `deploy`, `22`, `/opt/mengxiang15` | |
 
-`production` 환경(Environment)을 만들고 시크릿을 거기에 두면, 필요 시 "승인 후 배포"를 켤 수 있다.
+- 다른 레지스트리(`vars.REGISTRY`, 예: NCP Container Registry)를 쓰면 push용 `REGISTRY_USERNAME`/`REGISTRY_PASSWORD`, 서버 pull용 `REGISTRY_PULL_USERNAME`/`REGISTRY_PULL_PASSWORD` 시크릿을 넣는다.
+- 예전 이름 `DEPLOY_HOST`도 `SERVER_HOST` 대신 읽는다. `DEPLOY_USER` 시크릿은 더 이상 쓰지 않는다(변수로 바뀜).
+- 모든 서버 작업 워크플로는 `concurrency: deploy-production`을 공유해 동시에 돌지 않는다. `production` 환경(Environment)은 첫 실행 때 자동 생성되며, 필요 시 "승인 후 배포"를 켤 수 있다.
 
 GitHub Pages(데모)는 이 워크플로와 무관하다. Pages는 기존처럼 main 브랜치 루트에서 배포된다.
 
@@ -170,7 +168,7 @@ GitHub Pages(데모)는 이 워크플로와 무관하다. Pages는 기존처럼 
 
 1. **자동**: 새 버전이 헬스체크에 실패하면 `deploy.sh`가 바로 이전 태그로 되돌린다.
 2. **GitHub에서**: Actions → Deploy → Run workflow → `action: rollback` (tag 비우면 직전 버전, 특정 버전은 tag에 SHA 입력). `redeploy`는 지정 태그를 그대로 다시 배포한다.
-3. **서버에서 직접**:
+3. **서버에서 직접** (개발 담당, deploy 키로 접속):
    ```bash
    cd /opt/mengxiang15
    ./deploy.sh status      # 현재/직전 태그
@@ -269,11 +267,15 @@ GitHub Pages(데모)는 이 워크플로와 무관하다. Pages는 기존처럼 
 | 파일 | 역할 |
 |---|---|
 | `../Dockerfile` | 멀티 스테이지 빌드, Node 22, Next.js standalone + `dist/worker.js`, ffmpeg·heif-convert·한중 글꼴·PostgreSQL 16 클라이언트(pg_dump) 포함, non-root(node) 실행 |
-| `docker-compose.yml` | app / worker(profile worker, CPU·메모리 한도) / caddy / postgres(profile db), 미디어 임시 볼륨 |
+| `docker-compose.yml` | app / worker(profile worker, CPU·메모리 한도) / caddy / postgres(profile db), `./data/storage`·`./data/postgres` 바인드 마운트, 미디어 임시 볼륨 |
 | `Caddyfile` | HTTPS 자동, www → 기본 도메인, 보안 헤더, 업로드 크기·시간, 접속 로그 |
 | `.env.example` | 서버 `.env` 견본 (값은 서버에서만 입력) |
-| `deploy.sh` | 서버에서 배포·롤백·상태 확인 |
-| `backup.sh` | 매일 pg_dump → Object Storage, 30일 보관 |
-| `restore.md` | 복구 절차 (한국어) |
+| `deploy.sh` | 서버에서 배포·롤백·상태 확인, `check-ready`, `admin-create`(표준입력) |
+| `backup.sh` | 매일 pg_dump + `data/storage` 증분 동기화 → Object Storage, 30일 보관 |
+| `server-bootstrap.sh` | 서버 초기 설정(멱등)·SSH 잠금. 워크플로가 root로 실행 |
+| `restore.md` | 복구 절차 (한국어, DB·파일) |
 | `../.github/workflows/ci.yml` | PR·main: lint, typecheck, test, build, build:worker, Docker 빌드 확인 |
-| `../.github/workflows/deploy.yml` | main 반영 시 배포(DEPLOY_ENABLED일 때만), 수동 재배포·롤백 |
+| `../.github/workflows/deploy.yml` | main 반영 시 GHCR push + 배포(DEPLOY_ENABLED일 때만), 수동 재배포·롤백 |
+| `../.github/workflows/server-bootstrap.yml` | 서버 초기 설정 (수동, `확인` 입력) |
+| `../.github/workflows/admin-create.yml` | 첫 운영자 계정 (수동, 시크릿 입력) |
+| `../.github/workflows/check-ready.yml` | 운영 상태·백업 결과·준비 점검 (수동) |

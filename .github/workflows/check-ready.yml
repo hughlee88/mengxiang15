@@ -1,0 +1,83 @@
+name: Check ready (운영 상태 점검)
+
+# Prints the production readiness report (node dist/check-ready.js in the app
+# container), the deployed version, container state, disk space and the latest
+# backup results — so nobody has to SSH in. Optionally runs a backup now.
+# Public repository: the report contains no secrets or customer data
+# (settings names, counts, OK/fail lines only).
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_backup:
+        description: "지금 백업도 한 번 실행 (DB + 사진·동영상)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: production
+    env:
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/mengxiang15' }}
+    steps:
+      - name: Set up SSH
+        env:
+          HOST: ${{ secrets.SERVER_HOST || secrets.DEPLOY_HOST }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          USER_NAME: ${{ vars.DEPLOY_USER || 'deploy' }}
+          PORT: ${{ vars.DEPLOY_PORT || '22' }}
+        run: |
+          set -euo pipefail
+          for v in HOST SSH_KEY KNOWN_HOSTS; do
+            [ -n "${!v}" ] || { echo "::error::missing secret for $v — run 'Server bootstrap' first"; exit 1; }
+          done
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF2
+          Host server
+            HostName ${HOST}
+            User ${USER_NAME}
+            Port ${PORT}
+            IdentityFile ~/.ssh/id_deploy
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            BatchMode yes
+            ConnectTimeout 20
+            ServerAliveInterval 20
+          EOF2
+
+      - name: Version and containers
+        run: ssh server "${DEPLOY_PATH}/deploy.sh status"
+
+      - name: Disk space
+        run: |
+          ssh server "df -h / ${DEPLOY_PATH}/data | uniq; echo; findmnt -no SOURCE,TARGET ${DEPLOY_PATH}/data || echo 'data - on the root disk (no extra block storage mounted)'"
+
+      - name: Backup now
+        if: inputs.run_backup
+        run: ssh server "${DEPLOY_PATH}/backup.sh"
+
+      - name: Latest backup results
+        run: |
+          ssh server "grep -hE 'backup OK|storage backup OK|ERROR' ${DEPLOY_PATH}/backup.log 2>/dev/null | tail -n 8 || true" \
+            | tee /tmp/backup-status.txt
+          [ -s /tmp/backup-status.txt ] || echo "::warning::아직 백업 기록이 없습니다 (매일 04:10 실행, 또는 run_backup 을 켜고 실행)."
+          if tail -n 2 /tmp/backup-status.txt | grep -q ERROR; then echo "::warning::최근 백업에 오류가 있습니다."; fi
+
+      - name: Readiness report
+        run: ssh server "${DEPLOY_PATH}/deploy.sh check-ready"
+
+      - name: Clean up key
+        if: always()
+        run: rm -f ~/.ssh/id_deploy
