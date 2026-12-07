@@ -13,7 +13,7 @@
     "check:ready": "tsx scripts/check-ready.ts",
     "trial:demo": "tsx scripts/trial-demo.ts",
     "lint": "eslint",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "db:generate": "prisma generate",
