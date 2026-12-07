@@ -10,6 +10,8 @@
 #   ./deploy.sh check-ready    readiness report (node dist/check-ready.js in the app container)
 #   ./deploy.sh admin-create   create the first ADMIN; reads 4 lines from stdin:
 #                              email, name, phone (may be empty), password  (used by admin-create.yml)
+#   ./deploy.sh sample-import  register sample listings; reads a .tar.gz (manifest.json + media) from stdin
+#                              (used by sample-listings.yml). SAMPLE_REPLACE=1 recreates existing ones.
 #
 # Optional environment (set by .github/workflows/deploy.yml):
 #   APP_IMAGE=<registry/name>  image repository; stored in release.env next to APP_TAG
@@ -179,6 +181,13 @@ cmd_admin_create() {
     exec node dist/admin-create.js'
 }
 
+cmd_sample_import() {
+  # The package streams through stdin into the app container's disk-backed tmp dir, then is removed.
+  docker exec -i -e SAMPLE_REPLACE="${SAMPLE_REPLACE:-}" "$(app_cid)" sh -c '
+    set -e; d=$(mktemp -d /var/tmp/m15media/samples.XXXXXX); trap "rm -rf \"$d\"" EXIT
+    tar -xzf - -C "$d"; node dist/sample-listings.js "$d"'
+}
+
 case "${1:-}" in
   deploy)   shift; cmd_deploy "$@" ;;
   rollback) shift; cmd_rollback "$@" ;;
@@ -186,5 +195,6 @@ case "${1:-}" in
   history)  tail -n 20 "$STATE_DIR/history" ;;
   check-ready)  cmd_check_ready ;;
   admin-create) cmd_admin_create ;;
+  sample-import) cmd_sample_import ;;
   *) sed -n '2,27p' "$0"; exit 1 ;;
 esac

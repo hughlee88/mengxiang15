@@ -1,0 +1,102 @@
+name: Sample listings (샘플 매물 등록)
+
+# Registers the sample listings in samples/sample-package.tar.gz.enc on the server
+# (deploy.sh sample-import → node dist/sample-listings.js). The package is encrypted
+# because this repository is public: photos and the manifest only exist in plain
+# form inside this job and inside the app container while importing.
+#
+# Secret SAMPLE_PACKAGE_KEY: passphrase for the package (openssl aes-256-cbc, pbkdf2).
+# Needs the first ADMIN (Admin create) and a deployed app.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "샘플 매물을 등록하려면 yes 라고 입력하세요"
+        required: true
+        default: ""
+      replace:
+        description: "이미 있는 샘플 매물을 지우고 다시 만들기 (번호가 새로 바뀜)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sample-import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    env:
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/mengxiang15' }}
+    steps:
+      - name: Check confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          c="$(printf '%s' "$CONFIRM" | tr -d '[:space:]')"
+          if [ "${c,,}" != "yes" ] && [ "$c" != "확인" ]; then
+            echo "::error::실행하지 않았습니다. confirm 칸에 yes 라고 입력해야 합니다."; exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - name: Decrypt package
+        env:
+          KEY: ${{ secrets.SAMPLE_PACKAGE_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$KEY" ] || { echo "::error::secret SAMPLE_PACKAGE_KEY 가 없습니다."; exit 1; }
+          umask 077
+          printf '%s' "$KEY" > "$RUNNER_TEMP/k"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass "file:$RUNNER_TEMP/k" \
+            -in samples/sample-package.tar.gz.enc -out "$RUNNER_TEMP/pkg.tar.gz" \
+            || { rm -f "$RUNNER_TEMP/k"; echo "::error::복호화 실패: SAMPLE_PACKAGE_KEY 값을 확인하세요."; exit 1; }
+          rm -f "$RUNNER_TEMP/k"
+          tar -tzf "$RUNNER_TEMP/pkg.tar.gz" | grep -qx 'manifest.json' || { echo "::error::manifest.json 이 없습니다."; exit 1; }
+          echo "package: $(tar -tzf "$RUNNER_TEMP/pkg.tar.gz" | wc -l) files"
+
+      - name: Set up SSH
+        env:
+          HOST: ${{ secrets.SERVER_HOST || secrets.DEPLOY_HOST }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          USER_NAME: ${{ vars.DEPLOY_USER || 'deploy' }}
+          PORT: ${{ vars.DEPLOY_PORT || '22' }}
+        run: |
+          set -euo pipefail
+          for v in HOST SSH_KEY KNOWN_HOSTS; do
+            [ -n "${!v}" ] || { echo "::error::missing secret for $v — run 'Server bootstrap' first"; exit 1; }
+          done
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF2
+          Host server
+            HostName ${HOST}
+            User ${USER_NAME}
+            Port ${PORT}
+            IdentityFile ~/.ssh/id_deploy
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            BatchMode yes
+            ConnectTimeout 20
+          EOF2
+
+      - name: Import on server
+        env:
+          REPLACE: ${{ inputs.replace && '1' || '' }}
+          DOMAIN: ${{ vars.DOMAIN || 'mengxiang15.com' }}
+        run: |
+          set -euo pipefail
+          ssh server "SAMPLE_REPLACE=${REPLACE} ${DEPLOY_PATH}/deploy.sh sample-import" < "$RUNNER_TEMP/pkg.tar.gz"
+          echo "### 샘플 매물 등록 완료 — https://${DOMAIN} 월세 탭에서 확인하세요." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up
+        if: always()
+        run: rm -f ~/.ssh/id_deploy "$RUNNER_TEMP/pkg.tar.gz" "$RUNNER_TEMP/k"

@@ -48,3 +48,6 @@ playwright-report
 Dockerfile
 .dockerignore
 npm-debug.log*
+
+# encrypted sample listing package (imported by .github/workflows/sample-listings.yml, not needed in the image)
+samples
