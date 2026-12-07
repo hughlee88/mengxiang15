@@ -19,6 +19,9 @@
 #   SSH_PORT           default 22
 #   DATA_DISK          optional block device to use for /opt/mengxiang15/data (e.g. /dev/vdb);
 #                      empty = auto-detect exactly one blank extra disk
+#   DATA_DISK_WIPE     optional, one-time: the device name typed by the owner (e.g. /dev/vdb) to
+#                      erase a NEW extra disk that the provider delivered with partitions on it.
+#                      Refused for the root disk, a mounted/swap disk, or one that holds our data.
 #   BACKUP_S3_BUCKET, BACKUP_S3_ACCESS_KEY_ID, BACKUP_S3_SECRET_ACCESS_KEY   optional
 set -Eeuo pipefail
 umask 077
@@ -167,6 +170,44 @@ fs_is_empty() {
   return $rc
 }
 
+# wipe_new_disk DEV — owner-confirmed erase of a new extra disk (see DATA_DISK_WIPE).
+wipe_new_disk() {
+  local d="$1" p t tmp entries
+  [[ "$d" =~ ^/dev/(vd|sd|xvd)[a-z]+$|^/dev/nvme[0-9]+n[0-9]+$ ]] || die "DATA_DISK_WIPE=$d 형식 오류 (예: /dev/vdb)"
+  [ -b "$d" ] && [ "$(lsblk -dno TYPE "$d")" = disk ] || die "DATA_DISK_WIPE=$d 는 디스크가 아닙니다."
+  if mountpoint -q "$DATA_DIR" && [ "$(lsblk -no PKNAME "$(findmnt -no SOURCE "$DATA_DIR")" 2>/dev/null)" = "${d#/dev/}" ]; then
+    log "DATA_DISK_WIPE=$d: already our data disk — nothing erased"; return 0
+  fi
+  [ -z "$(lsblk -nro MOUNTPOINT "$d" | tr -d '[:space:]')" ] || die "DATA_DISK_WIPE=$d 는 사용 중(마운트됨)입니다. 지우지 않았습니다."
+  if swapon --noheadings --show=NAME | grep -q "^$d"; then die "DATA_DISK_WIPE=$d 는 swap 으로 사용 중입니다."; fi
+  for p in $(lsblk -nrpo NAME "$d"); do
+    if [ "$(blkid -p -s LABEL -o value "$p" 2>/dev/null || true)" = "$DATA_LABEL" ]; then
+      die "DATA_DISK_WIPE=$d 에 서비스 데이터 디스크 표시($DATA_LABEL)가 있습니다. 지우지 않았습니다."
+    fi
+  done
+  for p in $(lsblk -nrpo NAME "$d"); do
+    t="$(blkid -s TYPE -o value "$p" 2>/dev/null || true)"
+    case "$t" in ext2|ext3|ext4|xfs) ;; *) continue ;; esac
+    tmp="$(mktemp -d)"
+    if mount -o ro -t "$t" "$p" "$tmp" 2>/dev/null; then
+      entries="$(find "$tmp" -mindepth 1 -maxdepth 1 -printf '%f ' 2>/dev/null | head -c 300 || true)"
+      log "  $p ($t) top-level: ${entries:-<empty>}"
+      if [ -e "$tmp/postgres/PG_VERSION" ] || [ -d "$tmp/storage" ] || [ -e "$tmp/PG_VERSION" ]; then
+        umount "$tmp"; rmdir "$tmp"
+        die "DATA_DISK_WIPE=$d 의 $p 에 서비스 데이터(DB·사진 폴더)가 있습니다. 지우지 않았습니다."
+      fi
+      umount "$tmp"
+    fi
+    rmdir "$tmp"
+  done
+  log "erasing $d (owner confirmed with DATA_DISK_WIPE) and formatting as ext4 (label $DATA_LABEL)"
+  for p in $(lsblk -nrpo NAME "$d" | tail -n +2 | sort -r); do wipefs -a -q "$p"; done
+  wipefs -a -q "$d"
+  udevadm settle 2>/dev/null || true
+  mkfs.ext4 -q -F -L "$DATA_LABEL" -m 1 "$d"
+  udevadm settle 2>/dev/null || true
+}
+
 mount_data_disk() {
   install -d -m 0755 "$APP_DIR"
   if mountpoint -q "$DATA_DIR"; then
@@ -176,7 +217,10 @@ mount_data_disk() {
   # Device list for the run log (names/sizes/filesystem types only — nothing secret).
   log "block devices:"; lsblk -pno NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT | sed 's/^/    /'
   local dev="" fstype="ext4" want; want="$(inp DATA_DISK)"
+  local wipe; wipe="$(inp DATA_DISK_WIPE)"
+  if [ -n "$wipe" ]; then wipe_new_disk "$wipe"; fi
   local labeled; labeled="$(blkid -L "$DATA_LABEL" 2>/dev/null || true)"
+  if [ -z "$labeled" ] && [ -n "$wipe" ] && [ "$(blkid -p -s LABEL -o value "$wipe" 2>/dev/null || true)" = "$DATA_LABEL" ]; then labeled="$wipe"; fi
   if [ -n "$labeled" ]; then
     dev="$labeled"; fstype="$(blkid -s TYPE -o value "$dev")"; log "found existing data disk (label $DATA_LABEL): $dev"
   else
@@ -215,7 +259,7 @@ mount_data_disk() {
           *) log "  skip $d: partition $parts type '${t:-none}'" ;;
         esac
       else
-        log "  skip $d: several partitions"
+        log "  skip $d: several partitions (새 디스크라면 Server bootstrap 실행 때 wipe_disk 칸에 $d 입력)"
       fi
     done
     local total=$(( ${#blank[@]} + ${#reuse[@]} ))

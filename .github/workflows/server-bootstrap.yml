@@ -35,6 +35,10 @@ on:
         description: "서버 초기 설정을 실행하려면 확인 이라고 입력하세요"
         required: true
         default: ""
+      wipe_disk:
+        description: "(필요할 때만) 새로 붙인 추가 디스크를 지우고 데이터 디스크로 준비. 지울 장치 이름 입력 (예: /dev/vdb). 평소에는 비워 두세요"
+        required: false
+        default: ""
       harden_ssh:
         description: "deploy 키 확인 후 root 로그인·비밀번호 로그인 끄기 (권장)"
         type: boolean
@@ -79,6 +83,7 @@ jobs:
           ACME_EMAIL: ${{ vars.ACME_EMAIL }}
           DOMAIN: ${{ vars.DOMAIN || 'mengxiang15.com' }}
           DATA_DISK: ${{ vars.DATA_DISK }}
+          DATA_DISK_WIPE: ${{ inputs.wipe_disk }}
           PORT: ${{ vars.DEPLOY_PORT || '22' }}
           REGISTRY_VAR: ${{ vars.REGISTRY }}
           IMAGE_NAME: ${{ vars.IMAGE_NAME || 'mengxiang15' }}
@@ -99,7 +104,7 @@ jobs:
           else
             image="${REGISTRY_VAR%/}/${IMAGE_NAME}"
           fi
-          for v in BACKUP_S3_ACCESS_KEY_ID BACKUP_S3_SECRET_ACCESS_KEY BACKUP_S3_BUCKET ACME_EMAIL DATA_DISK; do
+          for v in BACKUP_S3_ACCESS_KEY_ID BACKUP_S3_SECRET_ACCESS_KEY BACKUP_S3_BUCKET ACME_EMAIL DATA_DISK DATA_DISK_WIPE; do
             case "${!v}" in *$'\n'*|*$'\r'*) fail "$v 값에 줄바꿈이 있습니다." ;; esac
           done
 
@@ -176,6 +181,7 @@ jobs:
               printf 'ACME_EMAIL=%s\n' "$ACME_EMAIL"
               printf 'SSH_PORT=%s\n' "$PORT"
               printf 'DATA_DISK=%s\n' "$DATA_DISK"
+              printf 'DATA_DISK_WIPE=%s\n' "$DATA_DISK_WIPE"
               printf 'BACKUP_S3_BUCKET=%s\n' "$BACKUP_S3_BUCKET"
               printf 'BACKUP_S3_ACCESS_KEY_ID=%s\n' "$BACKUP_S3_ACCESS_KEY_ID"
               printf 'BACKUP_S3_SECRET_ACCESS_KEY=%s\n' "$BACKUP_S3_SECRET_ACCESS_KEY"

@@ -16,8 +16,13 @@
   - 백업 버킷 AccessDenied → backup-bot 서브 계정에 Object Storage 정책 필요(사업자).
   - 추가 디스크 미인식 → 초기 설정이 디스크 목록을 기록하고, 미리 포맷된 빈 디스크(ext4/xfs)도 포맷 없이 쓰도록 보완. 빈 골격 폴더 위에도 연결 가능하게 함.
 
+- 2차 실행: 백업 버킷 접속 성공(backup-bot 정책을 NCP_OBJECT_STORAGE_MANAGER 하나로 정리).
+- 추가 디스크 /dev/vdb(100G)에 NCP가 파티션 2개(1M + 10G ext4)를 만들어 둔 상태였다. 자동 포맷 대상이 아니라 건너뜀.
+  → Server bootstrap에 `wipe_disk` 입력칸 추가: 사업자가 장치 이름을 직접 적을 때만 지운다.
+  → 루트·마운트·swap 디스크, m15data 표시 디스크, 우리 데이터(storage/, PG_VERSION)가 있는 디스크는 거부한다. loop 장치로 시험함(파티션이 있는 경우는 이 환경에서 재현 불가).
+
 ### 나에게 받을 것
-- backup-bot 정책 추가 후 Server bootstrap 재실행 결과.
+- Server bootstrap 3차 실행(wipe_disk=/dev/vdb) 결과.
 
 ## 2026-12-07 · 작업 단위 9: 서버 확보 전 시험 운영 준비 + 오픈 리허설
 
