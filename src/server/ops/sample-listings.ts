@@ -6,7 +6,7 @@
  * Every title carries "[샘플]" / "【样例】" so nobody mistakes assumed values for confirmed ones.
  *
  * - Needs the first ADMIN (approvals are recorded as that ADMIN).
- * - Office: manifest.officeId (existing office) or a fixed "[샘플] 제휴 공인중개사사무소" (id sample_office).
+ * - Office: manifest.officeId or manifest.officeName (an existing ACTIVE office, name compared without spaces) or a fixed "[샘플] 제휴 공인중개사사무소" (id sample_office).
  * - Idempotent: fixed ids sample_<key>. An existing listing is skipped unless replace=true (then it is deleted with
  *   its media rows/i18n and created again — it gets a new listing number).
  */
@@ -42,7 +42,7 @@ export interface SampleListing {
   legal: Record<string, string | number | boolean | null>;
   media: { cat: MediaCategory; file: string }[];
 }
-export interface SampleManifest { officeId?: string; listings: SampleListing[] }
+export interface SampleManifest { officeId?: string; officeName?: string; listings: SampleListing[] }
 export interface SampleResult { created: string[]; skipped: string[]; replaced: string[] }
 
 function legalData(l: SampleListing["legal"]): Omit<Prisma.ListingUncheckedCreateInput, "sec" | "officeId" | "createdBy" | "listingNo"> {
@@ -91,7 +91,17 @@ export async function importSampleListings(db: Db, opts: { dir: string; replace?
   const res: SampleResult = { created: [], skipped: [], replaced: [] };
 
   let officeId = man.officeId ?? OFFICE_ID;
-  if (man.officeId) {
+  if (!man.officeId && man.officeName?.trim()) {
+    const want = man.officeName.replace(/\s+/g, "");
+    const all = await db.brokerOffice.findMany({ where: { active: true }, select: { id: true, name: true } });
+    const norm = (n: string) => n.replace(/\s+/g, "");
+    let hit = all.filter((o) => norm(o.name) === want);
+    // "제주도프로공인중개사" also finds "제주도프로공인중개사사무소" — only when exactly one office starts with it
+    if (!hit.length) hit = all.filter((o) => norm(o.name).startsWith(want));
+    if (hit.length !== 1) throw new ApiError(400, "SAMPLE_OFFICE", hit.length ? "지정한 이름의 사무소가 여러 개입니다. officeId 로 지정하세요." : "지정한 이름의 사무소(사용 중)가 없습니다. 관리자 화면의 사무소 이름을 확인하세요.");
+    officeId = hit[0]!.id;
+    log("게시 사무소: 등록된 사무소로 지정");
+  } else if (man.officeId) {
     if (!(await db.brokerOffice.findUnique({ where: { id: man.officeId }, select: { id: true } }))) throw new ApiError(400, "SAMPLE_OFFICE", `사무소 ${man.officeId} 가 없습니다.`);
   } else if (!(await db.brokerOffice.findUnique({ where: { id: OFFICE_ID }, select: { id: true } }))) {
     await db.brokerOffice.create({ data: { id: OFFICE_ID, name: "[샘플] 제휴 공인중개사사무소", addr: "제주시 (확인 중)", tel: "", regNo: "확인 중", brokerName: "확인 중" } });
@@ -155,6 +165,14 @@ export async function importSampleListings(db: Db, opts: { dir: string; replace?
     }
     await writeAudit(db, { actor, action: "sample.listing", targetType: "listing", targetId: id, after: { listingNo: l.listingNo, via: "sample:listings" } });
     res.created.push(`${l.listingNo} ${s.ko.title}`);
+  }
+  // listings moved to a real office: drop the placeholder "[샘플]" office once nothing refers to it any more
+  if (officeId !== OFFICE_ID) {
+    const ph = await db.brokerOffice.findUnique({ where: { id: OFFICE_ID }, select: { _count: { select: { listings: true, users: true, inquiries: true } } } });
+    if (ph && ph._count.listings + ph._count.users + ph._count.inquiries === 0) {
+      await db.brokerOffice.delete({ where: { id: OFFICE_ID } });
+      log("쓰지 않는 [샘플] 중개사무소를 지웠습니다.");
+    }
   }
   log(`샘플 매물: 새로 ${res.created.length}건, 다시 만듦 ${res.replaced.length}건, 그대로 둠 ${res.skipped.length}건`);
   return res;

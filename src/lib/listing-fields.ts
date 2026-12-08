@@ -21,7 +21,7 @@ type Label = { ko: string; zh: string };
 export const RENT_AREAS: Record<RentArea, Label> = {
   nohyeong: { ko: "노형동", zh: "老衡洞" },
   yeon: { ko: "연동", zh: "莲洞" },
-  gujeju: { ko: "구제주", zh: "旧济州" },
+  gujeju: { ko: "구제주", zh: "老济州" },
   other: { ko: "기타", zh: "其他" },
 };
 

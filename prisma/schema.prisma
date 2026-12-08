@@ -68,7 +68,7 @@ enum ListingStatus {
   hidden
 }
 
-/// Rental area (demo AREAS): 老衡洞 / 莲洞 / 旧济州 / 其他
+/// Rental area (demo AREAS): 老衡洞 / 莲洞 / 老济州 / 其他
 enum RentArea {
   nohyeong
   yeon
