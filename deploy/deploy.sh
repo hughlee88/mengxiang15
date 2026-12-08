@@ -12,6 +12,8 @@
 #                              email, name, phone (may be empty), password  (used by admin-create.yml)
 #   ./deploy.sh sample-import  register sample listings; reads a .tar.gz (manifest.json + media) from stdin
 #                              (used by sample-listings.yml). SAMPLE_REPLACE=1 recreates existing ones.
+#   ./deploy.sh translator-setup  turn on Claude auto translation; reads the API key (1 line) from stdin
+#                              (used by translator-setup.yml). Writes .env, recreates app+worker, queues jobs.
 #
 # Optional environment (set by .github/workflows/deploy.yml):
 #   APP_IMAGE=<registry/name>  image repository; stored in release.env next to APP_TAG
@@ -188,6 +190,26 @@ cmd_sample_import() {
     tar -xzf - -C "$d"; node dist/sample-listings.js "$d"'
 }
 
+cmd_translator_setup() {
+  # API key arrives on stdin (never on a command line or in a log). Writes TRANSLATOR=claude and
+  # ANTHROPIC_API_KEY into .env (mode 600), restarts app + worker so they read it, then turns the
+  # autoTranslate flag on and queues missing translations (node dist/translate-setup.js).
+  local key tmp
+  IFS= read -r key || true
+  key="$(printf '%s' "$key" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  [[ "$key" =~ ^[A-Za-z0-9_-]{20,300}$ ]] || { log "ERROR: API key is empty or has unexpected characters"; exit 1; }
+  tmp="$(mktemp .env.XXXX)"; chmod 600 "$tmp"
+  grep -vE '^[[:space:]]*#?[[:space:]]*(TRANSLATOR|ANTHROPIC_API_KEY)=' .env > "$tmp" || true
+  { printf '\n# 자동 번역 (Actions → Translator setup)\nTRANSLATOR=claude\n'; printf 'ANTHROPIC_API_KEY=%s\n' "$key"; } >> "$tmp"
+  mv "$tmp" .env; chmod 600 .env; unset key
+  local svcs="app"; compose config --services | grep -qx worker && svcs="app worker"
+  log ".env updated (TRANSLATOR=claude); recreating: $svcs"
+  # shellcheck disable=SC2086
+  compose up -d --force-recreate --no-deps $svcs
+  wait_healthy || { log "ERROR: app is not healthy after restart"; exit 1; }
+  docker exec "$(app_cid)" node dist/translate-setup.js
+}
+
 case "${1:-}" in
   deploy)   shift; cmd_deploy "$@" ;;
   rollback) shift; cmd_rollback "$@" ;;
@@ -196,5 +218,6 @@ case "${1:-}" in
   check-ready)  cmd_check_ready ;;
   admin-create) cmd_admin_create ;;
   sample-import) cmd_sample_import ;;
-  *) sed -n '2,27p' "$0"; exit 1 ;;
+  translator-setup) cmd_translator_setup ;;
+  *) sed -n '2,29p' "$0"; exit 1 ;;
 esac

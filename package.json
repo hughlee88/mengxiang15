@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "build:worker": "esbuild worker/index.ts --bundle --platform=node --target=node22 --format=cjs --packages=external --tsconfig=tsconfig.json --define:import.meta.url=__m15_import_meta_url --banner:js=\"const __m15_import_meta_url = require('node:url').pathToFileURL(__filename).href;\" --outfile=dist/worker.js",
-    "build:scripts": "esbuild scripts/admin-create.ts scripts/check-ready.ts scripts/trial-demo.ts scripts/sample-listings.ts --bundle --platform=node --target=node22 --format=cjs --packages=external --tsconfig=tsconfig.json --define:import.meta.url=__m15_import_meta_url --banner:js=\"const __m15_import_meta_url = require('node:url').pathToFileURL(__filename).href;\" --outdir=dist && node -e \"require('node:fs').cpSync('demo/media','dist/demo-media',{recursive:true})\"",
+    "build:scripts": "esbuild scripts/admin-create.ts scripts/check-ready.ts scripts/trial-demo.ts scripts/sample-listings.ts scripts/translate-setup.ts --bundle --platform=node --target=node22 --format=cjs --packages=external --tsconfig=tsconfig.json --define:import.meta.url=__m15_import_meta_url --banner:js=\"const __m15_import_meta_url = require('node:url').pathToFileURL(__filename).href;\" --outdir=dist && node -e \"require('node:fs').cpSync('demo/media','dist/demo-media',{recursive:true})\"",
     "start": "next start",
     "worker": "tsx worker/index.ts",
     "admin:create": "tsx scripts/admin-create.ts",
@@ -24,6 +24,7 @@
     "postinstall": "prisma generate"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.18.0",
     "@node-rs/argon2": "2.2.2",
     "@pdf-lib/fontkit": "1.1.1",
     "@prisma/adapter-pg": "7.10.1",

@@ -1,0 +1,83 @@
+name: Translator setup (자동 번역 연결)
+
+# Connects Claude automatic translation (Korean → Simplified Chinese / English drafts) on the server.
+# Secret ANTHROPIC_API_KEY (from console.anthropic.com) travels over SSH stdin into the server .env
+# (deploy.sh translator-setup) — never in a command line or log. The script then restarts app+worker,
+# turns the autoTranslate flag on, and queues translations for items that have none yet.
+# After a successful run the secret may be deleted (the server keeps its own copy in .env).
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "자동 번역을 연결하려면 yes 라고 입력하세요"
+        required: true
+        default: ""
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  translator-setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    env:
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/mengxiang15' }}
+    steps:
+      - name: Check input
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          c="$(printf '%s' "$CONFIRM" | tr -d '[:space:]')"
+          [ "$c" = "yes" ] || [ "$c" = "확인" ] || { echo "::error::confirm 칸에 yes 를 입력하세요."; exit 1; }
+
+      - name: Set up SSH
+        env:
+          HOST: ${{ secrets.SERVER_HOST || secrets.DEPLOY_HOST }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          USER_NAME: ${{ vars.DEPLOY_USER || 'deploy' }}
+          PORT: ${{ vars.DEPLOY_PORT || '22' }}
+        run: |
+          set -euo pipefail
+          for v in HOST SSH_KEY KNOWN_HOSTS; do
+            [ -n "${!v}" ] || { echo "::error::missing secret for $v — run 'Server bootstrap' first"; exit 1; }
+          done
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF2
+          Host server
+            HostName ${HOST}
+            User ${USER_NAME}
+            Port ${PORT}
+            IdentityFile ~/.ssh/id_deploy
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            BatchMode yes
+            ConnectTimeout 20
+          EOF2
+
+      - name: Connect translator
+        env:
+          KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          set -uo pipefail
+          [ -n "$KEY" ] || { echo "::error::secret ANTHROPIC_API_KEY 가 없습니다."; exit 1; }
+          case "$KEY" in *$'\n'*) echo "::error::키 값에 줄바꿈이 있습니다."; exit 1 ;; esac
+          printf '%s\n' "$KEY" | ssh server "${DEPLOY_PATH}/deploy.sh translator-setup"
+          rc=$?
+          case "$rc" in
+            0) echo "### 자동 번역 연결 완료 — 이제 secret ANTHROPIC_API_KEY 는 삭제해도 됩니다 (서버에 저장됨)." >> "$GITHUB_STEP_SUMMARY" ;;
+            3) echo "::error::번역 시험 호출 실패: 키가 맞는지, Anthropic 콘솔에 결제(크레딧)가 등록됐는지 확인하세요."; exit 3 ;;
+            *) echo "::error::자동 번역 연결 실패 (위 메시지 참고)"; exit "$rc" ;;
+          esac
+
+      - name: Clean up key
+        if: always()
+        run: rm -f ~/.ssh/id_deploy
