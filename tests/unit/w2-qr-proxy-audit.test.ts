@@ -60,6 +60,52 @@ describe("proxy: QR 스캔 기록", () => {
   });
 });
 
+describe("proxy: 영어 제거 — 예전 /en 주소는 /zh-CN 으로", () => {
+  beforeEach(() => void recorded.splice(0));
+  const run = async (url: string, headers: Record<string, string> = {}) => {
+    const { proxy } = await import("@/proxy");
+    return proxy(new NextRequest(url, { headers: { "user-agent": UA, ...headers } }));
+  };
+
+  it("legacyLocalePath: only the /en segment itself", async () => {
+    const { legacyLocalePath } = await import("@/proxy");
+    expect(legacyLocalePath("/en")).toBe("/zh-CN");
+    expect(legacyLocalePath("/en/")).toBe("/zh-CN/");
+    expect(legacyLocalePath("/en/listings/abc")).toBe("/zh-CN/listings/abc");
+    expect(legacyLocalePath("/EN/rent")).toBe("/zh-CN/rent");
+    expect(legacyLocalePath("/zh-CN/rent")).toBeNull();
+    expect(legacyLocalePath("/ko")).toBeNull();
+    expect(legacyLocalePath("/entry")).toBeNull();
+    expect(legacyLocalePath("/admin/en")).toBeNull();
+  });
+
+  it("/en/... → 308 to the same path under /zh-CN, query kept; /en → /zh-CN", async () => {
+    const res = await run("https://m.test/en/listings/L1?x=1&y=2");
+    expect(res.status).toBe(308);
+    const loc = new URL(res.headers.get("location")!);
+    expect(loc.pathname).toBe("/zh-CN/listings/L1");
+    expect(loc.search).toBe("?x=1&y=2");
+    const root = await run("https://m.test/en");
+    expect(root.status).toBe(308);
+    expect(new URL(root.headers.get("location")!).pathname).toBe("/zh-CN");
+    expect(recorded).toHaveLength(0);
+  });
+
+  it("an English QR link (/en?s=) → one 307 hop to /zh-CN without s, scan still recorded", async () => {
+    const res = await run("https://m.test/en/rent?s=S0003");
+    expect(res.status).toBe(307);
+    const loc = new URL(res.headers.get("location")!);
+    expect(loc.pathname).toBe("/zh-CN/rent");
+    expect(loc.searchParams.has("s")).toBe(false);
+    expect(recorded[0]).toMatchObject({ code: "S0003" });
+  });
+
+  it("/zh-CN and /ko pages pass through", async () => {
+    expect((await run("https://m.test/zh-CN/rent")).status).toBe(200);
+    expect((await run("https://m.test/ko")).status).toBe(200);
+  });
+});
+
 describe("정적 검사: 귀속·스캔·재알림 코드에 업무 숫자(30분·28일·15분) 직접 사용 금지", () => {
   const root = path.resolve(import.meta.dirname, "../..");
   const files = [

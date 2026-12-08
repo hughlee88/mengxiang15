@@ -38,7 +38,7 @@ const fill = (tpl: string, v: Record<string, string | number>) => tpl.replace(/\
 const todayKst = () => new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10);
 const DETAIL_PATH: Record<string, string> = { listing: "listings", shop: "shop", tour: "tour", travel: "travel", partner: "ad" };
 const TARGET_PATH: Record<string, string> = { listing: "listings", shop_item: "shop", travel_product: "travel", tour: "tour", partner: "ad" };
-const HTML_LANG: Record<Locale, string> = { "zh-CN": "zh-CN", ko: "ko", en: "en" };
+const HTML_LANG: Record<Locale, string> = { "zh-CN": "zh-CN", ko: "ko" };
 
 class HttpErr extends Error {
   constructor(public status: number) {

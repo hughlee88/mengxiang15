@@ -25,9 +25,9 @@ describe("readableWon — customer money text", () => {
     expect(readableWon(352_340_000, "zh-CN")).toBe("3亿5234万韩元");
     expect(readableWon(1_234_567, "zh-CN")).toBe("1,234,567韩元");
   });
-  it("en: keeps the ₩ style; bigint accepted", () => {
-    expect(readableWon(1_500_000, "en")).toBe("₩1,500,000");
+  it("bigint accepted", () => {
     expect(readableWon(BigInt(1_500_000), "ko")).toBe("150만 원");
+    expect(readableWon(BigInt(1_500_000), "zh-CN")).toBe("150万韩元");
   });
 });
 
@@ -36,7 +36,6 @@ describe("priceLine", () => {
   it("rent: monthly rent + deposit per locale", () => {
     expect(priceLine(rent, translator("zh-CN"), "zh-CN")).toEqual(["月租150万韩元", "押金150万韩元"]);
     expect(priceLine(rent, translator("ko"), "ko")).toEqual(["월 150만 원", "보증금 150만 원"]);
-    expect(priceLine(rent, translator("en"), "en")).toEqual(["₩1,500,000/mo", "Deposit ₩1,500,000"]);
   });
   it("sale: 억 / 亿", () => {
     const sale = { sec: "estate" as const, dealType: "SALE" as const, rent: null, deposit: null, sale: 350_000_000 };

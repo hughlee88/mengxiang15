@@ -200,16 +200,16 @@ export const i18nPutSchema = z
     tags: z.array(z.string().trim().min(1).max(30)).max(8).default([]),
     /** ADMIN/INTERPRETER only. Omit to keep (or, for non-reviewers, reset to draft on change). */
     reviewStatus: z.enum(["draft", "reviewed", "published"]).optional(),
-    /** zh-CN/en only: 'machine' (auto draft, W3) or 'human' */
+    /** zh-CN only: 'machine' (auto draft, W3) or 'human' */
     source: z.enum(["original", "machine", "human"]).optional(),
     /**
-     * zh-CN/en only: translations of free-text legal/est values, keyed like listing_i18n.fields
+     * zh-CN only: translations of free-text legal/est values, keyed like listing_i18n.fields
      * ("addr", "mgmtItems", "floor", "moveIn", "parking", "est.<key>"). Omit to keep the stored map;
      * when given it REPLACES the map (empty strings are dropped).
      */
     fields: z.record(z.string(), z.string().max(300)).optional(),
     /**
-     * zh-CN/en: field keys whose (unchanged) translation the translator confirms as still correct for the current
+     * zh-CN: field keys whose (unchanged) translation the translator confirms as still correct for the current
      * Korean value (clears per-field staleness). Changed translations are refreshed automatically.
      */
     confirmFields: z.array(z.string().max(40)).max(40).optional(),

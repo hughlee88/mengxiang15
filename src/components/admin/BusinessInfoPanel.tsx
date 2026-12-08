@@ -7,13 +7,13 @@ import { fmtKst } from "./SettlementCommon";
 import { BusinessInfoFooter } from "@/components/shared/BusinessInfoFooter";
 import type { FooterBizLabels, PublicBusinessInfo } from "@/lib/business-info-view";
 
-type PreviewLang = "zh-CN" | "ko" | "en";
+type PreviewLang = "zh-CN" | "ko";
 export type FooterLabelsByLang = Record<PreviewLang, FooterBizLabels>;
 
 interface Officer { name: string; title?: string; phone: string; email: string }
 interface Stored {
-  companyName: string; companyNameZh?: string; companyNameEn?: string; representative: string; bizRegNo: string; mailOrderRegNo?: string;
-  address: string; addressZh?: string; addressEn?: string; customerPhone: string; customerEmail: string; customerWechat?: string;
+  companyName: string; companyNameZh?: string; representative: string; bizRegNo: string; mailOrderRegNo?: string;
+  address: string; addressZh?: string; customerPhone: string; customerEmail: string; customerWechat?: string;
   privacyOfficer: Officer; hostingProvider?: string;
 }
 interface AdminView { configured: boolean; value: Stored | null; effectiveFrom: string | null; changedBy: string | null; reason: string | null }
@@ -22,8 +22,8 @@ type TopKey = Exclude<keyof Stored, "privacyOfficer">;
 type Draft = Record<TopKey, string> & { officer: Record<keyof Officer, string> };
 
 const EMPTY: Draft = {
-  companyName: "", companyNameZh: "", companyNameEn: "", representative: "", bizRegNo: "", mailOrderRegNo: "",
-  address: "", addressZh: "", addressEn: "", customerPhone: "", customerEmail: "", customerWechat: "", hostingProvider: "",
+  companyName: "", companyNameZh: "", representative: "", bizRegNo: "", mailOrderRegNo: "",
+  address: "", addressZh: "", customerPhone: "", customerEmail: "", customerWechat: "", hostingProvider: "",
   officer: { name: "", title: "", phone: "", email: "" },
 };
 
@@ -31,13 +31,11 @@ const EMPTY: Draft = {
 const FIELDS: { key: TopKey; label: string; help: string; req?: boolean; ph?: string; max: number; mode?: "tel" | "email" | "numeric" }[] = [
   { key: "companyName", label: "상호", help: "사업자등록증의 상호(법인명) 그대로 입력하세요.", req: true, max: 100 },
   { key: "companyNameZh", label: "상호 (중국어)", help: "중국어 화면에 대신 표시할 이름. 비우면 한국어 상호를 표시합니다.", max: 100 },
-  { key: "companyNameEn", label: "상호 (영어)", help: "영어 화면에 대신 표시할 이름. 비우면 한국어 상호를 표시합니다.", max: 100 },
   { key: "representative", label: "대표자 성명", help: "사업자등록증의 대표자 성명", req: true, max: 60 },
   { key: "bizRegNo", label: "사업자등록번호", help: "사업자등록증의 등록번호 (###-##-##### 형식)", req: true, ph: "000-00-00000", max: 12, mode: "numeric" },
   { key: "mailOrderRegNo", label: "통신판매업 신고번호 (선택)", help: "통신판매업 신고를 했다면 신고번호 (예: 제0000-지역-0000호). 신고 전이면 비워 두세요.", max: 60 },
   { key: "address", label: "사업장 주소", help: "사업자등록증의 사업장 소재지", req: true, max: 200 },
   { key: "addressZh", label: "주소 (중국어)", help: "중국어 화면에 대신 표시할 주소. 비우면 한국어 주소를 표시합니다.", max: 200 },
-  { key: "addressEn", label: "주소 (영어)", help: "영어 화면에 대신 표시할 주소. 비우면 한국어 주소를 표시합니다.", max: 200 },
   { key: "customerPhone", label: "고객센터 전화", help: "고객이 연락할 수 있는 전화번호 (숫자와 하이픈만)", req: true, ph: "000-0000-0000", max: 20, mode: "tel" },
   { key: "customerEmail", label: "고객센터 이메일", help: "고객 문의를 받을 이메일 주소", req: true, ph: "help@example.com", max: 120, mode: "email" },
   { key: "customerWechat", label: "고객센터 위챗 ID (선택)", help: "중국 고객용 위챗 ID. 비우면 표시하지 않습니다.", max: 40 },
@@ -71,14 +69,14 @@ function toValue(d: Draft) {
 /** client-side copy of src/lib/business-info.ts publicBusinessInfo for the live preview (server stays authoritative) */
 function previewInfo(d: Draft, lang: PreviewLang): PublicBusinessInfo | null {
   if (!d.companyName.trim()) return null;
-  const pick = (ko: string, zh: string, en: string) => (lang === "zh-CN" ? zh.trim() || ko.trim() : lang === "en" ? en.trim() || ko.trim() : ko.trim());
+  const pick = (ko: string, zh: string) => (lang === "zh-CN" ? zh.trim() || ko.trim() : ko.trim());
   const opt = (s: string) => s.trim() || null;
   return {
-    companyName: pick(d.companyName, d.companyNameZh, d.companyNameEn),
+    companyName: pick(d.companyName, d.companyNameZh),
     representative: d.representative.trim(),
     bizRegNo: d.bizRegNo.trim(),
     mailOrderRegNo: opt(d.mailOrderRegNo),
-    address: pick(d.address, d.addressZh, d.addressEn),
+    address: pick(d.address, d.addressZh),
     customerPhone: d.customerPhone.trim(),
     customerEmail: d.customerEmail.trim(),
     customerWechat: opt(d.customerWechat),
@@ -87,11 +85,11 @@ function previewInfo(d: Draft, lang: PreviewLang): PublicBusinessInfo | null {
   };
 }
 
-const LANG_KO: Record<PreviewLang, string> = { "zh-CN": "중국어", ko: "한국어", en: "영어" };
+const LANG_KO: Record<PreviewLang, string> = { "zh-CN": "중국어", ko: "한국어" };
 
 /**
  * 설정 > 사업자 정보 (ADMIN): 전자상거래법 표시 사항 + 개인정보 보호책임자. Saving creates a new `business.info` version
- * (reason required, audited). Live preview of the customer footer in the three languages.
+ * (reason required, audited). Live preview of the customer footer in both customer languages.
  */
 export function BusinessInfoPanel({ labels }: { labels: FooterLabelsByLang }) {
   const [view, setView] = useState<AdminView | null>(null);

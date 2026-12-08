@@ -98,13 +98,15 @@ describe("F1 public text fallback", () => {
   it("ko with an empty title falls back to published zh-CN", () => {
     expect(pickPublicText([{ ...ko, title: "  " }, zh].map(i18nRow), "ko")?.lang).toBe("zh-CN");
   });
-  it("zh-CN and en require published", () => {
+  it("zh-CN requires published and never falls back to Korean", () => {
     const zhDraft = { ...zh, reviewStatus: "reviewed" as const };
     expect(pickPublicText([ko, zhDraft].map(i18nRow), "zh-CN")).toBeNull();
-    expect(pickPublicText([ko, zhDraft].map(i18nRow), "en")).toBeNull(); // never falls back to Korean
-    const enDraft = { lang: "en" as const, title: "Room", reviewStatus: "draft" as const };
-    expect(pickPublicText([ko, zh, enDraft].map(i18nRow), "en")?.lang).toBe("zh-CN");
-    expect(pickPublicText([ko, zh, { ...enDraft, reviewStatus: "published" as const }].map(i18nRow), "en")?.lang).toBe("en");
+  });
+  it("legacy en rows (English was removed) are never used, even when published", () => {
+    const enPub = { lang: "en" as const, title: "Room", reviewStatus: "published" as const };
+    expect(pickPublicText([ko, zh, enPub].map(i18nRow), "zh-CN")?.lang).toBe("zh-CN");
+    expect(pickPublicText([ko, { ...zh, reviewStatus: "draft" as const }, enPub].map(i18nRow), "zh-CN")).toBeNull();
+    expect(pickPublicText([{ ...ko, title: "" }, zh, enPub].map(i18nRow), "ko")?.lang).toBe("zh-CN");
   });
 });
 
@@ -137,7 +139,7 @@ describe("F2 free-text localisation", () => {
   });
 
   it("published listing text but NO office translation row (e.g. imported from another office): office values null, Korean only in originals", () => {
-    for (const lang of ["zh-CN", "en"] as const) {
+    for (const lang of ["zh-CN"] as const) {
       const l = listing({ i18n: [{ lang: "zh_CN", title: "单间", reviewStatus: "published", fields: ZH_FIELDS }], officeZh: null });
       const p = toPublicListing(l, lang)!;
       expect(p.office).toMatchObject({ name: null, addr: null, brokerName: null });
@@ -152,9 +154,10 @@ describe("F2 free-text localisation", () => {
     }
   });
 
-  it("en falling back to zh-CN text uses zh-CN fields", () => {
-    const p = toPublicListing(listing({ i18n: [{ lang: "zh_CN", title: "单间", reviewStatus: "published", fields: ZH_FIELDS }], officeZh: "published" }), "en")!;
+  it("a published legacy en row is ignored: zh-CN text and fields are served", () => {
+    const p = toPublicListing(listing({ i18n: [{ lang: "en", title: "Room", reviewStatus: "published", fields: { mgmtItems: "Water" } }, { lang: "zh_CN", title: "单间", reviewStatus: "published", fields: ZH_FIELDS }], officeZh: "published" }), "zh-CN")!;
     expect(p.text.lang).toBe("zh-CN");
+    expect(p.text.title).toBe("单间");
     expect(p.legal.mgmtItems).toBe(ZH_FIELDS.mgmtItems);
   });
 
@@ -181,7 +184,8 @@ describe("TRANSLATION_INCOMPLETE publish guard", () => {
     const s = toStaffListing(listing({ i18n: [{ lang: "zh_CN", title: "单间", reviewStatus: "draft", fields: { addr: "济州" } }] }), "INTERPRETER");
     expect(s.translationMissing["zh-CN"].map((m) => m.key)).toEqual(["mgmtItems", "floor", "moveIn", "office.name", "office.addr", "office.brokerName"]);
     expect(s.translatableFields.find((f) => f.key === "parking")?.needsTranslation).toBe(false);
-    expect(s.officeI18n).toEqual({ "zh-CN": null, en: null });
+    expect(s.officeI18n).toEqual({ "zh-CN": null });
+    expect(Object.keys(s.translationMissing)).toEqual(["zh-CN"]);
   });
 
   it("rejects publishing zh-CN while a free-text value or the office lacks a translation", async () => {
@@ -248,21 +252,26 @@ describe("F4 stale translations", () => {
     expect((state.upserts[0] as { update: Record<string, unknown> }).update.sourceChangedAt).toBeNull();
   });
 
-  it("autoTranslate on: Korean source change enqueues zh-CN + en machine drafts (after the response); off: nothing", async () => {
+  it("staff view hides legacy en rows", () => {
+    const s = toStaffListing(listing({ i18n: [{ lang: "en", title: "Room", reviewStatus: "published" }, { lang: "zh_CN", title: "单间", reviewStatus: "draft" }] }), "INTERPRETER");
+    expect(Object.keys(s.i18n)).toEqual(["zh-CN"]);
+  });
+
+  it("autoTranslate on: Korean source change enqueues a zh-CN machine draft only (no en) after the response; off: nothing", async () => {
     state.listing = listing({ i18n: [{ lang: "ko", title: "원룸", reviewStatus: "draft" }, pub()] });
     await putListingI18n(broker, "L1", "ko", { title: "원룸 (수정)" }, "ip");
     expect(state.jobs).toEqual([]);
     expect(scheduled).toHaveLength(0);
     state.flag = { enabled: true };
     await putListingI18n(broker, "L1", "ko", { title: "원룸 (수정)" }, "ip");
-    expect(state.jobs).toEqual([{ targetType: "listing", targetId: "L1", lang: "zh_CN" }, { targetType: "listing", targetId: "L1", lang: "en" }]);
+    expect(state.jobs).toEqual([{ targetType: "listing", targetId: "L1", lang: "zh_CN" }]);
     expect(scheduled).toHaveLength(1);
     // free-text legal change enqueues too; numeric change does not
     state.jobs = [];
     await updateListing(broker, "L1", { legal: { rooms: 3 } }, "ip");
     expect(state.jobs).toEqual([]);
     await updateListing(broker, "L1", { legal: { parking: "2대" } }, "ip");
-    expect(state.jobs).toHaveLength(2);
+    expect(state.jobs).toEqual([{ targetType: "listing", targetId: "L1", lang: "zh_CN" }]);
   });
 
   it("translator save clears a machine suggestion", async () => {

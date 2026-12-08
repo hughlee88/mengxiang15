@@ -1,6 +1,6 @@
 name: Translator setup (자동 번역 연결)
 
-# Connects Claude automatic translation (Korean → Simplified Chinese / English drafts) on the server.
+# Connects Claude automatic translation (Korean → Simplified Chinese drafts; English was removed 2026-12-08) on the server.
 # Secret ANTHROPIC_API_KEY (from console.anthropic.com) travels over SSH stdin into the server .env
 # (deploy.sh translator-setup) — never in a command line or log. The script then restarts app+worker,
 # turns the autoTranslate flag on, and queues translations for items that have none yet.

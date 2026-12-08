@@ -136,11 +136,10 @@ describe("dev drivers: refused in production without TRIAL_MODE", () => {
 });
 
 describe("banner i18n", () => {
-  it("trial.banner in all three dictionaries", async () => {
+  it("trial.banner in both dictionaries", async () => {
     const { t } = await import("@/i18n");
     expect(t("zh-CN", "trial.banner")).toBe("测试运行中 · 非真实交易");
     expect(t("ko", "trial.banner")).toBe("시험 운영 중 · 실제 거래 아님");
-    expect(t("en", "trial.banner")).toBe("Test run · not real transactions");
   });
 });
 

@@ -27,6 +27,7 @@ export const businessInfoSchema = z
     /** 상호 (사업자등록증의 상호) */
     companyName: req(100),
     companyNameZh: opt(z.string().trim().max(100)),
+    /** legacy (English was removed): still accepted so older stored versions stay valid; never displayed */
     companyNameEn: opt(z.string().trim().max(100)),
     /** 대표자 성명 */
     representative: req(60),
@@ -37,6 +38,7 @@ export const businessInfoSchema = z
     /** 사업장 소재지 */
     address: req(200),
     addressZh: opt(z.string().trim().max(200)),
+    /** legacy, see companyNameEn */
     addressEn: opt(z.string().trim().max(200)),
     customerPhone: phone,
     customerEmail: email,
@@ -71,18 +73,18 @@ export function isConfigured(v: BusinessInfoSetting | null | undefined): v is Bu
   return !!v && "companyName" in v && !!v.companyName;
 }
 
-export type InfoLang = "zh-CN" | "ko" | "en";
+export type InfoLang = "zh-CN" | "ko";
 
 /** legally displayed fields only (whitelist — see PublicBusinessInfo); null when not configured */
 export function publicBusinessInfo(v: BusinessInfoSetting | null | undefined, lang: InfoLang): PublicBusinessInfo | null {
   if (!isConfigured(v)) return null;
-  const pickLang = (ko: string, zh?: string, en?: string) => (lang === "zh-CN" ? zh || ko : lang === "en" ? en || ko : ko);
+  const pickLang = (ko: string, zh?: string) => (lang === "zh-CN" ? zh || ko : ko);
   return {
-    companyName: pickLang(v.companyName, v.companyNameZh, v.companyNameEn),
+    companyName: pickLang(v.companyName, v.companyNameZh),
     representative: v.representative,
     bizRegNo: v.bizRegNo,
     mailOrderRegNo: v.mailOrderRegNo ?? null,
-    address: pickLang(v.address, v.addressZh, v.addressEn),
+    address: pickLang(v.address, v.addressZh),
     customerPhone: v.customerPhone,
     customerEmail: v.customerEmail,
     customerWechat: v.customerWechat ?? null,

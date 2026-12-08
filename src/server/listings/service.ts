@@ -422,7 +422,7 @@ export async function putListingI18n(actor: Actor, id: string, lang: ApiLang, bo
       if (back.importReview) await tx.listing.update({ where: { id }, data: back });
     }
     await writeAudit(tx, { actor, action: "listing.i18n", targetType: "listing", targetId: id, before: existing, after: row, ip });
-    // Korean original saved → machine drafts for zh-CN / en (autoTranslate flag)
+    // Korean original saved → machine drafts for zh-CN (autoTranslate flag)
     return lang === "ko" && textChanged ? enqueueTranslation(tx, "listing", id) : 0;
   });
   if (queued) scheduleTranslationRun({ targetType: "listing", targetId: id });
@@ -438,7 +438,7 @@ export async function putListingI18n(actor: Actor, id: string, lang: ApiLang, bo
 export async function listPublicListings(q: { sec: "rent" | "estate"; area?: string; ptype?: string; oneMonth?: boolean; lang: ApiLang; take?: number; cursor?: string }) {
   const order = fallbackOrder(q.lang);
   const take = Math.min(Math.max(q.take ?? 20, 1), 50);
-  // must match pickPublicText(): published zh-CN/en, or (for ko) the ko original with a title
+  // must match pickPublicText(): published zh-CN, or (for ko) the ko original with a title
   const textOk: Prisma.ListingI18nWhereInput[] = [{ reviewStatus: "published", lang: { in: order.map(toDbLang) } }];
   if (q.lang === "ko") textOk.push({ lang: "ko", title: { not: "" } });
   const where: Prisma.ListingWhereInput = {

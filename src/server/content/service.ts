@@ -3,7 +3,7 @@
  *
  *  - Owners: SELLER (own shop items), AGENCY (own tours / travel products), ADVERTISER (own partner page), ADMIN (all).
  *    Suppliers never approve; their edits of published content go back to `pending` (src/server/content/status.ts).
- *  - Korean original text = content_i18n ko row; zh-CN / en = machine draft (translation_jobs, target "content") →
+ *  - Korean original text = content_i18n ko row; zh-CN = machine draft (translation_jobs, target "content") →
  *    interpreter review → published. Customers never see unreviewed machine text.
  *  - Fee split (HANDOFF 3.6 B): shop items / travel products / partners get version 1 copied from the category
  *    template on creation; only ADMIN edits it (PUT /api/products/:ownerType/:ownerId/fee-split); owners read it.
@@ -327,7 +327,7 @@ export async function transitionContent(actor: Actor, type: ContentType, id: str
 
 // ───────────────────────────── translations ─────────────────────────────
 
-/** PUT /api/content/:type/:id/i18n/:lang — ko: owner / ADMIN; zh-CN / en: ADMIN / INTERPRETER (review + publish). */
+/** PUT /api/content/:type/:id/i18n/:lang — ko: owner / ADMIN; zh-CN: ADMIN / INTERPRETER (review + publish). */
 export async function putContentI18n(actor: Actor, type: ContentType, id: string, lang: ApiLang, body: unknown, ip: string, db: Db = getDb()) {
   const c = await loadContent(db, type, id);
   assertContentAccess(actor, c ? ownerRef(type, c.row) : null, "read");

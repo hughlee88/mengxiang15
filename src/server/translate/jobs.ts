@@ -1,7 +1,8 @@
 /**
  * Machine-translation job queue (translation_jobs). Saving Korean source text enqueues one job per target language
- * (zh-CN, en) when the `autoTranslate` feature flag is on; `runTranslationJobs()` processes them (called right after
- * the request via `after()`, later also from a worker / cron). Results are drafts only — see plan.ts.
+ * (zh-CN only — English was removed from the platform) when the `autoTranslate` feature flag is on;
+ * `runTranslationJobs()` processes them (called right after the request via `after()`, later also from a worker / cron).
+ * Results are drafts only — see plan.ts.
  */
 import { after } from "next/server";
 import { fromDbLang, toDbLang } from "@/lib/lang";
@@ -42,7 +43,7 @@ export async function isAutoTranslateEnabled(db: DbLike): Promise<boolean> {
 }
 
 /**
- * Enqueue zh-CN + en jobs for a target (call inside the transaction that saved the Korean source). A job that is
+ * Enqueue zh-CN jobs (MT_TARGET_LANGS) for a target (call inside the transaction that saved the Korean source). A job that is
  * pending and not yet claimed already covers the new text, so no duplicate is created. Returns the number enqueued.
  */
 export async function enqueueTranslation(db: DbLike, targetType: TranslationTarget, targetId: string): Promise<number> {
@@ -85,9 +86,17 @@ export interface RunResult {
   done: number;
   failed: number;
   retry: number;
+  /** pending jobs for a language that is no longer machine-translated (old "en" jobs) → marked failed, not processed */
+  cancelled: number;
   /** set when nothing ran: "flag_off" | "translator_unavailable" */
   skipped?: string;
 }
+
+/** error text stored on jobs cancelled because their language is no longer a machine-translation target */
+export const MT_LANG_DISABLED_ERROR = "LANG_DISABLED: English machine translation was removed (zh-CN only); job cancelled without translating";
+
+/** DB values of the languages that are still machine-translated */
+const MT_TARGET_DB_LANGS: Lang[] = MT_TARGET_LANGS.map((l) => toDbLang(l));
 
 /**
  * Processes pending jobs (oldest first). Each job is claimed atomically (lockedAt + attempts), so several runners
@@ -97,14 +106,27 @@ export async function runTranslationJobs(
   opts: { limit?: number; targetType?: TranslationTarget; targetId?: string; translator?: Translator; db?: Db; now?: Date } = {},
 ): Promise<RunResult> {
   const db = opts.db ?? getDb();
-  const res: RunResult = { claimed: 0, done: 0, failed: 0, retry: 0 };
+  const res: RunResult = { claimed: 0, done: 0, failed: 0, retry: 0, cancelled: 0 };
   if (!(await isAutoTranslateEnabled(db))) return { ...res, skipped: "flag_off" };
+  // Jobs queued before English was removed (lang=en) must never reach a paid provider: close them as failed with a
+  // clear reason (no translator call, no attempt consumed). Done even when no translator is configured.
+  const cancelled = await db.translationJob.updateMany({
+    where: {
+      status: "pending",
+      lang: { notIn: MT_TARGET_DB_LANGS },
+      ...(opts.targetType ? { targetType: opts.targetType } : {}),
+      ...(opts.targetId ? { targetId: opts.targetId } : {}),
+    },
+    data: { status: "failed", lockedAt: null, error: MT_LANG_DISABLED_ERROR },
+  });
+  res.cancelled = cancelled.count;
   const translator = opts.translator ?? getTranslator();
   if (!translator.available) return { ...res, skipped: "translator_unavailable" };
   const now = opts.now ?? new Date();
   const jobs = await db.translationJob.findMany({
     where: {
       status: "pending",
+      lang: { in: MT_TARGET_DB_LANGS },
       OR: [{ lockedAt: null }, { lockedAt: { lt: new Date(now.getTime() - MT_CLAIM_STALE_MS) } }],
       ...(opts.targetType ? { targetType: opts.targetType } : {}),
       ...(opts.targetId ? { targetId: opts.targetId } : {}),
@@ -119,7 +141,13 @@ export async function runTranslationJobs(
     });
     if (claim.count !== 1) continue;
     res.claimed++;
-    const lang = fromDbLang(job.lang) as MtTargetLang;
+    const lang = fromDbLang(job.lang);
+    if (!isMtTargetLang(lang)) {
+      // defensive: a non-target job inserted between the cancel above and this claim
+      await db.translationJob.update({ where: { id: job.id }, data: { status: "failed", lockedAt: null, error: MT_LANG_DISABLED_ERROR } });
+      res.cancelled++;
+      continue;
+    }
     try {
       if (job.targetType === "listing") await translateListing(db, job.targetId, lang, job.lang, translator);
       else if (job.targetType === "content") await translateContent(db, job.targetId, lang, job.lang, translator);
@@ -140,6 +168,10 @@ export async function runTranslationJobs(
     }
   }
   return res;
+}
+
+function isMtTargetLang(l: string): l is MtTargetLang {
+  return (MT_TARGET_LANGS as readonly string[]).includes(l);
 }
 
 class TargetMissing extends Error {
@@ -183,7 +215,7 @@ async function translateListing(db: Db, listingId: string, lang: MtTargetLang, d
   });
 }
 
-/** content_i18n: ko original (title, desc, tags, extra) → zh-CN / en draft (or machineSuggestion). Hangul-free extra values are copied. */
+/** content_i18n: ko original (title, desc, tags, extra) → zh-CN draft (or machineSuggestion). Hangul-free extra values are copied. */
 async function translateContent(db: Db, targetId: string, lang: MtTargetLang, dbLang: Lang, translator: Translator) {
   const t = parseContentTargetId(targetId);
   if (!t) throw new TargetMissing(`content ${targetId}`);
@@ -250,7 +282,8 @@ export async function translationJobStatus(db: DbLike, targetType: TranslationTa
   const rows = await db.translationJob.findMany({ where: { targetType, targetId }, orderBy: { createdAt: "desc" }, take: 10 });
   const latest: Partial<Record<MtTargetLang, { status: string; error: string | null; at: string }>> = {};
   for (const r of rows) {
-    const l = fromDbLang(r.lang) as MtTargetLang;
+    const l = fromDbLang(r.lang);
+    if (!isMtTargetLang(l)) continue; // old en jobs are not shown
     if (!latest[l]) latest[l] = { status: r.status, error: r.error, at: (r.doneAt ?? r.createdAt).toISOString() };
   }
   return latest;

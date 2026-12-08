@@ -11,7 +11,7 @@ export const metadata: Metadata = { title: "설정" };
  * 사업자 정보 (footer labels of the three customer dictionaries are passed for the live preview)
  */
 export default function SettingsPage() {
-  const footerLabels = { "zh-CN": pick("zh-CN", FOOTER_BIZ_KEYS), ko: pick("ko", FOOTER_BIZ_KEYS), en: pick("en", FOOTER_BIZ_KEYS) };
+  const footerLabels = { "zh-CN": pick("zh-CN", FOOTER_BIZ_KEYS), ko: pick("ko", FOOTER_BIZ_KEYS) };
   return (
     <StaffShell current="settings" need="feerules:write">
       <FeeRulesSettings footerLabels={footerLabels} />

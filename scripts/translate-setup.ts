@@ -5,8 +5,9 @@
  *
  * 1. Checks the translator (TRANSLATOR=claude + ANTHROPIC_API_KEY) and makes one tiny test call.
  * 2. Turns the `autoTranslate` feature flag on.
- * 3. Enqueues zh-CN/en jobs for every listing / office / content item whose Korean text has no zh-CN or en
- *    translation yet (rows that already have text are left alone).
+ * 3. Enqueues zh-CN jobs for every listing / office / content item whose Korean text has no zh-CN translation yet
+ *    (rows that already have text are left alone). English is no longer machine-translated: old pending en jobs are
+ *    closed as failed (LANG_DISABLED) by runTranslationJobs, without calling the provider.
  * 4. Runs the queue once and prints counts only (no texts, no names) — the worker finishes the rest.
  */
 import { getDb } from "@/server/db";
@@ -19,7 +20,7 @@ const empty = (r: Row | undefined) => !r || !((r.title ?? r.name ?? "").trim() |
 const needs = (rows: Row[]) => {
   const ko = rows.find((r) => r.lang === "ko");
   if (empty(ko)) return false;
-  return empty(rows.find((r) => r.lang === "zh_CN")) || empty(rows.find((r) => r.lang === "en"));
+  return empty(rows.find((r) => r.lang === "zh_CN"));
 };
 
 async function main(): Promise<number> {
@@ -67,10 +68,10 @@ async function main(): Promise<number> {
       byContent.set(k, [...(byContent.get(k) ?? []), r]);
     }
     for (const [k, rows] of byContent) if (needs(rows)) queued += await enqueueTranslation(db, "content", k);
-    console.log(`번역 작업 추가: ${queued}건`);
+    console.log(`번역 작업 추가 (중국어): ${queued}건`);
 
     const r = await runTranslationJobs({ db, limit: 50 });
-    console.log(`이번 실행: 완료 ${r.done} · 재시도 대기 ${r.retry} · 실패 ${r.failed}${r.skipped ? ` · 건너뜀(${r.skipped})` : ""}`);
+    console.log(`이번 실행: 완료 ${r.done} · 재시도 대기 ${r.retry} · 실패 ${r.failed}${r.cancelled ? ` · 영어 작업 취소 ${r.cancelled}` : ""}${r.skipped ? ` · 건너뜀(${r.skipped})` : ""}`);
     const pending = await db.translationJob.count({ where: { status: "pending" } });
     console.log(`남은 대기 작업: ${pending}건 (worker 가 이어서 처리)`);
     return r.failed ? 1 : 0;

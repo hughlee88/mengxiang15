@@ -151,9 +151,9 @@ export interface StoreCandidate {
 }
 
 /**
- * Customer-facing store name: zh-CN → nameZh (fallback Korean name); en → nameEn → nameZh → name; ko → name.
+ * Customer-facing store name: zh-CN → nameZh (fallback Korean name); ko → name.
  */
-export function storeDisplayName(s: { name: string; nameZh?: string | null; nameEn?: string | null }, lang: string = "zh-CN"): string {
+export function storeDisplayName(s: { name: string; nameZh?: string | null }, lang: string = "zh-CN"): string {
   return localizedName(s, lang);
 }
 
@@ -172,7 +172,7 @@ export async function storeCandidates(db: DbLike, who: { visitorId?: string | nu
   if (!or.length) return [];
   const groups = await db.scan.groupBy({ by: ["storeId"], where: { OR: or, store: { status: "ACTIVE" } }, _max: { scannedAt: true } });
   if (!groups.length) return [];
-  const stores = await db.store.findMany({ where: { id: { in: groups.map((g) => g.storeId) }, status: "ACTIVE" }, select: { id: true, code: true, name: true, nameZh: true, nameEn: true, photoKey: true, updatedAt: true } });
+  const stores = await db.store.findMany({ where: { id: { in: groups.map((g) => g.storeId) }, status: "ACTIVE" }, select: { id: true, code: true, name: true, nameZh: true, photoKey: true, updatedAt: true } });
   const byId = new Map(stores.map((s) => [s.id, s]));
   return groups
     .filter((g) => byId.has(g.storeId))

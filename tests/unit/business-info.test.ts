@@ -7,7 +7,6 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import zhCN from "@/i18n/zh-CN.json";
 import ko from "@/i18n/ko.json";
-import en from "@/i18n/en.json";
 import { pick, format } from "@/i18n";
 import { businessInfoSchema, isConfigured, publicBusinessInfo, type BusinessInfo } from "@/lib/business-info";
 import { consentVars, footerRows, FOOTER_BIZ_KEYS } from "@/lib/business-info-view";
@@ -83,15 +82,16 @@ describe("public whitelist", () => {
     expect(p.mailOrderRegNo).toBeNull();
   });
 
-  it("zh / en variants when present, else Korean", () => {
+  it("zh variants when present, else Korean; legacy English values are accepted but never shown", () => {
     expect(publicBusinessInfo(SAMPLE, "zh-CN")).toMatchObject({ companyName: "示例商社", address: SAMPLE.address });
-    expect(publicBusinessInfo(SAMPLE, "en")).toMatchObject({ companyName: SAMPLE.companyName, address: "1 Example-ro, Jeju" });
+    expect(JSON.stringify(publicBusinessInfo(SAMPLE, "zh-CN"))).not.toContain("Example-ro");
+    expect(JSON.stringify(publicBusinessInfo(SAMPLE, "ko"))).not.toContain("Example-ro");
     expect(publicBusinessInfo(SAMPLE, "ko")).toMatchObject({ companyName: SAMPLE.companyName, address: SAMPLE.address });
   });
 });
 
 describe("customer footer block", () => {
-  it.each(["zh-CN", "ko", "en"] as const)("%s: hidden when unset; rows when set; empty optional lines omitted", (lang) => {
+  it.each(["zh-CN", "ko"] as const)("%s: hidden when unset; rows when set; empty optional lines omitted", (lang) => {
     const labels = pick(lang, FOOTER_BIZ_KEYS);
     expect(renderToStaticMarkup(createElement(BusinessInfoFooter, { info: null, labels }))).toBe("");
     const info = publicBusinessInfo(SAMPLE, lang)!;
@@ -106,7 +106,7 @@ describe("customer footer block", () => {
 });
 
 describe("consent placeholders", () => {
-  const dicts = { "zh-CN": zhCN, ko, en } as Record<string, Record<string, string>>;
+  const dicts = { "zh-CN": zhCN, ko } as Record<string, Record<string, string>>;
   it.each(Object.keys(dicts))("%s: consent texts reference {company}; full text names the privacy officer; filled leaves no placeholder", (lang) => {
     const d = dicts[lang]!;
     expect(d["inq.consent"]).toContain("{company}");

@@ -8,8 +8,6 @@ export interface StoreFields {
   name: string;
   /** 고객 화면(중국어)의 매장 이름 — 비우면 한국어 이름 */
   nameZh: string;
-  /** 고객 화면(영어)의 매장 이름 — 비우면 중국어 → 한국어 이름 */
-  nameEn: string;
   addr: string;
   ownerName: string;
   phone: string;
@@ -23,13 +21,12 @@ export interface StoreFields {
 }
 
 export const EMPTY_STORE: StoreFields = {
-  name: "", nameZh: "", nameEn: "", addr: "", ownerName: "", phone: "", bankName: "", bankAccount: "", accountHolder: "", bizRegNo: "", industry: "", memo: "", status: "ACTIVE",
+  name: "", nameZh: "", addr: "", ownerName: "", phone: "", bankName: "", bankAccount: "", accountHolder: "", bizRegNo: "", industry: "", memo: "", status: "ACTIVE",
 };
 
 const TEXT: { key: Exclude<keyof StoreFields, "status" | "memo">; label: string; max: number; hint?: string; inputMode?: "numeric" | "tel" }[] = [
   { key: "name", label: "매장명 (한국어) *", max: 80 },
   { key: "nameZh", label: "중국어 이름", max: 80, hint: "고객 매장 선택 목록·QR 카드에 표시. 비우면 한국어 이름" },
-  { key: "nameEn", label: "영어 이름", max: 80, hint: "영어 화면에 표시. 비우면 중국어 → 한국어 이름" },
   { key: "industry", label: "업종", max: 40, hint: "예: 편의점, 카페, 환전소" },
   { key: "addr", label: "주소", max: 200 },
   { key: "ownerName", label: "대표자", max: 60 },
@@ -81,7 +78,7 @@ export function StoreForm({
           <label key={f.key}>
             {f.label}
             <input
-              value={v[f.key]} maxLength={f.max} inputMode={f.inputMode} required={f.key === "name"} lang={f.key === "nameZh" ? "zh-CN" : f.key === "nameEn" ? "en" : undefined}
+              value={v[f.key]} maxLength={f.max} inputMode={f.inputMode} required={f.key === "name"} lang={f.key === "nameZh" ? "zh-CN" : undefined}
               onChange={(e) => setV({ ...v, [f.key]: e.target.value })} aria-describedby={f.hint ? `sf-${f.key}` : undefined}
             />
             {f.hint && <span className="fine" id={`sf-${f.key}`}>{f.hint}</span>}

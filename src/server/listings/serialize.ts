@@ -96,26 +96,23 @@ function mediaOf(m: Media) {
     defectLevel: m.defectLevel,
     noteZh: m.noteZh,
     noteKo: m.noteKo,
-    noteEn: m.noteEn,
     /** 참고 이미지 (ADMIN-set): customers see a small "reference image" tag on it */
     isReference: m.isReference,
   };
 }
 
 /**
- * Defect note for the customer language: ko → noteKo (fallback noteZh), en → noteEn (fallback noteZh),
- * zh-CN → noteZh. A Korean note is never shown to zh-CN / en customers.
+ * Defect note for the customer language: ko → noteKo (fallback noteZh), zh-CN → noteZh. A Korean note is never shown
+ * to zh-CN customers. (Legacy noteEn values stay in the DB but are not shown anywhere.)
  */
-export function defectNoteFor(m: Pick<Media, "noteZh" | "noteKo" | "noteEn">, lang: ApiLang): string | null {
+export function defectNoteFor(m: Pick<Media, "noteZh" | "noteKo">, lang: ApiLang): string | null {
   if (lang === "ko") return m.noteKo ?? m.noteZh;
-  if (lang === "en") return m.noteEn ?? m.noteZh;
   return m.noteZh;
 }
 
 function publicMediaOf(m: Media, lang: ApiLang) {
-  const { noteKo: _ko, noteEn: _en, ...rest } = mediaOf(m);
+  const { noteKo: _ko, ...rest } = mediaOf(m);
   void _ko;
-  void _en;
   return { ...rest, /** defect note in the requested language (see defectNoteFor) */ note: m.category === "defects" ? defectNoteFor(m, lang) : null };
 }
 
@@ -125,9 +122,9 @@ function i18nOf(r: ListingI18n) {
     title: r.title,
     desc: r.desc,
     tags: r.tags,
-    /** zh-CN/en: translations of free-text legal/est values ({} for ko) */
+    /** zh-CN: translations of free-text legal/est values ({} for ko) */
     fields: cleanFields(r.fields),
-    /** zh-CN/en: Korean value each field translation was made from (per-field staleness; see translationMissing) */
+    /** zh-CN: Korean value each field translation was made from (per-field staleness; see translationMissing) */
     fieldSources: cleanFieldSources(r.fieldSources),
     source: r.source,
     reviewStatus: r.reviewStatus,
@@ -174,7 +171,7 @@ function textSourceOf(l: Listing) {
 }
 
 /**
- * What a zh-CN/en row would still lack to be published: listing free-text values (key "addr", "est.nearby")
+ * What a zh-CN row would still lack to be published: listing free-text values (key "addr", "est.nearby")
  * without a translation in `fields`, plus office fields ("office.name") without a published office translation.
  */
 export function translationMissingFor(
@@ -200,9 +197,10 @@ function rowMissing(l: ListingFull, lang: ApiLang, r: ListingI18n | undefined) {
 /** Staff (ADMIN/BROKER/INTERPRETER) view. */
 export function toStaffListing(l: ListingFull, viewerRole: Role) {
   const i18n: Partial<Record<ApiLang, ReturnType<typeof i18nOf>>> = {};
-  for (const r of l.i18n) i18n[fromDbLang(r.lang)] = i18nOf(r);
-  const officeI18n: Record<"zh-CN" | "en", ReturnType<typeof officeI18nOf> | null> = { "zh-CN": null, en: null };
-  for (const r of l.office.i18n) if (r.lang !== "ko") officeI18n[fromDbLang(r.lang) as "zh-CN" | "en"] = officeI18nOf(r);
+  // legacy en rows are kept in the DB but not shown (English was removed)
+  for (const r of l.i18n) if (r.lang !== "en") i18n[r.lang === "zh_CN" ? "zh-CN" : "ko"] = i18nOf(r);
+  const officeI18n: Record<"zh-CN", ReturnType<typeof officeI18nOf> | null> = { "zh-CN": null };
+  for (const r of l.office.i18n) if (r.lang === "zh_CN") officeI18n["zh-CN"] = officeI18nOf(r);
   return {
     id: l.id,
     /** 물건 번호 (R-00001 / E-00001), immutable */
@@ -224,7 +222,6 @@ export function toStaffListing(l: ListingFull, viewerRole: Role) {
     /** what blocks publishing each translation (same check as PUT …/i18n/:lang → 422 TRANSLATION_INCOMPLETE) */
     translationMissing: {
       "zh-CN": rowMissing(l, "zh-CN", l.i18n.find((r) => r.lang === "zh_CN")),
-      en: rowMissing(l, "en", l.i18n.find((r) => r.lang === "en")),
     },
     /** office name/addr/brokerName translations (edit via GET/PUT /api/offices/:id/i18n/:lang) */
     officeI18n,
@@ -303,7 +300,7 @@ export function toStaffListingRow(l: ListingFull) {
 
 /**
  * Customer text in fallback order: requested language → zh-CN.
- *  - zh-CN / en rows must be published (translator-reviewed).
+ *  - zh-CN rows must be published (translator-reviewed). Legacy en rows are never used.
  *  - the ko row is the broker's original: usable whenever it has a title (no translation review needed).
  *    The caller guarantees the listing itself is approved.
  */
@@ -320,10 +317,10 @@ export function pickPublicText(rows: Pick<ListingI18n, "lang" | "title" | "desc"
 /**
  * Free-text values for the customer language.
  *  - ko: raw (Korean) values.
- *  - zh-CN/en: translation from the published i18n row that supplied the text (and the published office translation
+ *  - zh-CN: translation from the published i18n row that supplied the text (and the published office translation
  *    of that language). Values without Hangul are shown raw. Missing translations → null, key listed in `untranslated`.
  *  - `originals`: Korean official text for legal.addr / office.name / office.addr / office.brokerName
- *    (UI shows "translation (original)"); only for zh-CN/en and only when the raw value contains Hangul.
+ *    (UI shows "translation (original)"); only for zh-CN and only when the raw value contains Hangul.
  */
 export function localizePublic(l: ListingFull, requested: ApiLang, textLang: ApiLang) {
   const korean = requested === "ko";
@@ -397,7 +394,7 @@ export function toPublicListing(l: ListingFull, requested: ApiLang) {
     legal: loc.legal,
     terms: termsOf(l),
     est: loc.est,
-    /** Korean official text keyed "legal.addr" | "office.name" | "office.addr" | "office.brokerName" (zh-CN/en only) */
+    /** Korean official text keyed "legal.addr" | "office.name" | "office.addr" | "office.brokerName" (zh-CN only) */
     originals: loc.originals,
     /** keys ("legal.mgmtItems", "est.nearby", "office.name", …) whose translation is missing → value is null/absent */
     untranslated: loc.untranslated,
@@ -422,7 +419,7 @@ export function toPublicListingCard(l: ListingFull, requested: ApiLang) {
     text: full.text,
     /** translated office name (null when the translation is missing; then show officeNameOriginal) */
     officeName: full.office.name,
-    /** Korean official office name (zh-CN/en only, when it contains Hangul) */
+    /** Korean official office name (zh-CN only, when it contains Hangul) */
     officeNameOriginal: full.originals["office.name"] ?? null,
     /** 已登记中介 badge (boolean only — the card never carries the registration number) */
     officeVerified: full.officeVerified,

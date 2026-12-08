@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { TranslateRequest, Translator } from "./types";
 
 /**
- * TRANSLATOR=claude — Korean → zh-CN / en drafts through the Claude Messages API (key: ANTHROPIC_API_KEY in the
+ * TRANSLATOR=claude — Korean → zh-CN drafts through the Claude Messages API (key: ANTHROPIC_API_KEY in the
  * server .env, never in the repo). Output is still only a DRAFT (source=machine, reviewStatus=draft): an interpreter
  * reviews and publishes it. The whole batch goes in one request and comes back as a JSON array of the same length
  * (structured output), so field order is kept; empty strings are not sent.
@@ -11,7 +11,6 @@ export const CLAUDE_MT_MODEL = "claude-opus-5-5";
 
 const TARGET: Record<TranslateRequest["to"], string> = {
   "zh-CN": "Simplified Chinese as used in mainland China (简体中文)",
-  en: "natural English",
 };
 
 const SYSTEM = [
@@ -19,8 +18,8 @@ const SYSTEM = [
   "Rules:",
   "- Translate every input string into the target language. Keep the same number of strings and the same order.",
   "- Be faithful: do not add, drop, soften or exaggerate information. Never invent facts.",
-  "- Keep numbers, amounts, units, dates, phone numbers, URLs, unit/room numbers and listing codes exactly as written. Korean money amounts such as '200만 원' become '200万韩元' (zh-CN) or 'KRW 2,000,000' (en).",
-  "- Korean place and road names: give the usual Chinese/English name when one is well known (e.g. 제주시 → 济州市 / Jeju City, 애월읍 → 涯月邑 / Aewol-eup, 노형동 → 老衡洞 / Nohyeong-dong); otherwise keep the Korean road name and add a romanization in brackets.",
+  "- Keep numbers, amounts, units, dates, phone numbers, URLs, unit/room numbers and listing codes exactly as written. Korean money amounts such as '200만 원' become '200万韩元'.",
+  "- Korean place and road names: give the usual Chinese name when one is well known (e.g. 제주시 → 济州市, 애월읍 → 涯月邑, 노형동 → 老衡洞); otherwise keep the Korean road name and add a romanization in brackets.",
   "- Brand and product names (e.g. ACQUA DI GIORGIO ARMANI) stay in their original Latin spelling.",
   "- Hashtags stay hashtags; translate the word after '#'. Romanized tags (e.g. #xiangshui) stay as they are.",
   "- Short labels stay short; plain, clear wording, no marketing tone.",
@@ -37,6 +36,8 @@ export class ClaudeTranslator implements Translator {
   }
 
   async translate(req: TranslateRequest): Promise<string[]> {
+    // only zh-CN is paid for (English was removed); never send anything else to the API
+    if (!Object.hasOwn(TARGET, req.to)) throw new Error(`UNSUPPORTED_TARGET_LANG: ${String(req.to)}`);
     const idx: number[] = [];
     const src: string[] = [];
     req.texts.forEach((t, i) => {

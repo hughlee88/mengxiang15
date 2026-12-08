@@ -5,6 +5,12 @@ import { rateLimit } from "@/server/auth/rate-limit";
 import { isBotUserAgent, isPrefetch } from "@/server/tracking/bots";
 import { isVisitorId, newVisitorId, recordScanSafe } from "@/server/tracking/scan";
 
+/** "/en/rent" → "/zh-CN/rent"; null when the path is not under the removed English locale. */
+export function legacyLocalePath(pathname: string): string | null {
+  const m = /^\/en(?=\/|$)/i.exec(pathname);
+  return m ? "/zh-CN" + pathname.slice(m[0].length) : null;
+}
+
 /**
  * Proxy (Next 16 replacement for middleware; runs in the Node.js runtime). Deliberately small:
  *  - assigns an anonymous visitor id cookie (m15_vid) on page requests, used for QR attribution
@@ -12,6 +18,8 @@ import { isVisitorId, newVisitorId, recordScanSafe } from "@/server/tracking/sca
  *    (other params kept), and the scan is written AFTER the response via `after()` — the redirect never waits for the DB.
  *    Bots, prefetches and non-GET requests are not recorded; the store must be ACTIVE (checked in recordScan).
  *  - redirects "/" to the default customer locale "/zh-CN"
+ *  - English was removed: legacy "/en" and "/en/..." URLs redirect (308, or 307 together with a QR `s` param) to the same
+ *    path under "/zh-CN" — query string kept
  *  - TRIAL_MODE=1 (src/server/trial.ts): adds X-Robots-Tag: noindex, nofollow to every page
  * Authorization is NOT done here — every API route handler checks session/role/ownership itself.
  * /api is excluded from the matcher: proxy buffers request bodies (10MB default), which would truncate uploads.
@@ -23,11 +31,14 @@ export function proxy(request: NextRequest) {
 
   let res: NextResponse;
   const hasStoreParam = url.searchParams.has("s");
-  if (hasStoreParam || url.pathname === "/") {
+  const legacy = legacyLocalePath(url.pathname);
+  if (hasStoreParam || url.pathname === "/" || legacy) {
     const next = url.clone();
     next.searchParams.delete("s");
+    if (legacy) next.pathname = legacy;
     if (next.pathname === "/") next.pathname = "/zh-CN";
-    res = NextResponse.redirect(next, 307);
+    // permanent only for the plain language move; QR / root redirects stay temporary (never cached)
+    res = NextResponse.redirect(next, legacy && !hasStoreParam ? 308 : 307);
     const code = url.searchParams.get("s");
     const ua = request.headers.get("user-agent");
     if (code && request.method === "GET" && !isPrefetch(request.headers) && !isBotUserAgent(ua)) {

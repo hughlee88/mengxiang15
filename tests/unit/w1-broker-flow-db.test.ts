@@ -222,23 +222,46 @@ d("broker workflow — DB", () => {
 
     await db.featureFlag.update({ where: { key: "autoTranslate" }, data: { enabled: true } });
     await svc.listings.updateListing(broker1, draftId, { legal: { addr: "제주시 노형동 1", mgmtItems: "수도" } }, "ip");
-    expect(await db.translationJob.count({ where: { targetId: draftId, status: "pending" } })).toBe(2);
+    // zh-CN only — English is no longer machine-translated
+    expect(await db.translationJob.findMany({ where: { targetId: draftId, status: "pending" }, select: { lang: true } })).toEqual([{ lang: "zh_CN" }]);
     svc.tr.setTranslator(new svc.tr.NoopTranslator());
     expect(await svc.jobs.runTranslationJobs({ targetId: draftId })).toMatchObject({ skipped: "translator_unavailable", claimed: 0 });
     // another save while a job waits unclaimed → no duplicate
     await svc.listings.putListingI18n(broker1, draftId, "ko", { title: "노형동 원룸 (수정)", desc: "조용한 방", tags: ["취사 가능"] }, "ip");
-    expect(await db.translationJob.count({ where: { targetId: draftId, status: "pending" } })).toBe(2);
+    expect(await db.translationJob.count({ where: { targetId: draftId, status: "pending" } })).toBe(1);
 
     svc.tr.setTranslator(new svc.tr.DevTranslator());
-    expect(await svc.jobs.runTranslationJobs({ targetId: draftId })).toMatchObject({ claimed: 2, done: 2, failed: 0 });
+    expect(await svc.jobs.runTranslationJobs({ targetId: draftId })).toMatchObject({ claimed: 1, done: 1, failed: 0, cancelled: 0 });
     const l = await svc.listings.getListing(admin, draftId);
     expect(l.i18n["zh-CN"]).toMatchObject({ source: "machine", reviewStatus: "draft", title: "[机器翻译] 노형동 원룸 (수정)", tags: ["[机器翻译] 취사 가능"] });
     expect(l.i18n["zh-CN"]!.fields).toMatchObject({ addr: "[机器翻译] 제주시 노형동 1", mgmtItems: "[机器翻译] 수도" });
-    expect(l.i18n.en).toMatchObject({ source: "machine", reviewStatus: "draft", title: "[MT] 노형동 원룸 (수정)" });
+    expect(Object.keys(l.i18n).sort()).toEqual(["ko", "zh-CN"]);
+    expect(await db.listingI18n.count({ where: { listingId: draftId, lang: "en" } })).toBe(0);
     // a later Korean change overwrites an unreviewed machine draft
     await svc.listings.putListingI18n(broker1, draftId, "ko", { title: "노형동 원룸 v3", desc: "조용한 방", tags: [] }, "ip");
     await svc.jobs.runTranslationJobs({ targetId: draftId });
-    expect((await svc.listings.getListing(admin, draftId)).i18n.en).toMatchObject({ source: "machine", reviewStatus: "draft", title: "[MT] 노형동 원룸 v3", machineSuggestion: null });
+    expect((await svc.listings.getListing(admin, draftId)).i18n["zh-CN"]).toMatchObject({ source: "machine", reviewStatus: "draft", title: "[机器翻译] 노형동 원룸 v3", machineSuggestion: null });
+  });
+
+  it("D: legacy pending en jobs (queued before English was removed) are closed as failed, never sent to the translator", async () => {
+    const calls: string[] = [];
+    const spy = { name: "spy", available: true, translate: async (r: { texts: readonly string[]; to: string }) => { calls.push(r.to); return r.texts.map((t) => `[spy] ${t}`); } };
+    const legacy = await db.translationJob.create({ data: { targetType: "listing", targetId: draftId, lang: "en" } });
+    const zhJob = await db.translationJob.create({ data: { targetType: "listing", targetId: draftId, lang: "zh_CN" } });
+    const r = await svc.jobs.runTranslationJobs({ targetId: draftId, translator: spy });
+    expect(r).toMatchObject({ cancelled: 1, claimed: 1, done: 1, failed: 0 });
+    expect(calls).toEqual(["zh-CN"]);
+    const after = await db.translationJob.findUniqueOrThrow({ where: { id: legacy.id } });
+    expect(after).toMatchObject({ status: "failed", attempts: 0, lockedAt: null, error: svc.jobs.MT_LANG_DISABLED_ERROR });
+    expect(after.error).toMatch(/^LANG_DISABLED/);
+    expect(await db.translationJob.findUniqueOrThrow({ where: { id: zhJob.id } })).toMatchObject({ status: "done", provider: "spy" });
+    expect(await db.listingI18n.count({ where: { listingId: draftId, lang: "en" } })).toBe(0);
+    // cancelled even when no provider is configured (nothing is claimed then)
+    const legacy2 = await db.translationJob.create({ data: { targetType: "listing", targetId: draftId, lang: "en" } });
+    expect(await svc.jobs.runTranslationJobs({ targetId: draftId, translator: new svc.tr.NoopTranslator() })).toMatchObject({ skipped: "translator_unavailable", cancelled: 1, claimed: 0 });
+    expect((await db.translationJob.findUniqueOrThrow({ where: { id: legacy2.id } })).status).toBe("failed");
+    // the staff job status view never lists en
+    expect(Object.keys(await svc.jobs.translationJobStatus(db, "listing", draftId))).toEqual(["zh-CN"]);
   });
 
   it("D: a human-published translation is kept; the machine result goes to machineSuggestion + stale; customers never see it", async () => {
@@ -250,13 +273,11 @@ d("broker workflow — DB", () => {
     expect(zh).toMatchObject({ source: "human", reviewStatus: "published", title: before.title });
     expect(zh.sourceChangedAt).toBeInstanceOf(Date);
     expect((zh.machineSuggestion as { title: string; provider: string }).title).toBe("[机器翻译] 노형동 풀옵션 원룸(수정)");
-    const en = await db.listingI18n.findUniqueOrThrow({ where: { listingId_lang: { listingId: "seed_r1", lang: "en" } } });
-    expect(en).toMatchObject({ source: "machine", reviewStatus: "draft" });
-    // public: zh shows the human text; en falls back to zh (machine draft not published); no "[MT]" anywhere
-    expect((await svc.listings.getPublicListing("seed_r1", "zh-CN")).text.title).toBe(before.title);
-    const pubEn = await svc.listings.getPublicListing("seed_r1", "en");
-    expect(pubEn.text.lang).toBe("zh-CN");
-    expect(JSON.stringify(pubEn)).not.toMatch(/\[MT\]|\[机器翻译\]/);
+    expect(await db.listingI18n.count({ where: { listingId: "seed_r1", lang: "en" } })).toBe(0); // no English draft any more
+    // public: zh shows the human text; no machine text anywhere
+    const pubZh = await svc.listings.getPublicListing("seed_r1", "zh-CN");
+    expect(pubZh.text.title).toBe(before.title);
+    expect(JSON.stringify(pubZh)).not.toMatch(/\[MT\]|\[机器翻译\]/);
     // the interpreter's save clears the suggestion + stale flag
     await svc.listings.putListingI18n(interp, "seed_r1", "zh-CN", { title: before.title, desc: before.desc, tags: before.tags, fields: before.fields as Record<string, string>, reviewStatus: "published" }, "ip");
     const zh2 = await db.listingI18n.findUniqueOrThrow({ where: { listingId_lang: { listingId: "seed_r1", lang: "zh_CN" } } });
@@ -266,13 +287,12 @@ d("broker workflow — DB", () => {
 
   it("D: office source change → office drafts / suggestion; failed provider retries then fails", async () => {
     await svc.offices.updateOffice(broker1, "seed_office_1", { addr: "제주시 노형동 (새 주소)" }, "ip");
-    expect(await svc.jobs.runTranslationJobs({ targetType: "office", targetId: "seed_office_1" })).toMatchObject({ done: 2 });
+    expect(await svc.jobs.runTranslationJobs({ targetType: "office", targetId: "seed_office_1" })).toMatchObject({ done: 1 });
     const rows = await db.officeI18n.findMany({ where: { officeId: "seed_office_1" } });
     const zh = rows.find((r) => r.lang === "zh_CN")!;
-    const en = rows.find((r) => r.lang === "en")!;
     expect(zh).toMatchObject({ source: "human", reviewStatus: "published" });
     expect((zh.machineSuggestion as { addr: string }).addr).toBe("[机器翻译] 제주시 노형동 (새 주소)");
-    expect(en).toMatchObject({ source: "machine", reviewStatus: "draft", addr: "[MT] 제주시 노형동 (새 주소)" });
+    expect(rows.some((r) => r.lang === "en")).toBe(false);
 
     const boom = { name: "boom", available: true, translate: async () => { throw new Error("provider down"); } };
     await svc.offices.updateOffice(broker1, "seed_office_1", { brokerName: "김예시2" }, "ip");
@@ -284,7 +304,7 @@ d("broker workflow — DB", () => {
       console.error = errSpy;
     }
     const failed = await db.translationJob.findMany({ where: { targetId: "seed_office_1", status: "failed" } });
-    expect(failed).toHaveLength(2);
+    expect(failed).toHaveLength(1);
     expect(failed.every((j) => j.attempts === 3 && j.error === "provider down")).toBe(true);
     await db.featureFlag.update({ where: { key: "autoTranslate" }, data: { enabled: false } });
     expect(await svc.jobs.runTranslationJobs()).toMatchObject({ skipped: "flag_off" });

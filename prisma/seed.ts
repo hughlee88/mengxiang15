@@ -175,9 +175,9 @@ async function main() {
   await db.brokerOffice.upsert({ where: { id: OFFICE_ID }, create: { id: OFFICE_ID, ...office }, update: office });
   // QR stores: code (S0001…) comes from store_code_seq on first creation and is kept on re-seed (immutable).
   const STORES = [
-    { id: STORE_ID, nameZh: "示例便利店", nameEn: "Sample Mart", name: "示例 便利店 (개발용)", addr: "제주시 노형동 (예시)", ownerName: "홍길동", phone: "010-0000-0000", bankName: "예시은행", bankAccount: "000-0000-0000", accountHolder: "홍길동", bizRegNo: "000-00-00000", industry: "편의점", memo: "seed", status: "ACTIVE" as const, photo: "a1-1.jpg" },
-    { id: STORE2_ID, nameZh: "老衡咖啡（示例）", nameEn: "", name: "노형 카페 (예시)", addr: "제주시 노형동 (예시)", ownerName: "김카페", phone: "010-0000-0002", bankName: "예시은행", bankAccount: "000-0000-0002", accountHolder: "김카페", bizRegNo: "000-00-00002", industry: "카페", memo: "seed", status: "ACTIVE" as const, photo: "a2-1.jpg" },
-    { id: STORE3_ID, nameZh: "", nameEn: "", name: "연동 마트 (예시·휴업)", addr: "제주시 연동 (예시)", ownerName: "박마트", phone: "010-0000-0003", bankName: "예시은행", bankAccount: "000-0000-0003", accountHolder: "박마트", bizRegNo: "000-00-00003", industry: "마트", memo: "seed: SUSPENDED → 스캔 기록·매장 선택에서 제외", status: "SUSPENDED" as const, photo: "p1-1.jpg" },
+    { id: STORE_ID, nameZh: "示例便利店", name: "示例 便利店 (개발용)", addr: "제주시 노형동 (예시)", ownerName: "홍길동", phone: "010-0000-0000", bankName: "예시은행", bankAccount: "000-0000-0000", accountHolder: "홍길동", bizRegNo: "000-00-00000", industry: "편의점", memo: "seed", status: "ACTIVE" as const, photo: "a1-1.jpg" },
+    { id: STORE2_ID, nameZh: "老衡咖啡（示例）", name: "노형 카페 (예시)", addr: "제주시 노형동 (예시)", ownerName: "김카페", phone: "010-0000-0002", bankName: "예시은행", bankAccount: "000-0000-0002", accountHolder: "김카페", bizRegNo: "000-00-00002", industry: "카페", memo: "seed", status: "ACTIVE" as const, photo: "a2-1.jpg" },
+    { id: STORE3_ID, nameZh: "", name: "연동 마트 (예시·휴업)", addr: "제주시 연동 (예시)", ownerName: "박마트", phone: "010-0000-0003", bankName: "예시은행", bankAccount: "000-0000-0003", accountHolder: "박마트", bizRegNo: "000-00-00003", industry: "마트", memo: "seed: SUSPENDED → 스캔 기록·매장 선택에서 제외", status: "SUSPENDED" as const, photo: "p1-1.jpg" },
   ];
   for (const st of STORES) {
     const { photo, ...data } = st;

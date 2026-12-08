@@ -22,7 +22,6 @@ describe("listing field permissions (demo fld/canEdit)", () => {
   it("i18n: Korean original = ADMIN+BROKER, translations & review = ADMIN+INTERPRETER", () => {
     expect(i18nGroupFor("ko")).toBe("i18n:original");
     expect(i18nGroupFor("zh-CN")).toBe("i18n:translation");
-    expect(i18nGroupFor("en")).toBe("i18n:translation");
     expect(canEditGroup("BROKER", "i18n:original")).toBe(true);
     expect(canEditGroup("BROKER", "i18n:translation")).toBe(false);
     expect(canEditGroup("BROKER", "i18n:review")).toBe(false);

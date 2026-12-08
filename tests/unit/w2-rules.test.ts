@@ -204,12 +204,11 @@ describe("tracking helpers", () => {
 });
 
 describe("defect notes by language", () => {
-  const m = { noteZh: "窗框划痕", noteKo: "창틀 긁힘", noteEn: null };
-  it("ko → noteKo, en → noteEn (fallback zh), zh → noteZh", () => {
+  const m = { noteZh: "窗框划痕", noteKo: "창틀 긁힘", noteEn: "Scratched frame" };
+  it("ko → noteKo (fallback zh), zh → noteZh; a legacy noteEn is never shown", () => {
     expect(defectNoteFor(m, "ko")).toBe("창틀 긁힘");
-    expect(defectNoteFor(m, "en")).toBe("窗框划痕");
     expect(defectNoteFor(m, "zh-CN")).toBe("窗框划痕");
-    expect(defectNoteFor({ noteZh: "x", noteKo: null, noteEn: null }, "ko")).toBe("x");
+    expect(defectNoteFor({ noteZh: "x", noteKo: null }, "ko")).toBe("x");
   });
 });
 

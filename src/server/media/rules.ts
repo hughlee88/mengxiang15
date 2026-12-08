@@ -38,7 +38,10 @@ export function checkVideoDuration(durationSec: number | null, maxSeconds: numbe
   });
 }
 
-/** 하자 설명: zh-CN (customers), ko (Korean staff / ko customers), en (optional). Max length per language. */
+/**
+ * 하자 설명: zh-CN (customers), ko (Korean staff / ko customers). Max length per language. noteEn is legacy (English was
+ * removed): still accepted from old clients and stored, never shown.
+ */
 export const DEFECT_NOTE_MAX = 120;
 export const DEFECT_NOTE_KEYS = ["noteZh", "noteKo", "noteEn"] as const;
 export type DefectNotes = { noteZh: string | null; noteKo: string | null; noteEn: string | null };

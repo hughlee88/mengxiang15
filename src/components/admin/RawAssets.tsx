@@ -139,7 +139,6 @@ function PromotePicker({ listing, a, onDone }: { listing: { id: string; sec: str
   const [level, setLevel] = useState<DefectLevel>("minor");
   const [noteZh, setNoteZh] = useState("");
   const [noteKo, setNoteKo] = useState("");
-  const [noteEn, setNoteEn] = useState("");
   const [trimStart, setTrimStart] = useState("0");
   const [maxSec, setMaxSec] = useState<number | null>(null);
   const [dur, setDur] = useState<number | null | undefined>(undefined);
@@ -172,7 +171,7 @@ function PromotePicker({ listing, a, onDone }: { listing: { id: string; sec: str
         method: "POST",
         json: {
           category: cat,
-          ...(cat === "defects" ? { defectLevel: level, noteZh: noteZh.trim() || null, noteKo: noteKo.trim() || null, noteEn: noteEn.trim() || null } : {}),
+          ...(cat === "defects" ? { defectLevel: level, noteZh: noteZh.trim() || null, noteKo: noteKo.trim() || null } : {}),
           ...(kind === "video" && ts ? { trimStart: ts } : {}),
         },
       });
@@ -228,10 +227,6 @@ function PromotePicker({ listing, a, onDone }: { listing: { id: string; sec: str
           <label htmlFor={`${id}-note-ko`}>
             하자 설명 (한국어)
             <input id={`${id}-note-ko`} lang="ko" maxLength={120} value={noteKo} onChange={(e) => setNoteKo(e.target.value)} />
-          </label>
-          <label htmlFor={`${id}-note-en`}>
-            하자 설명 (영어, 선택)
-            <input id={`${id}-note-en`} lang="en" maxLength={120} value={noteEn} onChange={(e) => setNoteEn(e.target.value)} />
           </label>
         </>
       )}

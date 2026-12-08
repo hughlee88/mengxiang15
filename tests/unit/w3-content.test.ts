@@ -140,11 +140,13 @@ describe("content translations", () => {
   const ko = { lang: "ko" as const, title: "중고 의자", desc: "튼튼함", tags: [], extra: { defect: "다리 흠집" }, reviewStatus: "draft" };
   const zhDraft = { lang: "zh_CN" as const, title: "[机器翻译] 二手椅子", desc: "[机器翻译] 结实", tags: [], extra: { defect: "[机器翻译] 椅腿划痕" }, reviewStatus: "draft" };
   const zhPub = { ...zhDraft, title: "二手椅子", desc: "结实", extra: { defect: "椅腿划痕" }, reviewStatus: "published" };
-  it("unreviewed machine text is never public; zh-CN / en fall back to published zh-CN; ko uses the original", () => {
+  it("unreviewed machine text is never public; zh-CN needs published zh-CN; ko uses the original; legacy en rows are ignored", () => {
     expect(pickPublicContentText("SHOP_ITEM", [ko, zhDraft], "zh-CN")).toBeNull();
-    expect(pickPublicContentText("SHOP_ITEM", [ko, zhDraft], "en")).toBeNull();
     expect(pickPublicContentText("SHOP_ITEM", [ko, zhDraft], "ko")).toMatchObject({ lang: "ko", title: "중고 의자", extra: { defect: "다리 흠집" } });
-    expect(pickPublicContentText("SHOP_ITEM", [ko, zhPub], "en")).toMatchObject({ lang: "zh-CN", title: "二手椅子", extra: { defect: "椅腿划痕" }, untranslated: [] });
+    expect(pickPublicContentText("SHOP_ITEM", [ko, zhPub], "zh-CN")).toMatchObject({ lang: "zh-CN", title: "二手椅子", extra: { defect: "椅腿划痕" }, untranslated: [] });
+    const enPub = { ...zhPub, lang: "en" as const, title: "Used chair" };
+    expect(pickPublicContentText("SHOP_ITEM", [ko, zhDraft, enPub], "zh-CN")).toBeNull();
+    expect(pickPublicContentText("SHOP_ITEM", [{ ...ko, title: "" }, enPub, zhPub], "ko")).toMatchObject({ lang: "zh-CN" });
   });
   it("a Korean value added after publishing is null + untranslated (never Korean to zh-CN)", () => {
     const zhOld = { ...zhPub, extra: {} };
@@ -175,13 +177,12 @@ describe("misc rules", () => {
     expect(() => checkContentMediaSlot("TOUR", "mapWide", "photo", 0)).not.toThrow();
     expect(err(() => checkContentMediaSlot("SHOP_ITEM", "mapWide", "photo", 0)).code).toBe("CATEGORY_NOT_ALLOWED");
   });
-  it("store display names: zh → nameZh, en → nameEn → nameZh, fallback Korean name", () => {
-    const s = { name: "노형 카페", nameZh: "老衡咖啡", nameEn: "" };
+  it("store display names: zh → nameZh, fallback Korean name (legacy English names are never used)", () => {
+    const s = { name: "노형 카페", nameZh: "老衡咖啡", nameEn: "Nohyeong Cafe" };
     expect(storeDisplayName(s, "zh-CN")).toBe("老衡咖啡");
     expect(storeDisplayName(s, "en")).toBe("老衡咖啡");
-    expect(storeDisplayName({ ...s, nameEn: "Nohyeong Cafe" }, "en")).toBe("Nohyeong Cafe");
     expect(storeDisplayName(s, "ko")).toBe("노형 카페");
-    expect(storeDisplayName({ name: "노형 카페", nameZh: " ", nameEn: "" }, "zh-CN")).toBe("노형 카페");
+    expect(storeDisplayName({ name: "노형 카페", nameZh: " " }, "zh-CN")).toBe("노형 카페");
   });
   it("map links: https only, never Google", () => {
     expect(zMapUrl.safeParse("https://map.naver.com/p/x").success).toBe(true);

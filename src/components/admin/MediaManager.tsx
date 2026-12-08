@@ -9,11 +9,10 @@ import type { StaffListing } from "./ListingEditor";
 
 type M = StaffListing["media"][number];
 
-/** defect note per customer language: zh-CN customers see noteZh, ko → noteKo, en → noteEn (each falls back to noteZh) */
+/** defect note per customer language: zh-CN customers see noteZh, ko → noteKo (falls back to noteZh) */
 const NOTE_FIELDS = [
   ["noteZh", "zh-CN", "중국어"],
   ["noteKo", "ko", "한국어"],
-  ["noteEn", "en", "영어, 선택"],
 ] as const;
 
 /** Read a local video's duration in the browser (sent as durationSec; the server prefers its own probe). */
@@ -37,7 +36,7 @@ interface TrimAsk { file: File; category: MediaCategory; durationSec: number | n
 
 /**
  * 사진·동영상 관리: per category upload (count/limit from MEDIA_CATEGORIES), reorder (← →), delete,
- * defect level + notes (zh / ko / en), VIDEO_TOO_LONG → offer "잘라서 올리기(allowTrim)".
+ * defect level + notes (zh / ko), VIDEO_TOO_LONG → offer "잘라서 올리기(allowTrim)".
  */
 export function MediaManager({
   l, canEdit, canConfirmSibling = false, canMarkReference = false, onChange,
@@ -129,7 +128,7 @@ export function MediaManager({
     run("확인 기록 중…", async () => (await api<{ listing: StaffListing }>(`/api/listings/${l.id}/media/confirm-sibling`, { method: "POST", json: ids === "all" ? { all: true } : { ids } })).listing);
   const recategorize = (m: M, category: MediaCategory) =>
     run("분류 바꾸는 중…", () => api(`/api/listings/${l.id}/media/${m.id}`, { method: "PATCH", json: { category } }));
-  const patchDefect = (m: M, body: { defectLevel?: DefectLevel; noteZh?: string; noteKo?: string; noteEn?: string }) =>
+  const patchDefect = (m: M, body: { defectLevel?: DefectLevel; noteZh?: string; noteKo?: string }) =>
     run("저장 중…", () => api(`/api/listings/${l.id}/media/${m.id}`, { method: "PATCH", json: body }));
   const setReference = (m: M, isReference: boolean) =>
     run("저장 중…", () => api(`/api/listings/${l.id}/media/${m.id}`, { method: "PATCH", json: { isReference } }));
@@ -275,7 +274,7 @@ export function MediaManager({
           </div>
         );
       })}
-      <p className="fine">동영상은 서버가 720p로 변환하고 썸네일을 만듭니다 (처리 중 → 완료 / 실패). 완료 전·실패한 영상은 고객 화면에 나오지 않습니다. 1개당 최대 40초(설정값), 200MB 이하. 사진은 15MB 이하 JPG·PNG·WebP. 하자 사진은 정도(중·보통·경미)와 설명(중국어·한국어, 영어는 선택)을 함께 입력합니다. 한국어·영어 설명이 없으면 그 언어 화면에도 중국어 설명이 나옵니다. 고객 화면에 &ldquo;제시된 가격은 하자를 반영한 것(as is)&rdquo; 안내가 자동 표시됩니다. &lsquo;참고 이미지&rsquo;(운영자만 지정)는 실제 매물이 아닌 예시 사진·영상이라는 뜻으로, 고객 화면에 &ldquo;参考图片&rdquo; 표시가 붙습니다.</p>
+      <p className="fine">동영상은 서버가 720p로 변환하고 썸네일을 만듭니다 (처리 중 → 완료 / 실패). 완료 전·실패한 영상은 고객 화면에 나오지 않습니다. 1개당 최대 40초(설정값), 200MB 이하. 사진은 15MB 이하 JPG·PNG·WebP. 하자 사진은 정도(중·보통·경미)와 설명(중국어·한국어)을 함께 입력합니다. 한국어 설명이 없으면 한국어 화면에도 중국어 설명이 나옵니다. 고객 화면에 &ldquo;제시된 가격은 하자를 반영한 것(as is)&rdquo; 안내가 자동 표시됩니다. &lsquo;참고 이미지&rsquo;(운영자만 지정)는 실제 매물이 아닌 예시 사진·영상이라는 뜻으로, 고객 화면에 &ldquo;参考图片&rdquo; 표시가 붙습니다.</p>
     </section>
   );
 }

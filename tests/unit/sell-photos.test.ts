@@ -138,14 +138,13 @@ describe("JPEG metadata stripping", () => {
 });
 
 describe("localized business names (stores, travel agencies)", () => {
-  it("zh-CN → nameZh; en → nameEn → nameZh; ko / blank → Korean name", () => {
+  it("zh-CN → nameZh; ko / blank → Korean name; a legacy English name is never used", () => {
     const a = { name: "드림 여행사", nameZh: "梦想旅行社", nameEn: "Dream Travel" };
     expect(localizedName(a, "zh-CN")).toBe("梦想旅行社");
-    expect(localizedName(a, "en")).toBe("Dream Travel");
+    expect(localizedName(a, "en")).toBe("梦想旅行社");
     expect(localizedName(a, "ko")).toBe("드림 여행사");
-    expect(localizedName({ ...a, nameEn: " " }, "en")).toBe("梦想旅行社");
-    expect(localizedName({ name: "드림 여행사", nameZh: "", nameEn: "" }, "zh-CN")).toBe("드림 여행사");
-    expect(localizedName({ name: "드림 여행사", nameZh: "", nameEn: "" }, "en")).toBe("드림 여행사");
+    expect(localizedName({ name: "드림 여행사", nameZh: " " }, "zh-CN")).toBe("드림 여행사");
+    expect(localizedName({ name: "드림 여행사", nameZh: "" }, "en")).toBe("드림 여행사");
   });
 });
 

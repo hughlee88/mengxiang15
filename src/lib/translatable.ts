@@ -1,6 +1,6 @@
 /**
  * Free-text listing/office values that brokers type in Korean and that therefore need a per-language
- * translation before Chinese/English customers may see them. Shared by server and UI (no server imports).
+ * translation before Chinese customers may see them. Shared by server and UI (no server imports).
  *
  * Number / enum / date / boolean fields (areaM2, objType, dealType, money, floorsTotal, approvalDate,
  * direction, rooms, baths, terms.*, est numeric) are rendered by the UI from dictionaries and are NOT here.

@@ -104,7 +104,7 @@ export function translatorCheck(env: Env, autoTranslateFlag: boolean | null): Ch
   if (s === "claude")
     return autoTranslateFlag === false
       ? c("translator", "warn", "자동 번역: Claude 연결됨, 기능 플래그 autoTranslate 꺼짐", "관리자 화면 설정에서 자동 번역을 켜야 초안이 만들어집니다")
-      : c("translator", "ok", "자동 번역: Claude API (TRANSLATOR=claude)", `중국어·영어 초안을 만들고 통역원이 검수합니다${flag}`);
+      : c("translator", "ok", "자동 번역: Claude API (TRANSLATOR=claude)", `중국어 초안을 만들고 통역원이 검수합니다${flag}`);
   if (s === "claude-no-key") return c("translator", "fail", "자동 번역: TRANSLATOR=claude 인데 ANTHROPIC_API_KEY 가 비어 있음", `Actions → Translator setup 으로 키를 넣으세요${flag}`);
   if (s === "dev")
     return c("translator", isProductionEnv(env) ? "info" : "ok", "자동 번역: 개발용 가짜 번역 (TRANSLATOR=dev)", `“[机器翻译] 원문” 형태의 초안을 만듭니다. 통역원 검수 흐름 시험용${flag}`);

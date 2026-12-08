@@ -20,7 +20,7 @@ export const ACTIONS = [
   "listing:media",
   /** Korean original intro text/tags (shared ADMIN + BROKER) */
   "listing:i18n:original",
-  /** zh-CN / en translations + review status (ADMIN + INTERPRETER) */
+  /** zh-CN translations + review status (ADMIN + INTERPRETER) */
   "listing:i18n:translate",
   /** 자료 올리기: upload / list / download / delete ORIGINAL files of a listing (ADMIN + BROKER own office; never INTERPRETER) */
   "listing:raw",
@@ -38,7 +38,7 @@ export const ACTIONS = [
   "office:read",
   "office:manage",
   "office:update_own",
-  /** zh-CN / en translations of office name/addr/brokerName (ADMIN + INTERPRETER) */
+  /** zh-CN translations of office name/addr/brokerName (ADMIN + INTERPRETER) */
   "office:i18n:translate",
   "user:manage",
   // settings / audit
@@ -69,7 +69,7 @@ export const ACTIONS = [
   "content:manage",
   /** approve / reject / hide / unhide; approval queue — ADMIN */
   "content:approve",
-  /** zh-CN / en content translations + review status (ADMIN + INTERPRETER) */
+  /** zh-CN content translations + review status (ADMIN + INTERPRETER) */
   "content:i18n:translate",
   /** travel agencies (여행사) master data — ADMIN */
   "agency:manage",

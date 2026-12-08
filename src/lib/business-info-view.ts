@@ -4,8 +4,8 @@
  */
 /**
  * Legally displayed fields only (전자상거래법 제10조·제13조 사업자 표시, 개인정보 보호법 제30조 보호책임자 연락처) — the
- * whitelist served by GET /api/public/business-info and rendered in the customer footer. zh-CN / en use the
- * companyNameZh / addressZh (companyNameEn / addressEn) variants when present, else the Korean value.
+ * whitelist served by GET /api/public/business-info and rendered in the customer footer. zh-CN uses the
+ * companyNameZh / addressZh variants when present, else the Korean value.
  * NOT included: privacy officer title and anything not listed here.
  */
 export interface PublicBusinessInfo {

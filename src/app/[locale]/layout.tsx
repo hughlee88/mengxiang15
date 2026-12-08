@@ -30,7 +30,7 @@ export const viewport: Viewport = {
   ],
 };
 
-/** Customer root layout (zh-CN | ko | en). Admin has its own root layout under /admin (Korean). */
+/** Customer root layout (zh-CN | ko). Admin has its own root layout under /admin (Korean). */
 export default async function CustomerRootLayout({ children, params }: LayoutProps<"/[locale]">) {
   const { locale } = await params;
   if (!isLocale(locale)) notFound();

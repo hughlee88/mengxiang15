@@ -4,7 +4,7 @@
  *  - 구분(area), 소개글·태그 (Korean original i18n), 사진 배치(media): 플랫폼·중개사 공동 (ADMIN + BROKER)
  *  - 외부 링크 (linkUrl, optional homepage / landing page): 플랫폼·중개사 공동 (ADMIN + BROKER); a broker change on a
  *    published listing needs re-approval like the price / legal items (customer-visible, not translated)
- *  - 중국어/영어 소개 (zh-CN, en i18n) and review status: 플랫폼 (ADMIN + INTERPRETER)
+ *  - 중국어 소개 (zh-CN i18n) and review status: 플랫폼 (ADMIN + INTERPRETER)
  */
 import type { ApiLang } from "@/lib/lang";
 import type { Role } from "./permissions";

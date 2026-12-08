@@ -66,7 +66,8 @@ export const CONTRACT_SUB_KO: Record<string, string> = { SUBMITTED: "운영자 �
 export const CONTRACT_SUB_BD: Record<string, string> = { SUBMITTED: "pending", CONFIRMED: "approved", REJECTED: "miss" };
 export const STORE_STATUS_KO: Record<string, string> = { ACTIVE: "운영 중", SUSPENDED: "일시 중지", CLOSED: "해지" };
 export const STORE_STATUS_BD: Record<string, string> = { ACTIVE: "approved", SUSPENDED: "pending", CLOSED: "hidden" };
-export const LANG_KO: Record<string, string> = { "zh-CN": "중국어", ko: "한국어", en: "영어" };
+/** customer language of stored records (en: legacy inquiries made before English was removed) */
+export const LANG_KO: Record<string, string> = { "zh-CN": "중국어", ko: "한국어", en: "영어(이전)" };
 
 /** "2026. 12. 2. 오후 3:04" */
 export function fmtDateTime(iso: string | null | undefined) {

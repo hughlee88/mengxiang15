@@ -12,7 +12,8 @@
  *               customers until ADMIN confirms); defect photos never. Deletion is reference-counted (media/refs.ts).
  *  legalFixed   unit: UNIT_FIXED_LEGAL_KEYS (+ est); building: BUILDING_FIXED_LEGAL_KEYS (+ legalExtra, est location keys).
  *               Deal terms (deposit, rent, …) are never copied. → broker must confirm (legalConfirmedAt) before submit.
- *  terms        rental terms. text: Korean title / desc / tags. translations: zh-CN / en rows (see planTranslationCopy).
+ *  terms        rental terms. text: Korean title / desc / tags. translations: zh-CN rows (see planTranslationCopy;
+ *               legacy en rows are not copied — English was removed).
  *               A published row stays published only if the TARGET's publish gate passes (incl. the target office's
  *               published office translation); otherwise it is imported as "reviewed" (report.officeTranslationMissing).
  *
@@ -24,7 +25,6 @@ import {
   BUILDING_COMMON_MEDIA, BUILDING_EST_KEYS, BUILDING_FIXED_LEGAL_KEYS, estFieldsFor, LEGAL_FIELDS, MEDIA_CATEGORIES, mediaCategoriesFor,
   NEVER_FROM_OTHER_UNIT_MEDIA, SIBLING_UNIT_FLAG, UNIT_FIXED_LEGAL_KEYS, VARIABLE_LEGAL_KEYS, type LegalKey, type MediaCategory,
 } from "@/lib/listing-fields";
-import { fromDbLang } from "@/lib/lang";
 import {
   cleanFields, cleanFieldSources, missingFieldTranslations, missingOfficeTranslations, snapshotsDiffer, staleFieldTranslations, textSourceSnapshot,
   type MissingTranslation,
@@ -130,7 +130,7 @@ type KoText = { title: string; desc: string; tags: string[] } | null;
 const sameKo = (a: KoText, b: KoText) => (a?.title ?? "") === (b?.title ?? "") && (a?.desc ?? "") === (b?.desc ?? "") && (a?.tags ?? []).join("\u0000") === (b?.tags ?? []).join("\u0000");
 
 export interface TranslationCopyResult {
-  lang: "zh-CN" | "en";
+  lang: "zh-CN";
   sourceStatus: string;
   reviewStatus: "draft" | "reviewed" | "published";
   /** reviewed / published status reused unchanged */
@@ -149,7 +149,7 @@ export interface TranslationCopyResult {
 }
 
 /**
- * How one zh-CN / en row is reused (pure). The row keeps its review status only when the target's Korean text and
+ * How one zh-CN row is reused (pure). The row keeps its review status only when the target's Korean text and
  * every Korean value it translates are identical to what it was made from; otherwise it is downgraded (draft when the
  * Korean title/desc/tags differ, else published → reviewed) and flagged stale. Field translations are kept with their
  * recorded source so the per-field check requires re-translation of exactly the changed fields.
@@ -329,8 +329,8 @@ export async function importFromListing(actor: Actor, targetId: string, body: un
       const translations: TranslationCopyResult[] = [];
       if (parts.translations) {
         for (const row of source.i18n) {
-          if (row.lang === "ko") continue;
-          const lang = fromDbLang(row.lang) as "zh-CN" | "en";
+          if (row.lang !== "zh_CN") continue; // ko is the Korean text part; legacy en rows are not copied
+          const lang = "zh-CN" as const;
           // the TARGET office's published office translation decides (the source may belong to another office)
           const officeMissing = missingOfficeTranslations(officeTextOf(target.office), publishedOfficeText(target.office, lang));
           const plan = planTranslationCopy(row, { ko: srcKo, text: textSourceOfListing(source) }, { ko: tgtKo, text: textSourceOfListing(updated) }, officeMissing);

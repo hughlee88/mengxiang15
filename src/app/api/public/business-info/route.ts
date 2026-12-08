@@ -4,7 +4,7 @@ import { json, open } from "@/server/http";
 import { getPublicBusinessInfo } from "@/server/business-info";
 
 /**
- * GET /api/public/business-info?lang=zh-CN|ko|en → the legally displayed operator fields only (company, representative,
+ * GET /api/public/business-info?lang=zh-CN|ko → the legally displayed operator fields only (company, representative,
  * 사업자등록번호, 통신판매업 신고번호, address, customer contact, privacy officer name + contact, hosting) or null when
  * not configured. Whitelist: src/lib/business-info.ts publicBusinessInfo.
  */

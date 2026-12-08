@@ -7,7 +7,7 @@
  *  - privacy: ADMIN detail lists the photos, other roles get null, download ADMIN-only + PII-logged, wrong inquiry 404,
  *    the customer response carries nothing
  *  - delete by the uploader only (unlinked only); worker cleanup after 24 h (linked kept)
- *  - agency nameZh / nameEn via the admin API and localized on public tour / travel-product pages
+ *  - agency nameZh via the admin API (legacy nameEn accepted, never shown) and localized on public tour / travel-product pages
  * Runs against a THROWAWAY database after `prisma migrate deploy` + `prisma db seed`. Needs ffmpeg. Skipped unless
  * M15_TEST_DATABASE_URL:  M15_TEST_DATABASE_URL=postgresql://…/m15_test_x npx vitest run tests/unit/sell-photos-db.test.ts
  */
@@ -258,27 +258,27 @@ d("我要卖 photos + agency names — DB", () => {
     expect(await stat(path.join(storageDir, kept.storageKey))).toBeTruthy();
   });
 
-  it("agency nameZh / nameEn: admin API accepts / returns them; public tour & travel product localized", async () => {
+  it("agency nameZh: admin API accepts / returns it (legacy nameEn accepted but not returned); public tour & travel product localized", async () => {
     const created = await agencies.createAgency(admin, { name: "한라 여행사", nameZh: "汉拿旅行社", nameEn: "Halla Tours" }, "ip");
-    expect(created).toMatchObject({ name: "한라 여행사", nameZh: "汉拿旅行社", nameEn: "Halla Tours" });
-    expect((await agencies.listAgencies(admin)).items.find((x) => x.id === created.id)).toMatchObject({ nameZh: "汉拿旅行社", nameEn: "Halla Tours" });
+    expect(created).toMatchObject({ name: "한라 여행사", nameZh: "汉拿旅行社" });
+    expect(created).not.toHaveProperty("nameEn");
+    expect((await agencies.listAgencies(admin)).items.find((x) => x.id === created.id)).toMatchObject({ nameZh: "汉拿旅行社" });
     const upd = await agencies.updateAgency(admin, created.id, { nameEn: "" }, "ip");
-    expect(upd.nameEn).toBe("");
+    expect(upd).not.toHaveProperty("nameEn");
     expect(await code(agencies.createAgency(admin, { name: "x", nameZh: "y".repeat(81) }, "ip"))).toMatch(/^ZodError:/);
     expect(await code(agencies.updateAgency(interp1, created.id, { nameZh: "z" }, "ip"))).toBe("FORBIDDEN");
 
-    // seed agency: 드림 여행사 (예시) / 梦想旅行社（示例） / Dream Travel (sample)
+    // seed agency: 드림 여행사 (예시) / 梦想旅行社（示例）; a legacy English name is never shown (lang=en → zh-CN)
+    await db.agency.update({ where: { id: "seed_agency_1" }, data: { nameEn: "Dream Travel (sample)" } });
     const name = async (lang: string) => ((await pub.getPublicContent("TOUR", "seed_tour_1", lang)) as { agency: { name: string } | null }).agency?.name;
     expect(await name("zh-CN")).toBe("梦想旅行社（示例）");
-    expect(await name("en")).toBe("Dream Travel (sample)");
+    expect(await name("en")).toBe("梦想旅行社（示例）");
     expect(await name("ko")).toBe("드림 여행사 (예시)");
     const tp = (await pub.getPublicContent("TRAVEL_PRODUCT", "seed_travel_1", "en")) as { agency: { name: string } | null };
-    expect(tp.agency?.name).toBe("Dream Travel (sample)");
+    expect(tp.agency?.name).toBe("梦想旅行社（示例）");
     const list = await pub.listPublicContent("TRAVEL_PRODUCT", new URLSearchParams({ lang: "zh-CN" }));
     expect((list.items as { agency: { name: string } | null }[]).filter((x) => x.agency).every((x) => x.agency!.name === "梦想旅行社（示例）")).toBe(true);
-    // en without nameEn → nameZh; neither → Korean
-    await db.agency.update({ where: { id: "seed_agency_1" }, data: { nameEn: "" } });
-    expect(await name("en")).toBe("梦想旅行社（示例）");
+    // no nameZh → Korean
     await db.agency.update({ where: { id: "seed_agency_1" }, data: { nameZh: "" } });
     expect(await name("zh-CN")).toBe("드림 여행사 (예시)");
     expect(await name("en")).toBe("드림 여행사 (예시)");

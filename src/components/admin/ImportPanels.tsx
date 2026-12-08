@@ -32,7 +32,7 @@ export interface ImportReport {
   terms?: { copied: string[] };
   text?: { copied: boolean };
   media?: { copied: { id: string; sourceMediaId: string; category: string; flag: string | null }[]; skipped: { id: string; category: string; reason: string }[]; siblingPending: number };
-  translations?: { lang: "zh-CN" | "en"; sourceStatus: string; reviewStatus: string; kept: boolean; textChanged: boolean; staleFields: string[]; missingFields: string[] }[];
+  translations?: { lang: "zh-CN"; sourceStatus: string; reviewStatus: string; kept: boolean; textChanged: boolean; staleFields: string[]; missingFields: string[] }[];
   parts: ImportParts;
 }
 
@@ -43,7 +43,7 @@ const PART_KO: Record<"media" | "legalFixed" | "terms" | "text" | "translations"
   legalFixed: "고정 법정 항목",
   terms: "임대 조건",
   text: "소개글(한국어)",
-  translations: "번역(중국어·영어)",
+  translations: "번역(중국어)",
 };
 const PART_HINT: Record<keyof typeof PART_KO, string> = {
   media: "파일을 다시 올리지 않고 같은 파일을 함께 씁니다",

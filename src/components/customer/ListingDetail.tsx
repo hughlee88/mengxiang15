@@ -21,7 +21,7 @@ import { FavoriteSlot } from "./MyPageFavorite";
 import { priceLine, stayChip, subLabel, wonFor } from "./format";
 import type { PublicCard, PublicListing } from "./types";
 
-/** value "" → row hidden · original → Korean official text shown in parentheses (zh-CN / en) */
+/** value "" → row hidden · original → Korean official text shown in parentheses (zh-CN) */
 type Row = [label: string, value: string, original?: string];
 
 export function DetailHeader({ locale }: { locale: Locale }) {
@@ -67,7 +67,7 @@ function Kv({ rows, className }: { rows: Row[]; className?: string }) {
   );
 }
 
-/** Label for a legal/office/est field: ko → listing-fields ko, zh-CN/en → dictionary (zh copy reviewed in i18n files). */
+/** Label for a legal/office/est field: ko → listing-fields ko, zh-CN → dictionary (zh copy reviewed in i18n files). */
 function fieldLabel(locale: Locale, def: { ko: string; zh: string }, enKey: MsgKey): string {
   if (locale === "ko") return def.ko.replace(/\((원|원\/월)\)$/, "");
   return translator(locale)(enKey);

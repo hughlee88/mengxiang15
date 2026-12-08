@@ -29,15 +29,24 @@ describe("ClaudeTranslator", () => {
   it("does not call the API for an all-empty batch", async () => {
     const seen: Record<string, unknown>[] = [];
     const t = new ClaudeTranslator("k", CLAUDE_MT_MODEL, { fetch: fakeFetch(() => msg("{}"), seen), maxRetries: 0 });
-    expect(await t.translate({ texts: ["", " "], from: "ko", to: "en" })).toEqual(["", " "]);
+    expect(await t.translate({ texts: ["", " "], from: "ko", to: "zh-CN" })).toEqual(["", " "]);
     expect(seen).toHaveLength(0);
   });
 
   it("rejects a wrong number of translations, non-JSON and refusals", async () => {
     const mk = (r: unknown) => new ClaudeTranslator("k", CLAUDE_MT_MODEL, { fetch: fakeFetch(() => r), maxRetries: 0 });
-    await expect(mk(msg(JSON.stringify({ translations: ["a"] }))).translate({ texts: ["가", "나"], from: "ko", to: "en" })).rejects.toThrow(/expected 2/);
-    await expect(mk(msg("hello")).translate({ texts: ["가"], from: "ko", to: "en" })).rejects.toThrow(/not JSON/);
-    await expect(mk(msg("", "refusal")).translate({ texts: ["가"], from: "ko", to: "en" })).rejects.toThrow(/refusal/);
+    await expect(mk(msg(JSON.stringify({ translations: ["a"] }))).translate({ texts: ["가", "나"], from: "ko", to: "zh-CN" })).rejects.toThrow(/expected 2/);
+    await expect(mk(msg("hello")).translate({ texts: ["가"], from: "ko", to: "zh-CN" })).rejects.toThrow(/not JSON/);
+    await expect(mk(msg("", "refusal")).translate({ texts: ["가"], from: "ko", to: "zh-CN" })).rejects.toThrow(/refusal/);
+  });
+
+  it("English was removed: an en request is refused without calling the API; the prompt targets Chinese only", async () => {
+    const seen: Record<string, unknown>[] = [];
+    const t = new ClaudeTranslator("k", CLAUDE_MT_MODEL, { fetch: fakeFetch(() => msg(JSON.stringify({ translations: ["x"] })), seen), maxRetries: 0 });
+    await expect(t.translate({ texts: ["가"], from: "ko", to: "en" as never })).rejects.toThrow(/UNSUPPORTED_TARGET_LANG/);
+    expect(seen).toHaveLength(0);
+    await t.translate({ texts: ["가"], from: "ko", to: "zh-CN" });
+    expect(JSON.stringify(seen[0])).not.toMatch(/English/);
   });
 });
 

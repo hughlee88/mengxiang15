@@ -3,15 +3,14 @@ import { DevTranslator, getTranslator, NoopTranslator, setTranslator } from "@/s
 import { decideMachineWrite, flattenListingSource, flattenOfficeSource, isEmptyListingSource, listingMtSource } from "@/server/translate/plan";
 
 describe("DevTranslator (TRANSLATOR=dev) — clearly fake, deterministic", () => {
-  it("marks zh-CN with [机器翻译] and en with [MT]; empty stays empty", async () => {
+  it("marks zh-CN with [机器翻译]; empty stays empty", async () => {
     const t = new DevTranslator();
     expect(await t.translate({ texts: ["노형동 원룸", "", " "], from: "ko", to: "zh-CN" })).toEqual(["[机器翻译] 노형동 원룸", "", " "]);
-    expect(await t.translate({ texts: ["노형동 원룸"], from: "ko", to: "en" })).toEqual(["[MT] 노형동 원룸"]);
   });
   it("Noop is unavailable and refuses to translate", async () => {
     const n = new NoopTranslator();
     expect(n.available).toBe(false);
-    await expect(n.translate({ texts: ["a"], from: "ko", to: "en" })).rejects.toThrow();
+    await expect(n.translate({ texts: ["a"], from: "ko", to: "zh-CN" })).rejects.toThrow();
   });
 });
 
@@ -52,10 +51,10 @@ describe("machine translation plan", () => {
   it("flatten → one batch; rebuild maps results back by key", async () => {
     const s = listingMtSource({ title: "원룸", desc: "조용함", tags: ["취사"] }, listing);
     const f = flattenListingSource(s);
-    const out = f.rebuild(await new DevTranslator().translate({ texts: f.texts, from: "ko", to: "en" }));
-    expect(out.title).toBe("[MT] 원룸");
-    expect(out.tags).toEqual(["[MT] 취사"]);
-    expect(out.fields.addr).toBe("[MT] 제주시 노형동");
+    const out = f.rebuild(await new DevTranslator().translate({ texts: f.texts, from: "ko", to: "zh-CN" }));
+    expect(out.title).toBe("[机器翻译] 원룸");
+    expect(out.tags).toEqual(["[机器翻译] 취사"]);
+    expect(out.fields.addr).toBe("[机器翻译] 제주시 노형동");
     expect(Object.keys(out.fields).sort()).toEqual(["addr", "mgmtItems", "moveIn"]);
     expect(() => f.rebuild(["x"])).toThrow();
   });

@@ -134,19 +134,18 @@ export function ApprovalQueue() {
 
 /* ───────────────────────────── 여행사 ───────────────────────────── */
 
-interface AgencyRow { id: string; name: string; nameZh: string; nameEn: string; active: boolean; contactName: string; phoneMasked: string; createdAt: string; updatedAt: string }
+interface AgencyRow { id: string; name: string; nameZh: string; active: boolean; contactName: string; phoneMasked: string; createdAt: string; updatedAt: string }
 interface AgencyFull extends AgencyRow {
   phone: string; wechatId: string; bankName: string; bankAccount: string; accountHolder: string; bizRegNo: string;
   /** optional homepage / landing page shown to customers (null = none) */
   linkUrl: string | null;
   users: { id: string; email: string | null; name: string | null; status: string }[];
 }
-type AgencyFields = Pick<AgencyFull, "name" | "nameZh" | "nameEn" | "contactName" | "phone" | "wechatId" | "bankName" | "bankAccount" | "accountHolder" | "bizRegNo"> & { linkUrl: string; active: boolean };
-const EMPTY_AGENCY: AgencyFields = { name: "", nameZh: "", nameEn: "", contactName: "", phone: "", wechatId: "", bankName: "", bankAccount: "", accountHolder: "", bizRegNo: "", linkUrl: "", active: true };
+type AgencyFields = Pick<AgencyFull, "name" | "nameZh" | "contactName" | "phone" | "wechatId" | "bankName" | "bankAccount" | "accountHolder" | "bizRegNo"> & { linkUrl: string; active: boolean };
+const EMPTY_AGENCY: AgencyFields = { name: "", nameZh: "", contactName: "", phone: "", wechatId: "", bankName: "", bankAccount: "", accountHolder: "", bizRegNo: "", linkUrl: "", active: true };
 const AGENCY_TEXT: { key: Exclude<keyof AgencyFields, "active">; label: string; max: number; hint?: string }[] = [
   { key: "name", label: "여행사 이름 (한국어) *", max: 80 },
   { key: "nameZh", label: "중국어 이름", max: 80, hint: "고객 관광지·여행 상품 화면(중국어)에 표시. 비우면 한국어 이름" },
-  { key: "nameEn", label: "영어 이름", max: 80, hint: "영어 화면에 표시. 비우면 중국어 → 한국어 이름" },
   { key: "contactName", label: "담당자", max: 60 },
   { key: "phone", label: "연락처", max: 30 },
   { key: "wechatId", label: "위챗 ID", max: 40 },
@@ -181,7 +180,7 @@ function AgencyForm({ initial, submitLabel, onSubmit }: { initial: AgencyFields;
           <label key={f.key}>
             {f.label}
             <input
-              value={v[f.key]} maxLength={f.max} lang={f.key === "nameZh" ? "zh-CN" : f.key === "nameEn" ? "en" : undefined}
+              value={v[f.key]} maxLength={f.max} lang={f.key === "nameZh" ? "zh-CN" : undefined}
               onChange={(e) => setV({ ...v, [f.key]: e.target.value })} aria-describedby={f.hint ? `ag-${f.key}` : undefined}
             />
             {f.hint && <span className="fine" id={`ag-${f.key}`}>{f.hint}</span>}
@@ -309,7 +308,7 @@ export function AgencyDetail({ id, justCreated }: { id: string; justCreated: boo
 
   if (err) return (<><p><Link className="mini" href="/admin/agencies">← 여행사 목록</Link></p><ErrorBox error={err} /></>);
   if (!a) return <div className="empty" role="status">불러오는 중…</div>;
-  const fields: AgencyFields = { name: a.name, nameZh: a.nameZh, nameEn: a.nameEn, contactName: a.contactName, phone: a.phone, wechatId: a.wechatId, bankName: a.bankName, bankAccount: a.bankAccount, accountHolder: a.accountHolder, bizRegNo: a.bizRegNo, linkUrl: a.linkUrl ?? "", active: a.active };
+  const fields: AgencyFields = { name: a.name, nameZh: a.nameZh, contactName: a.contactName, phone: a.phone, wechatId: a.wechatId, bankName: a.bankName, bankAccount: a.bankAccount, accountHolder: a.accountHolder, bizRegNo: a.bizRegNo, linkUrl: a.linkUrl ?? "", active: a.active };
   return (
     <>
       <p style={{ margin: "0 0 10px" }}><Link className="mini" href="/admin/agencies">← 여행사 목록</Link></p>

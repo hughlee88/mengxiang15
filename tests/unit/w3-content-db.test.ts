@@ -136,7 +136,7 @@ d("W3 content — DB", () => {
     await addPhoto("SHOP_ITEM", id);
     expect((await svc.content.transitionContent(admin, "SHOP_ITEM", id, "approve", undefined, "ip")).status).toBe("approved");
 
-    // approved but no published zh-CN text → not public in zh-CN / en; public in ko (original)
+    // approved but no published zh-CN text → not public in zh-CN; public in ko (original)
     const ids = async (lang: string) => (await svc.pub.listPublicContent("SHOP_ITEM", new URLSearchParams({ lang, take: "50" }))).items.map((x) => x!.id);
     expect(await ids("zh-CN")).not.toContain(id);
     expect(await ids("ko")).toContain(id);
@@ -145,7 +145,8 @@ d("W3 content — DB", () => {
     svc.tr.setTranslator(new svc.tr.DevTranslator());
     await svc.content.updateContent(seller1, "SHOP_ITEM", id, { ko: { desc: "원목 책상" } }, "ip"); // → pending again (re-approval)
     const r1 = await svc.jobs.runTranslationJobs({ targetType: "content", targetId: `SHOP_ITEM:${id}` });
-    expect(r1.done).toBe(2);
+    expect(r1.done).toBe(1); // zh-CN only (English is no longer machine-translated)
+    expect(await db.contentI18n.count({ where: { ownerType: "SHOP_ITEM", ownerId: id, lang: "en" } })).toBe(0);
     const zh = await db.contentI18n.findUniqueOrThrow({ where: { ownerType_ownerId_lang: { ownerType: "SHOP_ITEM", ownerId: id, lang: "zh_CN" } } });
     expect(zh).toMatchObject({ source: "machine", reviewStatus: "draft" });
     expect(zh.title.startsWith("[机器翻译]")).toBe(true);
@@ -159,7 +160,7 @@ d("W3 content — DB", () => {
     expect(await code(svc.content.putContentI18n(seller1, "SHOP_ITEM", id, "zh-CN", { title: "书桌", reviewStatus: "published" }, "ip"))).toBe("FORBIDDEN");
     await svc.content.putContentI18n(interp1, "SHOP_ITEM", id, "zh-CN", { title: "书桌", desc: "实木书桌", extra: { defect: "无" }, reviewStatus: "published" }, "ip");
     expect(await ids("zh-CN")).toContain(id);
-    expect(await ids("en")).toContain(id); // en falls back to published zh-CN
+    expect(await ids("en")).toContain(id); // lang=en (removed) is served as the default zh-CN
     // public view: no seller identity / staff fields, no Korean
     const pub = await svc.pub.getPublicContent("SHOP_ITEM", id, "zh-CN");
     expect(pub).toMatchObject({ seller: "USER", cond: "USED", extra: { defect: "无" }, text: { lang: "zh-CN", title: "书桌" } });

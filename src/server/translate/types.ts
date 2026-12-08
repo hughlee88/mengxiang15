@@ -3,7 +3,8 @@
  * Seoul), Claude API, DeepL. Results are ALWAYS drafts (source=machine, reviewStatus=draft); an interpreter must
  * review and publish them. Never call a provider that is not reachable from Korea / China, never Google.
  */
-export type MtTargetLang = "zh-CN" | "en";
+/** Only Simplified Chinese is machine-translated (English was removed from the platform; customers are Chinese-speaking). */
+export type MtTargetLang = "zh-CN";
 
 export interface TranslateRequest {
   /** Korean source strings (the batch keeps order; empty strings come back empty) */
@@ -21,4 +22,4 @@ export interface Translator {
 }
 
 /** Languages the platform machine-translates Korean originals into (customer languages other than ko). */
-export const MT_TARGET_LANGS: readonly MtTargetLang[] = ["zh-CN", "en"];
+export const MT_TARGET_LANGS: readonly MtTargetLang[] = ["zh-CN"];

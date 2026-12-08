@@ -9,32 +9,26 @@ import { MT_DRAFT_KO, MtDraftBadge, StaleBadge } from "./TranslationPanel";
 import { useFlash } from "./flash";
 import type { StaffContent } from "./ContentEditor";
 
-type Lang = "zh-CN" | "en";
-const LANG_KO: Record<Lang, string> = { "zh-CN": "중국어(간체)", en: "영어" };
+/** the only translation language (English was removed from the platform) */
+type Lang = "zh-CN";
+const LANG_KO: Record<Lang, string> = { "zh-CN": "중국어(간체)" };
 
 /**
  * 번역 검수 for content (title / desc / tags + type extra fields such as 하자 설명, 일정, 혜택): Korean original (read-only) beside
- * the zh-CN / en editor. ADMIN + INTERPRETER edit and set the review status; only "published" text reaches customers.
+ * the zh-CN editor. ADMIN + INTERPRETER edit and set the review status; only "published" text reaches customers.
  */
 export function ContentTranslation({ item, slug, onChange }: { item: StaffContent; slug: string; onChange: (c: StaffContent) => void }) {
-  const [lang, setLang] = useState<Lang>("zh-CN");
-  const [, setOk] = useFlash(`ctr:${lang}`);
+  const lang: Lang = "zh-CN";
+  const r = item.i18n[lang];
   return (
     <section className="asec" aria-labelledby="c-tr">
       <h2 id="c-tr">번역 · 검수 <span className="lock">플랫폼·통역원</span></h2>
-      <div className="acts-row" role="group" aria-label="번역 언어" style={{ marginBottom: 10 }}>
-        {(["zh-CN", "en"] as Lang[]).map((x) => {
-          const r = item.i18n[x];
-          return (
-            <button key={x} className={`mini ${lang === x ? "pri" : ""}`} aria-pressed={lang === x} onClick={() => { setLang(x); setOk(null); }}>
-              {LANG_KO[x]} · {r ? REVIEW_KO[r.reviewStatus] : "없음"}
-              {r?.stale ? " · 재검수 필요" : ""}
-              {r?.source === "machine" && r.reviewStatus === "draft" ? " · 자동 번역 초안" : ""}
-              {r?.machineSuggestion ? " · 새 자동 번역" : ""}
-            </button>
-          );
-        })}
-      </div>
+      <p className="fine" role="status" style={{ margin: "0 0 10px" }}>
+        {LANG_KO[lang]} · {r ? REVIEW_KO[r.reviewStatus] : "없음"}
+        {r?.stale ? " · 재검수 필요" : ""}
+        {r?.source === "machine" && r.reviewStatus === "draft" ? " · 자동 번역 초안" : ""}
+        {r?.machineSuggestion ? " · 새 자동 번역" : ""}
+      </p>
       <Form key={`${lang}:${item.i18n[lang]?.updatedAt ?? "new"}`} item={item} slug={slug} lang={lang} onChange={onChange} />
     </section>
   );
@@ -46,7 +40,7 @@ function Form({ item, slug, lang, onChange }: { item: StaffContent; slug: string
   const ko = item.i18n.ko;
   const cur = item.i18n[lang];
   const can = item.canEditTranslations;
-  const sep = lang === "zh-CN" ? "，" : ", ";
+  const sep = "，";
   const [ok, setOk] = useFlash(`ctr:${lang}`);
   const [title, setTitle] = useState(cur?.title ?? "");
   const [desc, setDesc] = useState(cur?.desc ?? "");
@@ -184,7 +178,7 @@ function Form({ item, slug, lang, onChange }: { item: StaffContent; slug: string
         </div>
       )}
       <ErrorBox error={err} />
-      <p className="fine">항목이 &lsquo;공개&rsquo; 상태이고 번역이 &lsquo;공개&rsquo;로 검수되어야 그 언어 고객 화면에 나옵니다. 영어 번역이 없으면 영어 화면에는 중국어가 표시됩니다.</p>
+      <p className="fine">항목이 &lsquo;공개&rsquo; 상태이고 번역이 &lsquo;공개&rsquo;로 검수되어야 중국어 고객 화면에 나옵니다.</p>
     </div>
   );
 }

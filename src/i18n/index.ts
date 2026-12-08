@@ -1,27 +1,27 @@
 /**
  * Tiny typed i18n for the customer UI (no external library).
- *  - Dictionaries: zh-CN (default, source of the key set), ko, en — flat "group.key" → string
+ *  - Dictionaries: zh-CN (default, source of the key set), ko — flat "group.key" → string. English was removed
+ *    (customers are Chinese-speaking); old /en/... URLs are redirected to /zh-CN/... by src/proxy.ts.
  *  - Placeholders: "{name}" replaced from vars
- *  - Plurals: a key may have a "<key>_one" variant (present in all three dictionaries; zh-CN / ko repeat the plural
+ *  - Plurals: a key may have a "<key>_one" variant (present in both dictionaries; zh-CN / ko repeat the plural
  *    text). It is used when the count var ({n}, else {months}) is exactly 1 — see pluralKey / fillCount.
  * Staff screens (/admin) are Korean only and do not use these dictionaries.
  * Safe to import from server and client components; client components should receive only the strings they need.
  */
 import zhCN from "./zh-CN.json";
 import ko from "./ko.json";
-import en from "./en.json";
 import { pluralKey } from "./plural";
 
 export { fillCount, pluralKey } from "./plural";
 
-export const LOCALES = ["zh-CN", "ko", "en"] as const;
+export const LOCALES = ["zh-CN", "ko"] as const;
 export type Locale = (typeof LOCALES)[number];
 export const DEFAULT_LOCALE: Locale = "zh-CN";
 
 export type MsgKey = keyof typeof zhCN;
 export type Dict = Record<MsgKey, string>;
 
-const DICTS: Record<Locale, Dict> = { "zh-CN": zhCN, ko: ko as Dict, en: en as Dict };
+const DICTS: Record<Locale, Dict> = { "zh-CN": zhCN, ko: ko as Dict };
 
 export function isLocale(v: unknown): v is Locale {
   return typeof v === "string" && (LOCALES as readonly string[]).includes(v);
@@ -60,4 +60,4 @@ export function pick<K extends MsgKey>(locale: Locale, keys: readonly K[]): Reco
 }
 
 /** <html lang> / Intl locale */
-export const HTML_LANG: Record<Locale, string> = { "zh-CN": "zh-CN", ko: "ko", en: "en" };
+export const HTML_LANG: Record<Locale, string> = { "zh-CN": "zh-CN", ko: "ko" };

@@ -12,7 +12,7 @@ import { StatsPanel } from "./StoreStats";
 type Store = Awaited<ReturnType<typeof getStore>>;
 
 const fieldsOf = (s: Store): StoreFields => ({
-  name: s.name, nameZh: s.nameZh ?? "", nameEn: s.nameEn ?? "", addr: s.addr, ownerName: s.ownerName, phone: s.phone, bankName: s.bankName, bankAccount: s.bankAccount,
+  name: s.name, nameZh: s.nameZh ?? "", addr: s.addr, ownerName: s.ownerName, phone: s.phone, bankName: s.bankName, bankAccount: s.bankAccount,
   accountHolder: s.accountHolder, bizRegNo: s.bizRegNo, industry: s.industry, memo: s.memo, status: s.status as StoreFields["status"],
 });
 

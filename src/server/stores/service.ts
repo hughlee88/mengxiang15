@@ -25,7 +25,7 @@ const fields = {
   name: z.string().trim().min(1).max(80),
   /** 중국어 매장명 (customers zh-CN, QR card) — "" = use the Korean name */
   nameZh: z.string().trim().max(80),
-  /** 영어 매장명 (customers en) — "" = nameZh → name */
+  /** legacy 영어 매장명: still accepted (old clients) and stored, never shown — English was removed */
   nameEn: z.string().trim().max(80),
   addr: z.string().trim().max(200),
   ownerName: z.string().trim().max(60),
@@ -100,7 +100,6 @@ function common(s: Store) {
     code: s.code,
     name: s.name,
     nameZh: s.nameZh,
-    nameEn: s.nameEn,
     addr: s.addr,
     industry: s.industry,
     status: s.status,

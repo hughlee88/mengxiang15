@@ -1,10 +1,10 @@
 /**
  * Content translations (content_i18n) — pure helpers. Same rules as listings (HANDOFF 2.8):
- *  - ko row = Korean original (owner / ADMIN). zh-CN / en rows = machine draft or human text, shown to customers only
+ *  - ko row = Korean original (owner / ADMIN). zh-CN rows = machine draft or human text, shown to customers only
  *    when reviewStatus = published (interpreter / ADMIN).
- *  - Publishing a zh-CN / en row needs a title and a translation of every non-empty Korean `extra` value (and desc).
+ *  - Publishing a zh-CN row needs a title and a translation of every non-empty Korean `extra` value (and desc).
  *  - Customer text: requested language → zh-CN; the ko original is used for ko customers without review.
- *    A Korean value is never shown to zh-CN / en customers: a missing translation is null + listed in `untranslated`.
+ *    A Korean value is never shown to zh-CN customers: a missing translation is null + listed in `untranslated`.
  */
 import { CONTENT_EXTRA_FIELDS, extraKeysOf, type ContentType } from "@/lib/content-fields";
 import { fallbackOrder, fromDbLang, type ApiLang, type DbLang } from "@/lib/lang";
@@ -34,7 +34,7 @@ export interface MissingTranslation {
   label: string;
 }
 
-/** What a zh-CN / en row still lacks to be published, given the Korean original. */
+/** What a zh-CN row still lacks to be published, given the Korean original. */
 export function contentTranslationMissing(
   type: ContentType,
   ko: { title: string; desc: string; extra: unknown } | null,

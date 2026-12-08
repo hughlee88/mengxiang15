@@ -246,7 +246,7 @@ function EditorBody({
           <div className="badges">
             <span className={`bd ${l.status}`}>{STATUS_KO[l.status]}</span>
             <span className="bd">{l.sec === "rent" ? SEC_KO.rent : `${SEC_KO.estate} · ${kindLabel}`}</span>
-            <StaleBadge show={!!(l.i18n["zh-CN"]?.stale || l.i18n.en?.stale || l.officeI18n["zh-CN"]?.stale || l.officeI18n.en?.stale)} />
+            <StaleBadge show={!!(l.i18n["zh-CN"]?.stale || l.officeI18n["zh-CN"]?.stale)} />
             {l.importReview === "REQUIRED" && <span className="bd pending">불러온 자료 · 운영자 검토 필요</span>}
             {l.legalConfirmation.required && <span className="bd miss">법정 항목 중개사 확인 필요</span>}
           </div>
@@ -318,7 +318,7 @@ function EditorBody({
           <label htmlFor="ko-desc">소개문<textarea id="ko-desc" rows={5} maxLength={3000} value={ko.desc} disabled={!koEditable} onChange={(e) => setKo({ ...ko, desc: e.target.value })} /></label>
           <label htmlFor="ko-tags">태그 (쉼표로 구분, 8개까지)<input id="ko-tags" value={ko.tags} disabled={!koEditable} onChange={(e) => setKo({ ...ko, tags: e.target.value })} /></label>
         </div>
-        <p className="fine">한국어 원문을 바꾸면 통역원이 중국어·영어 번역을 다시 확인합니다. 고객 화면에는 통역원이 &lsquo;공개&rsquo;로 검수한 번역만 표시됩니다.</p>
+        <p className="fine">한국어 원문을 바꾸면 통역원이 중국어 번역을 다시 확인합니다. 고객 화면에는 통역원이 &lsquo;공개&rsquo;로 검수한 번역만 표시됩니다.</p>
       </section>
 
       <section className="asec" aria-labelledby="s-link">

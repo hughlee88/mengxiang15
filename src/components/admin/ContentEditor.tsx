@@ -331,7 +331,7 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
       </section>
 
       <section className="asec" aria-labelledby="c-ko">
-        <h2 id="c-ko">한국어 원문 <span className="lock">중국어·영어는 자동 번역 후 통역원 검수</span></h2>
+        <h2 id="c-ko">한국어 원문 <span className="lock">중국어는 자동 번역 후 통역원 검수</span></h2>
         <div style={{ display: "grid", gap: 10 }}>
           <label htmlFor="ck-title">{type === "PARTNER" ? "상점 이름(고객 화면 제목)" : "제목"} *<input id="ck-title" maxLength={100} value={ko.title} disabled={dis} onChange={(e) => setKo({ ...ko, title: e.target.value })} /></label>
           <label htmlFor="ck-desc">소개<textarea id="ck-desc" rows={5} maxLength={3000} value={ko.desc} disabled={dis} onChange={(e) => setKo({ ...ko, desc: e.target.value })} /></label>
@@ -350,7 +350,7 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
             );
           })}
         </div>
-        <p className="fine">한국어를 바꾸면 중국어·영어 자동 번역 초안이 다시 만들어지고, 통역원이 확인한 번역만 고객에게 보입니다.</p>
+        <p className="fine">한국어를 바꾸면 중국어 자동 번역 초안이 다시 만들어지고, 통역원이 확인한 번역만 고객에게 보입니다.</p>
       </section>
 
       {canWrite && (
@@ -366,7 +366,7 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
 
       {!item && <p className="fine">먼저 등록하면 사진·동영상, 번역, 수수료 배분을 입력할 수 있습니다.</p>}
       {item && <ContentMedia item={item} slug={slug} canEdit={canWrite} onChange={onChange} />}
-      {item && (item.canEditTranslations || item.i18n["zh-CN"] || item.i18n.en) && <ContentTranslation item={item} slug={slug} onChange={onChange} />}
+      {item && (item.canEditTranslations || item.i18n["zh-CN"]) && <ContentTranslation item={item} slug={slug} onChange={onChange} />}
       {item?.feeSplitUrl && !interpreter && <FeeSplitPanel url={item.feeSplitUrl} canWrite={me.permissions.includes("feesplit:write")} />}
     </>
   );

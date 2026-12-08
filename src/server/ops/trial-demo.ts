@@ -180,8 +180,8 @@ export async function insertTrialDemo(db: Db, opts: { env?: Env; demoMediaDir: s
 
   // ── QR stores
   const STORES = [
-    { id: ID.store1, name: "[체험용] 매장 A", nameZh: "【演示】体验店A", nameEn: "[DEMO] Trial Store A", industry: "편의점", photo: "a1-1.jpg" },
-    { id: ID.store2, name: "[체험용] 매장 B", nameZh: "【演示】体验店B", nameEn: "[DEMO] Trial Store B", industry: "카페", photo: "a2-1.jpg" },
+    { id: ID.store1, name: "[체험용] 매장 A", nameZh: "【演示】体验店A", industry: "편의점", photo: "a1-1.jpg" },
+    { id: ID.store2, name: "[체험용] 매장 B", nameZh: "【演示】体验店B", industry: "카페", photo: "a2-1.jpg" },
   ];
   for (const st of STORES) {
     if (await db.store.findUnique({ where: { id: st.id }, select: { id: true } })) {
@@ -195,7 +195,7 @@ export async function insertTrialDemo(db: Db, opts: { env?: Env; demoMediaDir: s
     if (thumb && thumbKey) await storage.put(thumbKey, thumb, "image/jpeg");
     await db.store.create({
       data: {
-        id: st.id, code: await nextStoreCode(db), name: st.name, nameZh: st.nameZh, nameEn: st.nameEn, addr: "제주시 노형동 (예시)", ownerName: "체험 사장님",
+        id: st.id, code: await nextStoreCode(db), name: st.name, nameZh: st.nameZh, addr: "제주시 노형동 (예시)", ownerName: "체험 사장님",
         industry: st.industry, memo: "시험 운영 체험용 예시 매장 (trial:demo)", status: "ACTIVE", photoKey: key, photoThumbKey: thumbKey, createdBy: admin.id,
       },
     });
@@ -204,7 +204,7 @@ export async function insertTrialDemo(db: Db, opts: { env?: Env; demoMediaDir: s
 
   // ── agency + partner (accounts link to them)
   if (!(await db.agency.findUnique({ where: { id: ID.agency }, select: { id: true } }))) {
-    await db.agency.create({ data: { id: ID.agency, name: "[체험용] 드림 여행사", nameZh: "【演示】梦想旅行社", nameEn: "[DEMO] Dream Travel", contactName: "체험 담당", phone: "064-000-1111", wechatId: "", bankName: "", bankAccount: "", accountHolder: "", bizRegNo: "", active: true } });
+    await db.agency.create({ data: { id: ID.agency, name: "[체험용] 드림 여행사", nameZh: "【演示】梦想旅行社", contactName: "체험 담당", phone: "064-000-1111", wechatId: "", bankName: "", bankAccount: "", accountHolder: "", bizRegNo: "", active: true } });
     res.created.push("여행사 1곳");
   } else res.skipped.push("여행사");
 

@@ -31,11 +31,11 @@ async function idsWithText(db: Db, type: ContentType, lang: ApiLang): Promise<st
   return [...new Set(rows.map((r) => r.ownerId))];
 }
 
-/** agency names in the customer language (zh-CN → nameZh; en → nameEn → nameZh; fallback Korean name) + optional link */
+/** agency names in the customer language (zh-CN → nameZh, fallback Korean name; ko → Korean name) + optional link */
 async function ctxFor(db: Db, items: ContentFull[], lang: ApiLang): Promise<PublicCtx> {
   const ids = [...new Set(items.map((c) => c.row.agencyId).filter((x): x is string => !!x))];
   if (!ids.length) return {};
-  const agencies = await db.agency.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, nameZh: true, nameEn: true, linkUrl: true } });
+  const agencies = await db.agency.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, nameZh: true, linkUrl: true } });
   return { agencies: new Map(agencies.map((a) => [a.id, { name: localizedName(a, lang), linkUrl: a.linkUrl }])) };
 }
 

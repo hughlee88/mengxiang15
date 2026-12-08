@@ -11,12 +11,11 @@ function group(n: number): string {
  * Customer money text (integer KRW). Exact amounts only — nothing is rounded:
  *  - ko:    1,500,000 → "150만 원" · 350,000,000 → "3억 5,000만 원" · 300,000,000 → "3억 원" · 1,234,567 → "1,234,567원"
  *  - zh-CN: 1,500,000 → "150万韩元" · 350,000,000 → "3.5亿韩元" · 352,340,000 → "3亿5234万韩元" · 1,234,567 → "1,234,567韩元"
- *  - en:    "₩1,500,000"
  * 만/万 units are used only for exact multiples of 10,000; anything else falls back to the full number.
  */
 export function readableWon(v: number | bigint, locale: Locale): string {
   const n = typeof v === "bigint" ? Number(v) : v;
-  if (locale === "en" || !Number.isSafeInteger(n)) return formatWon(v);
+  if (!Number.isSafeInteger(n)) return formatWon(v);
   const sign = n < 0 ? "-" : "";
   const a = Math.abs(n);
   if (a === 0 || a % 10000 !== 0) return locale === "ko" ? `${sign}${group(a)}원` : `${sign}${group(a)}韩元`;
@@ -68,7 +67,7 @@ export function subLabel(l: { sec: "rent" | "estate"; area: RentArea | null; pty
   return l.ptype ? tr(`ptype.${l.ptype}`) : "";
 }
 
-/** Label of a legal field for the customer language: ko → official Korean label (without the unit), zh-CN/en → dictionary. */
+/** Label of a legal field for the customer language: ko → official Korean label (without the unit), zh-CN → dictionary. */
 export function legalLabel(locale: Locale, key: LegalKey, tr: T): string {
   if (locale === "ko") {
     const def = LEGAL_FIELDS.find((f) => f.key === key);

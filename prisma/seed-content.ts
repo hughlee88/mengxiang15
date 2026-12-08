@@ -136,7 +136,7 @@ export async function seedContent(db: PrismaClient, ctx: Ctx) {
   }
 
   // ── agency + tours + travel products
-  const agency = { name: "드림 여행사 (예시)", nameZh: "梦想旅行社（示例）", nameEn: "Dream Travel (sample)", contactName: "이예시", phone: "064-000-1111", wechatId: "demo_travel_01", bankName: "예시은행", bankAccount: "000-0000-1111", accountHolder: "드림여행사", bizRegNo: "000-00-11111", active: true };
+  const agency = { name: "드림 여행사 (예시)", nameZh: "梦想旅行社（示例）", contactName: "이예시", phone: "064-000-1111", wechatId: "demo_travel_01", bankName: "예시은행", bankAccount: "000-0000-1111", accountHolder: "드림여행사", bizRegNo: "000-00-11111", active: true };
   await db.agency.upsert({ where: { id: AGENCY_ID }, create: { id: AGENCY_ID, ...agency }, update: agency });
   const agencyUser = await ctx.upsertStaff("agency1@m15.local", "AGENCY", "여행사 담당(개발)", { agencyId: AGENCY_ID }, ctx.pwHash, "010-0000-5001");
 

@@ -5,7 +5,7 @@ import { LOCALES, type Locale } from "@/i18n";
 import { IconChevronDown } from "./icons";
 
 /**
- * Compact language menu: one small button with the current language code (中 / 한 / EN) that opens a 3-item menu.
+ * Compact language menu: one small button with the current language code (中 / 한) that opens a 2-item menu.
  * Built on <details>/<summary>, so it opens and the plain links work without JS (→ locale home). With JS the
  * current path and query string are kept, only the first path segment (locale) is swapped; the menu also closes
  * on an outside tap and on Escape. No router hooks, so it is safe in any prerendered shell.

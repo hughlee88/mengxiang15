@@ -3,7 +3,7 @@
  * only, no internal fields: no seller / creator / approver ids, no status history, no unreviewed machine text).
  */
 import type { ContentType } from "@/lib/content-fields";
-import { fromDbLang, type ApiLang } from "@/lib/lang";
+import { fromDbLang, isApiLang, type ApiLang } from "@/lib/lang";
 import { moneyToApi } from "@/lib/money";
 import { safeExternalHref } from "@/lib/external-link";
 import type { ContentI18n, Media } from "../db";
@@ -95,8 +95,12 @@ function typeFieldsOf(type: ContentType, r: ContentRow) {
 export function toStaffContent(c: ContentFull, viewerRole: Role) {
   const ko = c.i18n.find((r) => r.lang === "ko") ?? null;
   const i18n: Partial<Record<ApiLang, ReturnType<typeof i18nView>>> = {};
-  for (const r of c.i18n) i18n[fromDbLang(r.lang)] = i18nView(c.type, r);
-  const tm = (lang: "zh_CN" | "en") => {
+  // legacy en rows are kept in the DB but not shown (English was removed)
+  for (const r of c.i18n) {
+    const l = fromDbLang(r.lang);
+    if (isApiLang(l)) i18n[l] = i18nView(c.type, r);
+  }
+  const tm = (lang: "zh_CN") => {
     const r = c.i18n.find((x) => x.lang === lang);
     return contentTranslationMissing(c.type, ko ? { title: ko.title, desc: ko.desc, extra: ko.extra } : null, r ?? { title: "", desc: "", extra: {} });
   };
@@ -109,7 +113,7 @@ export function toStaffContent(c: ContentFull, viewerRole: Role) {
     sort: r.sort,
     i18n,
     /** what blocks publishing each translation (PUT …/i18n/:lang reviewStatus=published → 422 TRANSLATION_INCOMPLETE) */
-    translationMissing: { "zh-CN": tm("zh_CN"), en: tm("en") },
+    translationMissing: { "zh-CN": tm("zh_CN") },
     /** what blocks approval (transition approve → 422 CONTENT_INCOMPLETE) */
     missing: approvalMissing(c),
     media: c.media.map((m) => ({ ...mediaView(m), processStatus: m.processStatus, flag: m.flag, sizeBytes: m.sizeBytes, createdAt: m.createdAt.toISOString() })),

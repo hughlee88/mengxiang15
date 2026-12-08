@@ -145,7 +145,7 @@ export function i18nPutSchema(type: ContentType) {
       tags: z.array(z.string().trim().min(1).max(30)).max(8).default([]),
       /** REPLACES the stored extra map (omit to keep) */
       extra: z.object(extraShape).strict().optional(),
-      /** zh-CN / en only; ADMIN / INTERPRETER */
+      /** zh-CN only; ADMIN / INTERPRETER */
       reviewStatus: z.enum(["draft", "reviewed", "published"]).optional(),
       source: z.enum(["machine", "human"]).optional(),
     })
