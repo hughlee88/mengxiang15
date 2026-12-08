@@ -448,29 +448,32 @@ enum NotificationStatus {
 // ───────────────────────────── accounts ─────────────────────────────
 
 model User {
-  id             String     @id @default(cuid())
-  role           Role
+  id                 String     @id @default(cuid())
+  role               Role
   /// staff login (ADMIN, BROKER, INTERPRETER, STORE, AGENCY, ADVERTISER, SELLER)
-  email          String?    @unique
+  email              String?    @unique
   /// customer login (CUSTOMER). Stored as entered, matched case-sensitively after trim.
-  wechatId       String?    @unique @map("wechat_id")
-  passwordHash   String?    @map("password_hash")
-  pinHash        String?    @map("pin_hash")
-  name           String?
-  phone          String?
-  nickname       String?
-  officeId       String?    @map("office_id")
-  storeId        String?    @map("store_id")
-  agencyId       String?    @map("agency_id")
-  partnerId      String?    @map("partner_id")
+  wechatId           String?    @unique @map("wechat_id")
+  passwordHash       String?    @map("password_hash")
+  pinHash            String?    @map("pin_hash")
+  name               String?
+  phone              String?
+  nickname           String?
+  officeId           String?    @map("office_id")
+  storeId            String?    @map("store_id")
+  agencyId           String?    @map("agency_id")
+  partnerId          String?    @map("partner_id")
   /// 2FA (TOTP) for admins — later
-  totpSecret     String?    @map("totp_secret")
-  status         UserStatus @default(ACTIVE)
-  failedAttempts Int        @default(0) @map("failed_attempts")
-  lockedUntil    DateTime?  @map("locked_until")
-  lastLoginAt    DateTime?  @map("last_login_at")
-  createdAt      DateTime   @default(now()) @map("created_at")
-  updatedAt      DateTime   @updatedAt @map("updated_at")
+  totpSecret         String?    @map("totp_secret")
+  status             UserStatus @default(ACTIVE)
+  failedAttempts     Int        @default(0) @map("failed_attempts")
+  lockedUntil        DateTime?  @map("locked_until")
+  lastLoginAt        DateTime?  @map("last_login_at")
+  /// staff: the password was set by an ADMIN (account creation / reset) → must be changed before using the app
+  /// (API gate in src/server/http.ts, screen /admin/password). Cleared by the user's own password change.
+  mustChangePassword Boolean    @default(false) @map("must_change_password")
+  createdAt          DateTime   @default(now()) @map("created_at")
+  updatedAt          DateTime   @updatedAt @map("updated_at")
 
   office   BrokerOffice? @relation(fields: [officeId], references: [id])
   store    Store?        @relation(fields: [storeId], references: [id])

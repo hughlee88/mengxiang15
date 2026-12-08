@@ -1,4 +1,5 @@
 import { hash, verify } from "@node-rs/argon2";
+import type { RuleResult } from "@/lib/password-rules";
 import { AUTH } from "../config";
 
 // argon2id with library defaults (m=19456 KiB, t=2, p=1 — OWASP minimum recommendation).
@@ -21,20 +22,8 @@ export async function burnVerify(plain: string): Promise<void> {
   await verifySecret(await dummyHash, plain);
 }
 
-export type RuleResult = { ok: true } | { ok: false; code: string; message: string };
-
-/** Staff password: 10–128 chars, at least one letter and one digit, not containing the email local part. */
-export function checkPasswordRules(pw: unknown, email?: string | null): RuleResult {
-  if (typeof pw !== "string") return { ok: false, code: "PASSWORD_REQUIRED", message: "비밀번호를 입력하세요." };
-  if (pw.length < AUTH.PASSWORD_MIN || pw.length > AUTH.PASSWORD_MAX)
-    return { ok: false, code: "PASSWORD_LENGTH", message: `비밀번호는 ${AUTH.PASSWORD_MIN}~${AUTH.PASSWORD_MAX}자여야 합니다.` };
-  if (!/[A-Za-z]/.test(pw) || !/\d/.test(pw))
-    return { ok: false, code: "PASSWORD_WEAK", message: "비밀번호에 영문자와 숫자를 모두 넣어 주세요." };
-  const local = email?.split("@")[0]?.toLowerCase();
-  if (local && local.length >= 3 && pw.toLowerCase().includes(local))
-    return { ok: false, code: "PASSWORD_CONTAINS_EMAIL", message: "비밀번호에 이메일 아이디를 넣을 수 없습니다." };
-  return { ok: true };
-}
+/** staff password policy lives in src/lib (shared with the change-password screen) */
+export { checkPasswordRules, type RuleResult } from "@/lib/password-rules";
 
 /** Customer PIN: 4–6 digits; rejects all-same digits and straight ascending/descending runs (1234, 654321). */
 export function checkPinRules(pin: unknown): RuleResult {

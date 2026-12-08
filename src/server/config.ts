@@ -3,6 +3,7 @@
  * Business values (fee rates, split ratios, incentives, max listings, video max seconds…) live in the
  * `settings` table — see src/server/settings.ts.
  */
+import { PASSWORD_MAX, PASSWORD_MIN } from "@/lib/password-rules";
 import { sessionCookieName, secureCookiesEnabled } from "./trial";
 
 export const AUTH = {
@@ -18,8 +19,8 @@ export const AUTH = {
   /** per-IP in-memory rate limit for login/register endpoints */
   LOGIN_RATE_LIMIT: { windowMs: 60_000, max: 10 },
   REGISTER_RATE_LIMIT: { windowMs: 60 * 60_000, max: 10 },
-  PASSWORD_MIN: 10,
-  PASSWORD_MAX: 128,
+  PASSWORD_MIN,
+  PASSWORD_MAX,
   PIN_MIN: 4,
   PIN_MAX: 6,
 } as const;

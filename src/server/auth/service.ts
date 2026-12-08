@@ -1,9 +1,10 @@
-import { ApiError } from "../errors";
+import { z } from "zod";
+import { ApiError, unauthorized } from "../errors";
 import { getDb, type User } from "../db";
 import { writeAudit } from "../audit";
 import { afterFailure, isLocked } from "./lockout";
-import { burnVerify, checkPinRules, hashSecret, verifySecret } from "./password";
-import { createSession } from "./session";
+import { burnVerify, checkPasswordRules, checkPinRules, hashSecret, verifySecret } from "./password";
+import { createSession, type SessionUser } from "./session";
 
 const INVALID = () => new ApiError(401, "INVALID_CREDENTIALS", "아이디 또는 비밀번호가 올바르지 않습니다.");
 const LOCKED = (until: Date) =>
@@ -66,4 +67,46 @@ export async function registerCustomer(input: { wechatId: string; nickname: stri
   await writeAudit(db, { actor: { id: user.id, role: user.role }, action: "auth.register", targetType: "user", targetId: user.id, ip });
   const s = await createSession(user.id, user.role, ip, ua);
   return { user, ...s };
+}
+
+const changeSchema = z.object({ currentPassword: z.string().max(200), newPassword: z.string().max(200) }).strict();
+
+/**
+ * Staff changes their own password (forced after an ADMIN set it — user.mustChangePassword — or self-service).
+ *  - wrong current password counts towards the same lockout as login (failedAttempts / lockedUntil → 423)
+ *  - new password: checkPasswordRules + must differ from the current one
+ *  - on success: new hash, mustChangePassword cleared, lockout reset, EVERY session of the user is revoked and a fresh
+ *    session is issued for this device (the caller sets the cookie) — other devices are logged out. Audited.
+ */
+export async function changeOwnPassword(me: SessionUser, body: unknown, ip: string, ua: string | null) {
+  const input = changeSchema.parse(body);
+  const db = getDb();
+  const user = await db.user.findUnique({ where: { id: me.id } });
+  if (!user || user.status !== "ACTIVE") throw unauthorized();
+  if (user.role === "CUSTOMER" || !user.passwordHash)
+    throw new ApiError(400, "NO_PASSWORD", "이 계정은 비밀번호를 쓰지 않습니다.");
+  if (isLocked(user.lockedUntil)) throw LOCKED(user.lockedUntil!);
+  if (!input.currentPassword || !(await verifySecret(user.passwordHash, input.currentPassword))) {
+    const next = afterFailure(user.failedAttempts);
+    await db.user.update({ where: { id: user.id }, data: next });
+    await writeAudit(db, { actor: { id: user.id, role: user.role }, action: "auth.password_change_failed", targetType: "user", targetId: user.id, ip, after: { locked: !!next.lockedUntil } });
+    if (next.lockedUntil) throw LOCKED(next.lockedUntil);
+    throw new ApiError(400, "WRONG_CURRENT_PASSWORD", "지금 비밀번호가 맞지 않습니다.");
+  }
+  const rule = checkPasswordRules(input.newPassword, user.email);
+  if (!rule.ok) throw new ApiError(400, rule.code, rule.message);
+  if (input.newPassword === input.currentPassword)
+    throw new ApiError(400, "PASSWORD_SAME", "새 비밀번호는 지금 비밀번호와 달라야 합니다.");
+  const passwordHash = await hashSecret(input.newPassword);
+  const session = await db.$transaction(async (tx) => {
+    await tx.user.update({ where: { id: user.id }, data: { passwordHash, mustChangePassword: false, failedAttempts: 0, lockedUntil: null } });
+    const revoked = await tx.session.deleteMany({ where: { userId: user.id } });
+    const s = await createSession(user.id, user.role, ip, ua, tx);
+    await writeAudit(tx, {
+      actor: { id: user.id, role: user.role }, action: "auth.password_change", targetType: "user", targetId: user.id, ip,
+      before: { mustChangePassword: user.mustChangePassword }, after: { mustChangePassword: false, sessionsRevoked: revoked.count },
+    });
+    return s;
+  });
+  return { user: { ...user, passwordHash, mustChangePassword: false, failedAttempts: 0, lockedUntil: null }, ...session };
 }

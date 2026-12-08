@@ -3,7 +3,7 @@
 import { createContext, use, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { api, type Me } from "./api";
-import { CONTENT_TYPE_KO, ROLE_KO, contentSlugsFor } from "./labels";
+import { CONTENT_TYPE_KO, PASSWORD_PAGE, ROLE_KO, contentSlugsFor } from "./labels";
 
 const MeContext = createContext<Me | null>(null);
 export function useMe(): Me {
@@ -23,15 +23,21 @@ export function contentHome(role: string) {
   return `/admin/content/${contentSlugsFor(role)[0] ?? "shop-items"}`;
 }
 
-export type ShellPage = "listings" | "properties" | "editor" | "upload" | "contract" | "inquiries" | "stores" | "store" | "content" | "approvals" | "agencies" | "settings" | "settlement" | "mysettlement" | "orders" | "commerce" | "ads" | "stats" | "commerceown" | "outbox" | "accounts" | "archive";
+export type ShellPage = "listings" | "properties" | "editor" | "upload" | "contract" | "inquiries" | "stores" | "store" | "content" | "approvals" | "agencies" | "settings" | "settlement" | "mysettlement" | "orders" | "commerce" | "ads" | "stats" | "commerceown" | "outbox" | "accounts" | "archive" | "password";
 
-/** Staff area chrome: loads /api/auth/me, redirects to /admin/login when signed out, menus by permission. */
+/**
+ * Staff area chrome: loads /api/auth/me, redirects to /admin/login when signed out, menus by permission.
+ * A user who must change an operator-set password (me.mustChangePassword) is sent to /admin/password and sees no menus
+ * there (the server also refuses every other staff API with 403 PASSWORD_CHANGE_REQUIRED).
+ */
 export function StaffShell({ current, need, children }: { current: ShellPage; need?: string; children: ReactNode }) {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   useEffect(() => {
     api<{ user: Me | null }>("/api/auth/me")
       .then((d) => {
         if (!d.user) window.location.replace("/admin/login");
+        else if (d.user.mustChangePassword && current !== "password") window.location.replace(PASSWORD_PAGE);
+        else if (current === "password") setMe(d.user);
         else if (d.user.role === "STORE" && current !== "store") window.location.replace(STORE_HOME);
         else if (SUPPLIER_ROLES.includes(d.user.role) && current !== "content" && current !== "commerceown") window.location.replace(contentHome(d.user.role));
         else setMe(d.user);
@@ -52,6 +58,20 @@ export function StaffShell({ current, need, children }: { current: ShellPage; ne
         <p>{ROLE_KO[me.role] ?? me.role} 계정은 이 화면을 쓸 수 없습니다.</p>
         <button className="mini" onClick={logout}>로그아웃</button>
       </div>
+    );
+  }
+  if (me.mustChangePassword) {
+    // first login with an operator-set password: only the change screen and logout
+    return (
+      <MeContext value={me}>
+        <header className="abar">
+          <b>梦想15分钟 관리</b>
+          <span className="sp" style={{ flex: 1 }} />
+          <span className="who">{me.name ?? me.email} · {ROLE_KO[me.role]}</span>
+          <button className="mini" onClick={logout}>로그아웃</button>
+        </header>
+        <main className="amain" id="main">{current === "password" ? children : <div className="empty" role="status">이동하는 중…</div>}</main>
+      </MeContext>
     );
   }
   const p = new Set(me.permissions);
@@ -115,6 +135,7 @@ export function StaffShell({ current, need, children }: { current: ShellPage; ne
         </nav>
         <span className="sp" style={{ flex: 1 }} />
         <span className="who">{me.name ?? me.email} · {ROLE_KO[me.role]}</span>
+        <Link className="mini" href={PASSWORD_PAGE} aria-current={current === "password" ? "page" : undefined}>비밀번호 변경</Link>
         <button className="mini" onClick={logout}>로그아웃</button>
       </header>
       <main className="amain" id="main">

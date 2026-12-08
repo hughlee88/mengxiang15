@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { NextRequest, NextResponse } from "next/server";
 import { AUTH, COOKIES, secureCookies } from "../config";
-import { getDb, type Role } from "../db";
+import { getDb, type Role, type Tx } from "../db";
 
 export interface SessionUser {
   id: string;
@@ -14,6 +14,8 @@ export interface SessionUser {
   nickname: string | null;
   email: string | null;
   wechatId: string | null;
+  /** staff: password set by an ADMIN, not yet changed → only me / logout / change-password APIs (src/server/http.ts) */
+  mustChangePassword: boolean;
   sessionId: string;
 }
 
@@ -29,10 +31,11 @@ export function sessionTtlMs(role: Role): number {
   return role === "CUSTOMER" ? AUTH.CUSTOMER_SESSION_DAYS * 86_400_000 : AUTH.STAFF_SESSION_HOURS * 3_600_000;
 }
 
-export async function createSession(userId: string, role: Role, ip: string | null, ua: string | null) {
+/** `db`: pass a transaction client to create the session atomically with other writes (password change). */
+export async function createSession(userId: string, role: Role, ip: string | null, ua: string | null, db: Pick<Tx, "session"> = getDb()) {
   const token = newToken();
   const expiresAt = new Date(Date.now() + sessionTtlMs(role));
-  await getDb().session.create({
+  await db.session.create({
     data: { tokenHash: hashToken(token), userId, expiresAt, ip, ua: ua?.slice(0, 300) ?? null },
   });
   return { token, expiresAt };
@@ -69,7 +72,8 @@ export async function getSessionUser(req: NextRequest): Promise<SessionUser | nu
   const u = s.user;
   return {
     id: u.id, role: u.role, officeId: u.officeId, storeId: u.storeId, agencyId: u.agencyId, partnerId: u.partnerId,
-    name: u.name, nickname: u.nickname, email: u.email, wechatId: u.wechatId, sessionId: s.id,
+    name: u.name, nickname: u.nickname, email: u.email, wechatId: u.wechatId,
+    mustChangePassword: u.role !== "CUSTOMER" && u.mustChangePassword, sessionId: s.id,
   };
 }
 

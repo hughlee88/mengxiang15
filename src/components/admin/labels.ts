@@ -3,6 +3,9 @@ import { EST_FIELDS, LEGAL_FIELDS, OFFICE_FIELDS, TERMS_FIELDS } from "@/lib/lis
 export const STATUS_KO: Record<string, string> = { draft: "작성 중", pending: "승인 대기", approved: "공개", hidden: "숨김" };
 export const REVIEW_KO: Record<string, string> = { draft: "번역 초안", reviewed: "검수 완료", published: "공개" };
 export const SOURCE_KO: Record<string, string> = { original: "원문", machine: "자동 번역", human: "사람 번역" };
+/** change-password screen (forced after an operator-set password, or self-service from the header) */
+export const PASSWORD_PAGE = "/admin/password";
+
 export const ROLE_KO: Record<string, string> = {
   ADMIN: "플랫폼 운영자", BROKER: "공인중개사", INTERPRETER: "통역원", STORE: "QR 매장", AGENCY: "여행사",
   ADVERTISER: "광고주", SELLER: "판매자", CUSTOMER: "고객",

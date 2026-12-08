@@ -2,7 +2,7 @@ import type { User } from "../db";
 import { ROLE_PERMISSIONS } from "../rbac/permissions";
 
 /** The signed-in user's own profile (self — no PII access log needed). */
-export function selfView(u: Pick<User, "id" | "role" | "name" | "nickname" | "email" | "wechatId" | "phone" | "officeId" | "storeId" | "agencyId" | "partnerId">) {
+export function selfView(u: Pick<User, "id" | "role" | "name" | "nickname" | "email" | "wechatId" | "phone" | "officeId" | "storeId" | "agencyId" | "partnerId" | "mustChangePassword">) {
   return {
     id: u.id,
     role: u.role,
@@ -15,6 +15,8 @@ export function selfView(u: Pick<User, "id" | "role" | "name" | "nickname" | "em
     storeId: u.storeId,
     agencyId: u.agencyId,
     partnerId: u.partnerId,
+    /** staff: must change the ADMIN-set password before using the app (/admin/password) */
+    mustChangePassword: u.role !== "CUSTOMER" && u.mustChangePassword,
     permissions: ROLE_PERMISSIONS[u.role],
   };
 }

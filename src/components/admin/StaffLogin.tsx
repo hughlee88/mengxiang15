@@ -2,7 +2,8 @@
 
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
-import { api, ApiErr } from "./api";
+import { api, ApiErr, type Me } from "./api";
+import { PASSWORD_PAGE } from "./labels";
 
 export function StaffLogin() {
   const [busy, setBusy] = useState(false);
@@ -19,8 +20,9 @@ export function StaffLogin() {
     setBusy(true);
     setErr(null);
     try {
-      await api("/api/auth/login", { method: "POST", json: { email, password } });
-      window.location.replace("/admin");
+      const d = await api<{ user: Me }>("/api/auth/login", { method: "POST", json: { email, password } });
+      // password set by the operator (new account / reset) → change it first
+      window.location.replace(d.user.mustChangePassword ? PASSWORD_PAGE : "/admin");
     } catch (e) {
       setBusy(false);
       setErr(e instanceof ApiErr ? (e.code === "VALIDATION" ? "이메일 형식을 확인하세요." : e.message) : "로그인에 실패했습니다.");

@@ -16,6 +16,8 @@ interface UserRow {
   id: string; role: string; email: string | null; name: string | null; phone: string | null; status: "ACTIVE" | "DISABLED";
   officeId: string | null; storeId: string | null; agencyId: string | null; partnerId: string | null;
   lockedUntil: string | null; lastLoginAt: string | null; createdAt: string;
+  /** the ADMIN-set password has not been changed by the person yet */
+  mustChangePassword?: boolean;
   /** computed when the list is loaded (login lock still running) */
   locked?: boolean;
 }
@@ -32,7 +34,9 @@ const LINK_OF: Partial<Record<StaffRole, { field: "officeId" | "storeId" | "agen
   ADVERTISER: { field: "partnerId", label: "제휴 상점" },
 };
 const USER_STATUS_KO: Record<string, string> = { ACTIVE: "사용 중", DISABLED: "사용 중지" };
-const PW_HELP = "비밀번호 규칙: 10자 이상, 영문과 숫자를 함께 (이메일 아이디는 넣을 수 없음). 정한 비밀번호는 본인에게 직접 전달하세요.";
+const PW_RULES = "비밀번호 규칙: 10자 이상, 영문과 숫자를 함께 (이메일 아이디는 넣을 수 없음).";
+/** create / reset of another person's password → they must change it at the next login (server: mustChangePassword) */
+const PW_HELP = `${PW_RULES} 정한 비밀번호는 본인에게 직접 전달하세요. 본인은 처음 로그인할 때 이 비밀번호를 새 비밀번호로 바꿔야 합니다.`;
 
 async function allPages<T>(base: string, take: number): Promise<T[]> {
   const out: T[] = [];
@@ -330,7 +334,7 @@ function UsersPanel({ offices, reloadLimits }: { offices: Office[]; reloadLimits
           onCreated={async (u) => {
             setCreating(false);
             setRole(u.role as StaffRole);
-            await afterChange(`${ROLE_KO[u.role] ?? u.role} 계정 ${withEulReul(u.email ?? u.name ?? "")} 만들었습니다. 비밀번호는 본인에게 직접 전달하세요.`);
+            await afterChange(`${ROLE_KO[u.role] ?? u.role} 계정 ${withEulReul(u.email ?? u.name ?? "")} 만들었습니다. 비밀번호는 본인에게 직접 전달하세요. 처음 로그인할 때 새 비밀번호로 바꾸게 됩니다.`);
           }}
         />
       )}
@@ -360,6 +364,7 @@ function UsersPanel({ offices, reloadLimits }: { offices: Office[]; reloadLimits
                     <td>
                       <span className={`bd ${u.status === "ACTIVE" ? "approved" : ""}`}>{USER_STATUS_KO[u.status] ?? u.status}</span>
                       {locked && <span className="bd miss">잠김 (~{fmtKst(u.lockedUntil)})</span>}
+                      {u.mustChangePassword && <span className="bd pending">비밀번호 변경 전</span>}
                     </td>
                     <td>{fmtKst(u.lastLoginAt)}</td>
                     <td>
@@ -465,9 +470,9 @@ function EditUser({ u, self, onDone }: { u: UserRow; self: boolean; onDone: (msg
         <label>휴대폰 (선택)<input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={30} /></label>
         <div className="acts-row"><button className="mini pri" type="submit" disabled={busy}>이름·휴대폰 저장</button></div>
       </form>
-      <form className="f grid2" style={{ marginTop: 10 }} onSubmit={(e) => { e.preventDefault(); if (window.confirm(`${who}의 비밀번호를 바꿀까요? 로그인 중인 기기는 모두 로그아웃됩니다.`)) patch({ password }, `${who}: 비밀번호를 바꿨습니다. 새 비밀번호를 본인에게 직접 전달하세요.`); }}>
+      <form className="f grid2" style={{ marginTop: 10 }} onSubmit={(e) => { e.preventDefault(); if (window.confirm(`${who}의 비밀번호를 바꿀까요? 로그인 중인 기기는 모두 로그아웃됩니다.`)) patch({ password }, self ? `${who}: 비밀번호를 바꿨습니다. 다시 로그인하세요.` : `${who}: 비밀번호를 바꿨습니다. 새 비밀번호를 본인에게 직접 전달하세요. 다음 로그인 때 새 비밀번호로 바꾸게 됩니다.`); }}>
         <label>새 비밀번호<input type="text" value={password} onChange={(e) => setPassword(e.target.value)} required maxLength={200} autoComplete="new-password" /></label>
-        <p className="fine" style={{ margin: 0 }}>{PW_HELP}</p>
+        <p className="fine" style={{ margin: 0 }}>{self ? `${PW_RULES} 내 비밀번호는 위 메뉴의 ‘비밀번호 변경’에서 바꾸는 것이 편합니다.` : PW_HELP}</p>
         <div className="acts-row"><button className="mini" type="submit" disabled={busy || !password}>비밀번호 재설정</button></div>
       </form>
       <div className="acts-row" style={{ marginTop: 10 }}>

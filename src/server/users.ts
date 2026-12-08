@@ -14,7 +14,7 @@ function adminUserView(u: User) {
     id: u.id, role: u.role, email: u.email, wechatId: u.wechatId, name: u.name, nickname: u.nickname, phone: u.phone,
     officeId: u.officeId, storeId: u.storeId, agencyId: u.agencyId, partnerId: u.partnerId, status: u.status,
     lockedUntil: u.lockedUntil?.toISOString() ?? null, lastLoginAt: u.lastLoginAt?.toISOString() ?? null,
-    hasTotp: !!u.totpSecret, createdAt: u.createdAt.toISOString(),
+    hasTotp: !!u.totpSecret, mustChangePassword: u.mustChangePassword, createdAt: u.createdAt.toISOString(),
   };
 }
 
@@ -70,7 +70,10 @@ async function checkSeatFor(tx: Tx, role: Role, officeId: string | null, exclude
   } else await assertInterpreterCapacity(tx, excludeUserId);
 }
 
-/** ADMIN creates staff accounts (customers self-register). Links not matching the role are cleared. */
+/**
+ * ADMIN creates staff accounts (customers self-register). Links not matching the role are cleared.
+ * The ADMIN-set first password must be changed at the first login (mustChangePassword).
+ */
 export async function createStaffUser(actor: Actor, body: unknown, ip: string) {
   if (!can(actor.role, "user:manage")) throw forbidden();
   const input = createSchema.parse(body);
@@ -85,7 +88,7 @@ export async function createStaffUser(actor: Actor, body: unknown, ip: string) {
       await checkSeatFor(tx, input.role, input.officeId ?? null);
       const u = await tx.user.create({
         data: {
-          role: input.role, email, name: input.name, phone: input.phone || null, passwordHash,
+          role: input.role, email, name: input.name, phone: input.phone || null, passwordHash, mustChangePassword: true,
           officeId: input.role === "BROKER" ? input.officeId : null,
           storeId: input.role === "STORE" ? input.storeId : null,
           agencyId: input.role === "AGENCY" ? input.agencyId : null,
@@ -112,7 +115,10 @@ const patchSchema = z
   })
   .strict();
 
-/** Status / password reset / unlock. Disabling or resetting the password revokes all sessions. */
+/**
+ * Status / password reset / unlock. Disabling or resetting the password revokes all sessions.
+ * Resetting ANOTHER user's password makes them change it at the next login (mustChangePassword).
+ */
 export async function patchUser(actor: Actor, id: string, body: unknown, ip: string) {
   if (!can(actor.role, "user:manage")) throw forbidden();
   const input = patchSchema.parse(body);
@@ -130,6 +136,7 @@ export async function patchUser(actor: Actor, id: string, body: unknown, ip: str
     const pw = checkPasswordRules(input.password, u.email);
     if (!pw.ok) throw new ApiError(400, pw.code, pw.message);
     data.passwordHash = await hashSecret(input.password);
+    if (id !== actor.id) data.mustChangePassword = true;
   }
   return db.$transaction(async (tx) => {
     if (input.status === "ACTIVE" && u.status !== "ACTIVE") await checkSeatFor(tx, u.role, u.officeId, id);
@@ -138,7 +145,7 @@ export async function patchUser(actor: Actor, id: string, body: unknown, ip: str
     await writeAudit(tx, {
       actor, action: "user.update", targetType: "user", targetId: id,
       before: { status: u.status, name: u.name, phone: u.phone, lockedUntil: u.lockedUntil },
-      after: { status: after.status, name: after.name, phone: after.phone, lockedUntil: after.lockedUntil, passwordReset: input.password !== undefined },
+      after: { status: after.status, name: after.name, phone: after.phone, lockedUntil: after.lockedUntil, passwordReset: input.password !== undefined, mustChangePassword: after.mustChangePassword },
       ip,
     });
     await logPiiAccess(tx, { actor, targetType: "user", targetId: id, fields: PII_FIELDS, purpose: "admin.users.update", ip });

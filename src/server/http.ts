@@ -75,7 +75,16 @@ type RouteCtx = { params: Promise<Record<string, string | string[] | undefined>>
 interface Opts {
   /** permission required (checked server-side against the role table). Implies auth. */
   action?: Action;
+  /**
+   * Route stays usable while the user must still change an ADMIN-set password (user.mustChangePassword).
+   * Only the change-password route sets this; /api/auth/me and /api/auth/logout are `open` routes and never gated.
+   */
+  allowPendingPasswordChange?: boolean;
 }
+
+/** 403 for every authenticated API while the ADMIN-set password has not been changed yet */
+export const passwordChangeRequired = () =>
+  new ApiError(403, "PASSWORD_CHANGE_REQUIRED", "운영자가 정한 비밀번호를 먼저 바꿔 주세요. 비밀번호를 바꾼 뒤에 쓸 수 있습니다.");
 
 function wrap<P extends Record<string, string>>(
   mode: "required" | "optional",
@@ -89,6 +98,8 @@ function wrap<P extends Record<string, string>>(
       const params = ((await rctx?.params) ?? {}) as P;
       const user = await getSessionUser(req);
       if (mode === "required" && !user) throw unauthorized();
+      // first-login password change: every authenticated API except the change itself is closed (server-side gate)
+      if (mode === "required" && user?.mustChangePassword && !opts.allowPendingPasswordChange) throw passwordChangeRequired();
       if (opts.action && (!user || !can(user.role, opts.action))) throw user ? forbidden() : unauthorized();
       return await handler({ req, params, ip: clientIp(req), ua: req.headers.get("user-agent"), user });
     } catch (e) {

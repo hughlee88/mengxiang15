@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>梦想15分钟 중개사 사용 안내 (1장 요약)</title>
+<style>
+  @page { size: A4; margin: 0; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: "WenQuanYi Zen Hei", "Noto Sans CJK KR", sans-serif;
+    font-size: 9.5pt; line-height: 1.3; color: #1d2333;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+    word-break: keep-all; overflow-wrap: anywhere;
+  }
+  b, h1, h2, .btn, .flow span, .num { -webkit-text-stroke: 0.3px currentColor; }
+  .req span { display: inline-block; white-space: nowrap; }
+  .page { width: 210mm; height: 297mm; padding: 9mm 10mm 8mm; overflow: hidden; display: flex; flex-direction: column; }
+  header { background: #2f3fb4; color: #fff; border-radius: 3mm; padding: 3.2mm 5mm; display: flex; align-items: center; gap: 4mm; }
+  header h1 { margin: 0; font-size: 16pt; white-space: nowrap; letter-spacing: .2pt; }
+  header .sub { font-size: 9.5pt; opacity: .95; margin-top: 1mm; }
+  header .url { margin-left: auto; background: #fff; color: #2f3fb4; border-radius: 2mm; padding: 1.6mm 3mm; font-size: 9.5pt; text-align: center; white-space: nowrap; }
+  header .url b { display: block; font-size: 10pt; }
+  .flow { display: flex; align-items: center; gap: 1.2mm; margin: 2mm 0 2mm; font-size: 9.5pt; flex-wrap: nowrap; }
+  .flow span { background: #eef0fb; color: #2f3fb4; border-radius: 4mm; padding: 1mm 2.3mm; white-space: nowrap; font-weight: bold; }
+  .flow span.last { background: #e9475f; color: #fff; }
+  .flow i { color: #e9475f; font-style: normal; font-weight: bold; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 4mm; flex: 1; min-height: 0; }
+  .col { display: flex; flex-direction: column; gap: 1.8mm; }
+  .box { border: 0.3mm solid #d5d9f0; border-radius: 2.4mm; padding: 1.6mm 2.6mm 1.8mm; }
+  .step h2, .box h2 { margin: 0 0 1.2mm; font-size: 11pt; color: #2f3fb4; display: flex; align-items: center; gap: 2mm; }
+  .num { flex: none; width: 6mm; height: 6mm; border-radius: 50%; background: #2f3fb4; color: #fff; font-size: 10pt; display: inline-flex; align-items: center; justify-content: center; }
+  .box.prep { background: #fff7f8; border-color: #f4b9c3; }
+  .box.prep h2 { color: #c72c45; }
+  ul { margin: 0; padding-left: 4.2mm; }
+  li { margin: 0.4mm 0; }
+  ul.chk { list-style: none; padding-left: 0; }
+  ul.chk li { padding-left: 4.6mm; position: relative; }
+  ul.chk li::before { content: ""; position: absolute; left: 0; top: 1.1mm; width: 2.6mm; height: 2.6mm; border: 0.35mm solid #e9475f; border-radius: 0.6mm; }
+  p { margin: 0.6mm 0; }
+  .btn { display: inline-block; background: #eef0fb; color: #2f3fb4; border: 0.25mm solid #b9c0ea; border-radius: 1.2mm; padding: 0 1.3mm; font-weight: bold; white-space: nowrap; }
+  .btn.acc { background: #e9475f; color: #fff; border-color: #e9475f; }
+  .note { background: #fff4d6; border-left: 1mm solid #f0b429; padding: 1mm 2mm; margin-top: 1.2mm; border-radius: 0 1.2mm 1.2mm 0; }
+  .warn { background: #fde8ec; border-left: 1mm solid #e9475f; padding: 1mm 2mm; margin-top: 1.2mm; border-radius: 0 1.2mm 1.2mm 0; }
+  .req { display: flex; flex-wrap: wrap; gap: 0.9mm; margin: 1mm 0; }
+  .req span { background: #2f3fb4; color: #fff; border-radius: 1mm; padding: 0.1mm 1.4mm; font-size: 9.5pt; }
+  .req span.opt { background: #fff; color: #2f3fb4; border: 0.25mm solid #2f3fb4; }
+  .fine { color: #4a5168; }
+  .cats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.6mm 1.6mm; margin: 1mm 0; font-size: 9.5pt; }
+  .cats div { background: #f4f5fb; border-radius: 1mm; padding: 0.1mm 1.2mm; white-space: nowrap; }
+  .status { display: flex; align-items: center; gap: 1mm; margin: 1mm 0; flex-wrap: wrap; }
+  .status b { border-radius: 1mm; padding: 0 1.4mm; font-size: 9.5pt; }
+  .s-d { background: #e6e8ef; } .s-p { background: #fff1c7; } .s-a { background: #d7f3df; } .s-h { background: #eee; color: #666; }
+  footer { margin-top: 2.4mm; background: #2f3fb4; color: #fff; border-radius: 2.4mm; padding: 2mm 4mm; display: flex; align-items: center; gap: 3mm; font-size: 10pt; }
+  footer svg { flex: none; }
+  svg.ic { width: 4.6mm; height: 4.6mm; flex: none; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <svg width="40" height="40" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11 12 4l9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" fill="#fff"/><circle cx="18.5" cy="6" r="3" fill="#e9475f"/></svg>
+    <div>
+      <h1>梦想15分钟 중개사 사용 안내 (1장 요약)</h1>
+      <div class="sub">매물 올리기 · 승인받기 · 문의 받기. 한국어로만 쓰시면 됩니다.</div>
+    </div>
+    <div class="url">관리 화면 주소<b>mengxiang15.com/admin/login</b></div>
+  </header>
+
+  <div class="flow">
+    <span>① 로그인</span><i>›</i><span>② 새 매물</span><i>›</i><span>③④ 내용 입력·저장</span><i>›</i><span>⑤ 사진·영상 올리기</span><i>›</i><span>⑥ 승인 요청</span><i>›</i><span class="last">운영자 승인 → 공개</span>
+  </div>
+
+  <div class="cols">
+    <div class="col">
+      <div class="box prep">
+        <h2><svg class="ic" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2" fill="none" stroke="#e9475f" stroke-width="2"/><path d="m8.5 12 2.5 2.5 4.5-5" fill="none" stroke="#e9475f" stroke-width="2"/></svg>시작 전에 준비할 자료</h2>
+        <ul class="chk">
+          <li>등기부·건축물대장 등에서 확인한 정보: 주소, 면적(㎡), 건물 총 층수, 해당 층, 사용승인일(준공일), 방향, 방·욕실 수, 주차 대수</li>
+          <li>가격: 보증금·월세 또는 매매가 / 관리비(월)·포함 항목 / 입주 가능일 / (임대) 최소 기간·권장 최대 인원</li>
+                    <li>사진: 건물 외관, 현관, 방, 거실, 화장실, 주방, 베란다, 바깥 뷰, 집기류, 하자 (토지는 현장 사진)</li>
+          <li>집 안을 둘러보는 동영상 (찍은 원본 그대로)</li>
+          <li>(있으면) 사무소 홈페이지·매물 소개 페이지 주소</li>
+        </ul>
+      </div>
+
+      <div class="box step">
+        <h2><span class="num">1</span>로그인하고 비밀번호 바꾸기</h2>
+        <p>운영자(사장님)에게 받은 <b>이메일</b>과 <b>임시 비밀번호</b>로 로그인합니다.</p>
+        <p>처음 로그인하면 <b>“비밀번호를 바꿔 주세요”</b> 화면이 나옵니다. 지금 비밀번호와 새 비밀번호(2번)를 넣으세요.</p>
+        <p class="fine">새 비밀번호: 10자 이상, 영문+숫자 섞기, 이메일 아이디는 넣으면 안 됩니다.</p>
+      </div>
+
+      <div class="box step">
+        <h2><span class="num">2</span>새 매물 만들기</h2>
+        <p>위쪽 메뉴 <span class="btn">매물 관리</span> → <b>새 매물 등록</b>에서 고릅니다.</p>
+        <ul>
+          <li>월세(임대): <span class="btn acc">＋ 새 임대 매물</span></li>
+          <li>매매·부동산: <span class="btn">＋ 아파트(공동주택)</span> <span class="btn">＋ 단독주택</span> <span class="btn">＋ 오피스텔</span> <span class="btn">＋ 상가</span> <span class="btn">＋ 토지</span></li>
+        </ul>
+        <p><b>물건 번호</b>(예: R-00012)가 나옵니다. 사진 올릴 때 씁니다. 처음 상태는 <b>작성 중</b>입니다. <span class="fine">(임대 매물은 정해진 건수까지만)</span></p>
+              </div>
+
+      <div class="box step">
+        <h2><span class="num">3</span>기본 정보 쓰기 (한국어만)</h2>
+        <ul>
+          <li><b>구분 › 지역(동)</b>: 노형동 · 연동 · 구제주 · 기타 (부동산은 선택)</li>
+          <li><b>한국어 소개 (원문)</b>: <b>제목</b>, <b>소개문</b>, <b>태그</b>(쉼표로 나눔, 8개까지)</li>
+          <li><b>외부 링크 (선택)</b>: 홈페이지 주소(https://…). 고객 화면에 ‘외부 사이트’ 버튼으로 나옵니다. 없으면 비워 두세요.</li>
+        </ul>
+        <p class="note">중국어·영어는 쓰지 않아도 됩니다. 플랫폼이 자동 번역 초안을 만들고, 통역원이 확인한 뒤 고객에게 보여 줍니다.</p>
+      </div>
+      <div class="box step">
+        <h2><span class="num">8</span>고객 문의 받기</h2>
+        <p>메뉴 <span class="btn">상담 관리</span>: 우리 사무소 매물 문의만 보입니다. 첫 연락이 늦으면(기본 15분) 빨간색. 문의를 열고 <span class="btn acc">연락함 (위챗으로 첫 연락을 했어요)</span>, <b>상담 진행</b> 체크, <b>상태 바꾸기</b>, <b>직원 메모</b>. 계약이 되면 <span class="btn">계약 내용 입력 →</span>.</p>
+      </div>
+    </div>
+
+    <div class="col">
+      <div class="box step">
+        <h2><span class="num">4</span>법정 표시사항 채우고 <span class="btn" style="font-size:10pt">저장</span></h2>
+        <p>공인중개사만 입력할 수 있습니다. 아래가 비어 있으면 <b>승인(공개)이 안 됩니다</b>:</p>
+        <div class="req">
+          <span>소재지</span><span>면적(㎡)</span><span>중개대상물 종류</span><span>거래 형태</span><span>가격*</span><span>관리비(원/월)</span><span>건물 총 층수</span><span>해당 층</span><span>사용승인일(준공일)</span><span>방향</span><span>방 수</span><span>욕실 수</span><span>입주 가능일</span><span>주차 대수</span>
+        </div>
+        <p class="fine">* 가격: 월세·전세는 보증금이나 월 차임 중 하나 이상, 매매는 매매가. 토지는 소재지·면적·종류·거래 형태·가격만 필요합니다.
+        선택 항목: <span class="req" style="display:inline"><span class="opt">관리비 포함 항목</span> <span class="opt">임대 조건</span> <span class="opt">부동산 추가 표시</span></span></p>
+        <p class="fine">빈 칸에는 빨간 <b>*미입력</b>이 붙습니다. 사무소 정보 5가지(명칭·소재지·연락처·등록번호·성명)는 자동으로 들어갑니다(비어 있으면 운영자에게). 다 쓰면 맨 아래 <span class="btn">저장</span>!</p>
+      </div>
+
+      <div class="box step">
+        <h2><span class="num">5</span>사진·동영상 올리기</h2>
+        <p>매물 화면의 <span class="btn">자료 올리기 (물건 번호)</span> 또는 위쪽 메뉴 <span class="btn">자료 올리기</span> → 물건 번호 <span class="btn">찾기</span> → <b>여기를 눌러 파일 선택</b>.</p>
+        <p><b>나누거나 편집하지 말고 원본 그대로</b> 여러 개를 한 번에 올리세요(휴대폰도 됨). 분류·영상 편집은 플랫폼이 합니다.</p>
+        <p class="fine">동영상 MP4·MOV·WebM / 사진 JPG·PNG·WebP·HEIC / 서류 PDF. 크기 한도는 화면에 표시. 잘못 올린 파일은 <b>삭제</b>. 플랫폼이 정리하는 칸(최대 개수):</p>
+        <div class="cats">
+          <div>대표 영상 1</div><div>추가 영상 2</div><div>건물 외관 1</div><div>현관 1</div>
+          <div>방 5</div><div>거실 2</div><div>화장실 3</div><div>주방 2</div>
+          <div>베란다 2</div><div>바깥 뷰 2</div><div>집기류 10</div><div>하자 10</div>
+        </div>
+        <p class="fine">고객에게 보이는 영상은 플랫폼이 최대 40초로 편집합니다.</p>
+      </div>
+
+      <div class="box step">
+        <h2><span class="num">6</span>승인 요청 → 공개</h2>
+        <p>매물 화면 <b>상태 · 승인</b>에서 <span class="btn acc">승인 요청(제출)</span>을 누릅니다.</p>
+        <div class="status"><b class="s-d">작성 중</b>›<b class="s-p">승인 대기</b>›<b class="s-a">공개</b><span class="fine">(운영자가 숨기면 <b class="s-h">숨김</b>)</span></div>
+        <p>운영자가 승인하면 고객 화면에 나옵니다. <b>반려</b>되면 ‘작성 중’으로 돌아오고 <b>반려 사유</b>가 보이니 고쳐서 다시 요청하세요.</p>
+      </div>
+
+      <div class="box step">
+        <h2><span class="num">7</span>고치기 · 내리기</h2>
+        <ul>
+          <li><span class="btn">매물 관리</span>에서 매물 <b>열기</b> → 고치고 <span class="btn">저장</span>.</li>
+          <li>공개 중 매물의 <b>가격 등 법정 항목·임대 조건·부동산 추가 표시·외부 링크</b>를 바꾸면 다시 <b>승인 대기</b>가 됩니다.</li>
+          <li>요청 취소 <span class="btn">요청 회수</span> · 공개 멈춤 <span class="btn">공개 중단하고 작성 중으로</span> · <span class="btn">삭제</span>는 작성 중일 때만</li>
+        </ul>
+      </div>
+
+    </div>
+  </div>
+
+  <footer>
+    <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#fff"/><path d="M9.2 9.3a2.9 2.9 0 1 1 3.9 2.7c-.7.3-1.1.8-1.1 1.6v.6" fill="none" stroke="#2f3fb4" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="17.3" r="1.2" fill="#2f3fb4"/></svg>
+    <div><b>도움이 필요하면</b> 플랫폼 운영자(사장님)에게 문의하세요. 빨간 안내 문장이 나오면 그대로 알려 주세요.</div>
+  </footer>
+</div>
+</body>
+</html>
