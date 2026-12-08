@@ -59,19 +59,19 @@ a{color:inherit}
 .chips+.chips{padding-top:0}
 .pill{flex:none;display:inline-grid;place-items:center;border:1px solid var(--line);background:var(--bg);min-height:44px;padding:0 16px;border-radius:22px;font-size:14px;text-decoration:none;color:inherit;white-space:nowrap}
 .pill[aria-current=true],.pill[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
-.chips .pill{position:relative;isolation:isolate;border:0;background:none;padding:0 13px;font-size:.8125rem;font-weight:500;color:light-dark(#2f3fb4,#c3caff)}
-/* filter blocks (area / type chips): soft indigo tint + indigo-tinted drop shadow; the selected one is a filled
-   brand gradient that lifts more */
-.chips .pill::before{content:"";position:absolute;inset:6px 0;z-index:-1;border-radius:9px;background:light-dark(#f1f3fe,#20253f);border:1px solid light-dark(#d5daf7,#363d66);box-shadow:0 1px 2px light-dark(rgba(47,63,180,.14),rgba(0,0,0,.5)),0 3px 7px light-dark(rgba(47,63,180,.20),rgba(0,0,0,.6))}
+.chips .pill{position:relative;isolation:isolate;border:0;background:none;padding:0 13px;font-size:.8125rem;font-weight:500;color:light-dark(#1f6b52,#9fe0c4)}
+/* filter blocks (area / type chips): Jeju-leaf green that sits between the gold logo and the tangerine office
+   avatars — soft green tint + green-tinted drop shadow; the selected one is a filled green gradient that lifts more */
+.chips .pill::before{content:"";position:absolute;inset:6px 0;z-index:-1;border-radius:9px;background:light-dark(#eef7f2,#1a2b24);border:1px solid light-dark(#cde6d9,#2f4a3e);box-shadow:0 1px 2px light-dark(rgba(31,107,82,.16),rgba(0,0,0,.5)),0 3px 7px light-dark(rgba(31,107,82,.22),rgba(0,0,0,.6))}
 .chips .pill[aria-current=true]{background:none;color:#fff;font-weight:700}
-.chips .pill[aria-current=true]::before{background:linear-gradient(135deg,#4353d6,#2a37a3);border-color:transparent;box-shadow:0 2px 3px rgba(42,55,163,.30),0 4px 8px rgba(42,55,163,.38)}
+.chips .pill[aria-current=true]::before{background:linear-gradient(135deg,#2f8f6c,#1d6650);border-color:transparent;box-shadow:0 2px 3px rgba(29,102,80,.30),0 4px 8px rgba(29,102,80,.38)}
 .note{margin:6px 12px 8px;padding:8px 10px;border-radius:8px;background:var(--card);font-size:.75rem;line-height:1.5;color:var(--soft)}
 .warn{margin:8px 14px;padding:10px 12px;border-radius:10px;background:var(--warn);color:var(--warnInk);font-size:13px}
 /* feed post: header line · edge-to-edge 4:5 media · actions · price / title / tags */
 .post{padding-bottom:12px;margin-bottom:8px;border-bottom:1px solid var(--line)}
 .ph{display:flex;align-items:center;gap:10px;padding:10px 12px;min-height:52px}
 .ph>div{flex:1;display:grid;line-height:1.3}
-.av{width:32px;height:32px;border-radius:50%;background:var(--brand);color:#fff;display:grid;place-items:center;font-weight:700;font-size:.8125rem;flex:none}
+.av{width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,#ffa940,#ec7a12);color:#fff;display:grid;place-items:center;font-weight:700;font-size:.8125rem;flex:none}
 .av-ad{background:#b8572b}.av-tour{background:#2e8b6a}
 .ph b{font-size:.875rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ph small{color:var(--soft);font-size:.75rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
