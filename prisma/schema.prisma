@@ -68,10 +68,11 @@ enum ListingStatus {
   hidden
 }
 
-/// Rental area (demo AREAS): 老衡洞 / 莲洞 / 其他
+/// Rental area (demo AREAS): 老衡洞 / 莲洞 / 旧济州 / 其他
 enum RentArea {
   nohyeong
   yeon
+  gujeju
   other
 }
 
@@ -629,6 +630,9 @@ model Listing {
   baths        Int? // ★ 욕실 수
   moveIn       String?    @map("move_in") // ★ 입주 가능일 (text, e.g. "随时")
   parking      String? // ★ 주차 대수 (text)
+  /// optional external link (homepage / landing page made by the business itself): http(s) only, normalized by
+  /// src/lib/external-link.ts, not translated. Customers open it in a new tab (never embedded or fetched server-side).
+  linkUrl      String?    @map("link_url")
 
   // ── 임대 조건 (HANDOFF 3.3 / demo TERMS)
   minMonths Int?     @map("min_months")
@@ -1856,6 +1860,9 @@ model Agency {
   bankAccount   String   @default("") @map("bank_account")
   accountHolder String   @default("") @map("account_holder")
   bizRegNo      String   @default("") @map("biz_reg_no")
+  /// optional external link (homepage / landing page made by the business itself): http(s) only, normalized by
+  /// src/lib/external-link.ts, not translated. Customers open it in a new tab (never embedded or fetched server-side).
+  linkUrl       String?  @map("link_url")
   active        Boolean  @default(true)
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
@@ -1884,6 +1891,9 @@ model ShopItem {
   authCertified Boolean       @default(false) @map("auth_certified")
   /// remaining quantity; 0 = sold out (still listed, badge). Used items default to 1.
   stock         Int           @default(1)
+  /// optional external link (homepage / landing page made by the business itself): http(s) only, normalized by
+  /// src/lib/external-link.ts, not translated. Customers open it in a new tab (never embedded or fetched server-side).
+  linkUrl       String?       @map("link_url")
   status        ContentStatus @default(draft)
   sort          Int           @default(0)
   createdBy     String        @map("created_by")
@@ -1910,6 +1920,9 @@ model Tour {
   area         String        @default("")
   /// optional map link (e.g. Naver / Amap web URL, https only; never Google)
   mapUrl       String        @default("") @map("map_url")
+  /// optional external link (homepage / landing page made by the business itself): http(s) only, normalized by
+  /// src/lib/external-link.ts, not translated. Customers open it in a new tab (never embedded or fetched server-side).
+  linkUrl      String?       @map("link_url")
   /// agency staff shown to customers (demo openTour: 中文顾问 + 微信号) — business contact, not customer PII
   staffName    String        @default("") @map("staff_name")
   wechatId     String        @default("") @map("wechat_id")
@@ -1947,6 +1960,9 @@ model TravelProduct {
   minPeople    Int?          @map("min_people")
   /// length in days (1 = day trip)
   days         Int?
+  /// optional external link (homepage / landing page made by the business itself): http(s) only, normalized by
+  /// src/lib/external-link.ts, not translated. Customers open it in a new tab (never embedded or fetched server-side).
+  linkUrl      String?       @map("link_url")
   status       ContentStatus @default(draft)
   sort         Int           @default(0)
   createdBy    String        @map("created_by")
@@ -1984,6 +2000,9 @@ model Partner {
   /// optional coupon code shown with the benefit
   couponCode   String        @default("") @map("coupon_code")
   mapUrl       String        @default("") @map("map_url")
+  /// optional external link (homepage / landing page made by the business itself): http(s) only, normalized by
+  /// src/lib/external-link.ts, not translated. Customers open it in a new tab (never embedded or fetched server-side).
+  linkUrl      String?       @map("link_url")
   status       ContentStatus @default(draft)
   sort         Int           @default(0)
   createdBy    String?       @map("created_by")

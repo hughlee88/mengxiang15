@@ -35,6 +35,8 @@ interface FieldDef {
   max?: number;
 }
 
+const LINK_HINT = "업체가 직접 만든 홈페이지·랜딩 페이지 주소 (https:// 또는 http://). 고객 화면에 '외부 사이트' 버튼으로 새 창에서 열립니다. 비우면 표시하지 않습니다.";
+
 const opts = (o: Record<string, { ko: string }>): [string, string][] => Object.entries(o).map(([k, v]) => [k, v.ko]);
 
 /** business fields per type (src/server/content/schemas.ts) */
@@ -44,6 +46,7 @@ const FIELDS: Record<ContentType, FieldDef[]> = {
     { key: "cond", label: "상태", kind: "select", options: opts(ITEM_CONDITIONS), required: true },
     { key: "price", label: "판매가 (원)", kind: "money", required: true },
     { key: "stock", label: "재고 (0이면 품절)", kind: "int" },
+    { key: "linkUrl", label: "외부 링크 (선택 · 홈페이지·상세페이지)", kind: "url", hint: LINK_HINT },
     { key: "official", label: "플랫폼 공식 상품", kind: "bool", admin: true },
     { key: "authCertified", label: "명품 정품 감정 확인 (감정서 확인함)", kind: "bool", admin: true, hint: "명품은 감정서를 확인해야 공개할 수 있습니다." },
     { key: "sellerType", label: "판매 주체", kind: "select", options: [["PLATFORM", "플랫폼"], ["SELLER", "개인 판매자"]], admin: true },
@@ -55,6 +58,7 @@ const FIELDS: Record<ContentType, FieldDef[]> = {
     { key: "mapUrl", label: "지도 링크 (네이버·카카오·Amap 등 https)", kind: "url", hint: "Google 지도는 중국에서 열리지 않아 쓸 수 없습니다." },
     { key: "staffName", label: "중국어 상담원 이름", kind: "text", max: 40 },
     { key: "wechatId", label: "상담 위챗 ID", kind: "text", max: 40 },
+    { key: "linkUrl", label: "외부 링크 (선택 · 홈페이지·상세페이지)", kind: "url", hint: LINK_HINT },
     { key: "agencyId", label: "여행사", kind: "select", admin: true },
     { key: "sort", label: "정렬 순서 (작을수록 앞)", kind: "int", admin: true },
   ],
@@ -65,6 +69,7 @@ const FIELDS: Record<ContentType, FieldDef[]> = {
     { key: "days", label: "일수", kind: "int" },
     { key: "minPeople", label: "최소 인원", kind: "int" },
     { key: "capacity", label: "최대 인원", kind: "int" },
+    { key: "linkUrl", label: "외부 링크 (선택 · 홈페이지·상세페이지)", kind: "url", hint: LINK_HINT },
     { key: "agencyId", label: "여행사", kind: "select", admin: true, required: true },
     { key: "sort", label: "정렬 순서 (작을수록 앞)", kind: "int", admin: true },
   ],
@@ -76,15 +81,16 @@ const FIELDS: Record<ContentType, FieldDef[]> = {
     { key: "wechatId", label: "위챗 ID", kind: "text", max: 40 },
     { key: "couponCode", label: "쿠폰 코드", kind: "text", max: 40 },
     { key: "mapUrl", label: "지도 링크 (https)", kind: "url", hint: "Google 지도는 중국에서 열리지 않아 쓸 수 없습니다." },
+    { key: "linkUrl", label: "외부 링크 (선택 · 홈페이지·상세페이지)", kind: "url", hint: LINK_HINT },
     { key: "sort", label: "정렬 순서 (작을수록 앞)", kind: "int", admin: true },
   ],
 };
 
 const DEFAULTS: Record<ContentType, Record<string, string>> = {
-  SHOP_ITEM: { cat: "living", cond: "USED", price: "", stock: "1", official: "false", authCertified: "false", sellerType: "PLATFORM", sellerId: "", sort: "0" },
-  TOUR: { area: "", mapUrl: "", staffName: "", wechatId: "", agencyId: "", sort: "0" },
-  TRAVEL_PRODUCT: { tourId: "", price: "", unit: "per_person", days: "", minPeople: "", capacity: "", agencyId: "", sort: "0" },
-  PARTNER: { name: "", category: "food", area: "", phone: "", wechatId: "", couponCode: "", mapUrl: "", sort: "0" },
+  SHOP_ITEM: { cat: "living", cond: "USED", price: "", stock: "1", linkUrl: "", official: "false", authCertified: "false", sellerType: "PLATFORM", sellerId: "", sort: "0" },
+  TOUR: { area: "", mapUrl: "", staffName: "", wechatId: "", linkUrl: "", agencyId: "", sort: "0" },
+  TRAVEL_PRODUCT: { tourId: "", price: "", unit: "per_person", days: "", minPeople: "", capacity: "", linkUrl: "", agencyId: "", sort: "0" },
+  PARTNER: { name: "", category: "food", area: "", phone: "", wechatId: "", couponCode: "", mapUrl: "", linkUrl: "", sort: "0" },
 };
 
 class FormErr extends Error {}

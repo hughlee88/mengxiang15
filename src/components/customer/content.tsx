@@ -27,6 +27,8 @@ interface PubBase {
   /** extra free-text in the customer language; null = Korean exists but no published translation */
   extra: Record<string, string | null>;
   untranslated: string[];
+  /** optional external link of the business (normalized http(s) href); null = none */
+  linkUrl: string | null;
 }
 interface CardBase extends PubBase {
   cover: PubMedia | null;
@@ -34,8 +36,8 @@ interface CardBase extends PubBase {
   hasVideo: boolean;
 }
 export interface ShopFields { cat: "luxury" | "living" | "special"; cond: "NEW" | "USED"; price: number | null; soldOut: boolean; seller: "PLATFORM" | "USER"; official: boolean; authCertified: boolean }
-export interface TourFields { area: string | null; mapUrl: string | null; agency: { name: string } | null; contact: { staffName: string | null; wechatId: string | null } | null }
-export interface TravelFields { tourId: string | null; price: number | null; unit: string; capacity: number | null; minPeople: number | null; days: number | null; agency: { name: string } | null }
+export interface TourFields { area: string | null; mapUrl: string | null; agency: { name: string; linkUrl: string | null } | null; contact: { staffName: string | null; wechatId: string | null } | null }
+export interface TravelFields { tourId: string | null; price: number | null; unit: string; capacity: number | null; minPeople: number | null; days: number | null; agency: { name: string; linkUrl: string | null } | null }
 export interface PartnerFields { area: string | null; category: string; phone: string | null; wechatId: string | null; couponCode: string | null; mapUrl: string | null }
 
 export type ShopCard = CardBase & ShopFields;

@@ -38,7 +38,7 @@ function initVals(l: StaffListing) {
   for (const f of TERMS_FIELDS) terms[f.key] = str(l.terms[f.key]);
   const est: Vals = {};
   if (l.sec === "estate") for (const f of estFieldsFor(l)) est[f.key] = str(l.est[f.key]);
-  return { area: l.area ?? "", legal, terms, est };
+  return { area: l.area ?? "", linkUrl: l.linkUrl ?? "", legal, terms, est };
 }
 
 class FormErr extends Error {}
@@ -127,7 +127,7 @@ function EditorBody({
 
   const set = (grp: "legal" | "terms" | "est", k: string, v: string) => setVals((s) => ({ ...s, [grp]: { ...s[grp], [k]: v } }));
 
-  const editableFieldGroups = ["area", "property", "legal", "terms", "est"].filter(can);
+  const editableFieldGroups = ["area", "property", "link", "legal", "terms", "est"].filter(can);
   const canReadProperty = me.permissions.includes("property:read");
   /** ADMIN editing legal / terms / est only because imported data awaits the platform review */
   const adminReviewEdit = me.role === "ADMIN" && l.importReview === "REQUIRED";
@@ -140,6 +140,7 @@ function EditorBody({
     const patch: Record<string, unknown> = {};
     try {
       if (can("area") && vals.area !== init.area) patch.area = vals.area || null;
+      if (can("link") && vals.linkUrl.trim() !== init.linkUrl) patch.linkUrl = vals.linkUrl.trim() || null;
       if (can("property")) Object.assign(patch, propertyPatch(prop, propInit, l.property?.id ?? null) ?? {});
       if (can("legal")) {
         const p: Record<string, unknown> = {};
@@ -179,7 +180,7 @@ function EditorBody({
       if (koChanged) next = await api<StaffListing>(`/api/listings/${l.id}/i18n/ko`, { method: "PUT", json: { title: ko.title, desc: ko.desc, tags: koTags } });
       setSaving(false);
       onChange(next);
-      const msgs = [next.status !== before ? `저장했습니다. 법정 항목·조건이 바뀌어 다시 승인 대기(${STATUS_KO[next.status]})로 바뀌었습니다.` : "저장했습니다."];
+      const msgs = [next.status !== before ? `저장했습니다. 법정 항목·조건·외부 링크가 바뀌어 다시 승인 대기(${STATUS_KO[next.status]})로 바뀌었습니다.` : "저장했습니다."];
       if ((patch.property || patch.propertyId) && next.property) {
         const n = (next.propertySuggestions?.sameUnit.length ?? 0) + (next.propertySuggestions?.sameBuilding.length ?? 0);
         msgs.push(`호실 ${next.property.propertyNo}에 연결했습니다.${n && next.status === "draft" ? ` 불러올 수 있는 이전 매물이 ${n}건 있습니다.` : ""}`);
@@ -320,6 +321,20 @@ function EditorBody({
         <p className="fine">한국어 원문을 바꾸면 통역원이 중국어·영어 번역을 다시 확인합니다. 고객 화면에는 통역원이 &lsquo;공개&rsquo;로 검수한 번역만 표시됩니다.</p>
       </section>
 
+      <section className="asec" aria-labelledby="s-link">
+        <h2 id="s-link">외부 링크 (선택) {lock("플랫폼·중개사")}</h2>
+        <label htmlFor="f-link">
+          홈페이지·상세페이지 주소
+          <input
+            id="f-link" type="url" inputMode="url" maxLength={500} placeholder="https://" value={vals.linkUrl} disabled={!can("link")}
+            onChange={(e) => setVals((s) => ({ ...s, linkUrl: e.target.value }))} aria-describedby="f-link-h"
+          />
+        </label>
+        <p className="fine" id="f-link-h">
+          중개사무소가 직접 만든 홈페이지·매물 소개 페이지 주소 (https:// 또는 http://). 고객 화면에 &lsquo;외부 사이트&rsquo; 버튼으로 새 창에서 열립니다. 비우면 표시하지 않습니다. 공개 중인 매물에서 중개사가 바꾸면 다시 승인을 받아야 합니다.
+        </p>
+      </section>
+
       <section className="asec" aria-labelledby="s-legal">
         <h2 id="s-legal">법정 표시사항 {lock(adminReviewEdit ? "공인중개사 · 불러온 자료 검토 중 운영자 수정 가능" : "공인중개사 전용")}</h2>
         {!can("legal") && <p className="fine">법정 표시 항목은 공인중개사만 입력·수정할 수 있습니다.</p>}
@@ -370,7 +385,7 @@ function EditorBody({
           </div>
           {err instanceof FormErr ? <div className="missing" role="alert">{err.message}</div> : <ErrorBox error={err} />}
           {me.role === "BROKER" && l.status !== "draft" && l.status !== "pending" && (
-            <p className="fine">공개 중인 매물의 법정 항목·임대 조건을 바꾸면 다시 운영자 승인을 받아야 합니다.</p>
+            <p className="fine">공개 중인 매물의 법정 항목·임대 조건·외부 링크를 바꾸면 다시 운영자 승인을 받아야 합니다.</p>
           )}
         </section>
       )}

@@ -7,6 +7,7 @@ import { ApiError } from "@/server/errors";
 import { getPublicContent } from "@/server/content/public";
 import { Carousel } from "@/components/customer/Carousel";
 import { CopyButton } from "@/components/customer/CopyButton";
+import { ExternalLinkButton } from "@/components/customer/ExternalLink";
 import { DetailSkeleton } from "@/components/customer/ListingDetail";
 import { IntentButton } from "@/components/customer/IntentButton";
 import { INQUIRY_KEYS } from "@/components/customer/inquiry-keys";
@@ -94,6 +95,7 @@ async function Detail({ params }: { params: PageProps<"/[locale]/ad/[id]">["para
             </div>
           )}
           <MapLink url={x.mapUrl} label={tr("common.map")} />
+          <ExternalLinkButton url={x.linkUrl} locale={locale} />
         </section>
       </main>
       <IntentButton

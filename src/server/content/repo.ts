@@ -45,6 +45,8 @@ export interface ContentRow {
   category?: string;
   phone?: string;
   couponCode?: string;
+  /** optional external link (all four types) */
+  linkUrl?: string | null;
 }
 
 /** Minimal structural delegate shared by the four Prisma models. */

@@ -26,7 +26,7 @@ async function load(id: string): Promise<ListingFull | null> {
 }
 
 /** Convert a validated patch to Prisma column data. Returns changed groups. */
-function patchToData(patch: ListingPatch, current: { ptype: ListingFull["ptype"]; sec: ListingFull["sec"]; est: unknown }) {
+function patchToData(patch: ListingPatch, current: { ptype: ListingFull["ptype"]; sec: ListingFull["sec"]; est: unknown; linkUrl?: string | null }) {
   const data: Prisma.ListingUncheckedUpdateInput = {};
   const groups: ListingFieldGroup[] = [];
   if (patch.property !== undefined || patch.propertyId !== undefined) groups.push("property");
@@ -34,6 +34,11 @@ function patchToData(patch: ListingPatch, current: { ptype: ListingFull["ptype"]
     // rent: required tab filter (老衡洞 / 莲洞 / 其他); estate: optional filter of the 房产 tab
     data.area = patch.area;
     groups.push("area");
+  }
+  // optional external link (already normalized by zExternalLink); unchanged value → no edit (no re-approval)
+  if (patch.linkUrl !== undefined && patch.linkUrl !== (current.linkUrl ?? null)) {
+    data.linkUrl = patch.linkUrl;
+    groups.push("link");
   }
   if (patch.legal && Object.keys(patch.legal).length) {
     // HANDOFF 3.2: ★ items are for buildings only — a land listing cannot carry them (they would never be shown)

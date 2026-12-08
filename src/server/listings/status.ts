@@ -13,7 +13,7 @@
  *    confirmation (POST …/confirm-legal or a broker save of legal fields)
  *  - approve / unhide: 409 IMPORT_REVIEW_REQUIRED until ADMIN completes the import review
  *
- * Edits: a BROKER change to legal/terms/est on a pending/approved/hidden listing sends it to `pending`
+ * Edits: a BROKER change to legal/terms/est or the external link on a pending/approved/hidden listing sends it to `pending`
  * (the published content must be re-approved). Shared fields (area, Korean intro, media) do not change status.
  */
 import type { MissingItem } from "@/lib/legal";

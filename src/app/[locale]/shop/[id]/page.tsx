@@ -10,6 +10,7 @@ import { Carousel } from "@/components/customer/Carousel";
 import { DetailSkeleton } from "@/components/customer/ListingDetail";
 import { IntentButton } from "@/components/customer/IntentButton";
 import { INQUIRY_KEYS } from "@/components/customer/inquiry-keys";
+import { ExternalLinkButton } from "@/components/customer/ExternalLink";
 import { ContentHeader, Tags, extraText, slidesOf, type ShopItem } from "@/components/customer/content";
 
 export async function generateMetadata({ params }: PageProps<"/[locale]/shop/[id]">): Promise<Metadata> {
@@ -66,6 +67,7 @@ async function Detail({ params }: { params: PageProps<"/[locale]/shop/[id]">["pa
             </div>
           )}
           {x.cat === "luxury" && x.authCertified && <p className="fine">{tr("shop.authNote")}</p>}
+          <ExternalLinkButton url={x.linkUrl} locale={locale} />
         </section>
       </main>
       <IntentButton

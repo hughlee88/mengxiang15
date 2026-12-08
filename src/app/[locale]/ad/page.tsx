@@ -7,6 +7,7 @@ import { PARTNER_AREAS, PARTNER_CATEGORIES } from "@/lib/content-fields";
 import { isLocale, t, translator, type Locale, type MsgKey } from "@/i18n";
 import { Footer, Header } from "@/components/customer/Header";
 import { FeedFallback } from "@/components/customer/Feed";
+import { ExternalLinkSmall } from "@/components/customer/ExternalLink";
 import { CoverMedia, LinkChips, isId, listCards, one, type PartnerCard } from "@/components/customer/content";
 
 export async function generateMetadata({ params }: PageProps<"/[locale]/ad">): Promise<Metadata> {
@@ -76,6 +77,7 @@ async function AdBody({ locale, searchParams }: { locale: Locale; searchParams: 
               <div className="cap">
                 <div className="price ben" lang={x.extra.benefitShort ? x.text.lang : undefined}>{benefit}</div>
                 <Link className="more" href={detail} prefetch={false}>{tr("ad.more")}</Link>
+                <ExternalLinkSmall url={x.linkUrl} locale={locale} />
               </div>
             </article>
           );

@@ -2,17 +2,21 @@
  * Field-level permissions for listings (port of demo fld()/canEdit()/lockTag()):
  *  - 법정 표시 항목 (legal.*), 임대 조건 (terms.*), 부동산 추가 항목 (est.*): 공인중개사 전용 (BROKER only)
  *  - 구분(area), 소개글·태그 (Korean original i18n), 사진 배치(media): 플랫폼·중개사 공동 (ADMIN + BROKER)
+ *  - 외부 링크 (linkUrl, optional homepage / landing page): 플랫폼·중개사 공동 (ADMIN + BROKER); a broker change on a
+ *    published listing needs re-approval like the price / legal items (customer-visible, not translated)
  *  - 중국어/영어 소개 (zh-CN, en i18n) and review status: 플랫폼 (ADMIN + INTERPRETER)
  */
 import type { ApiLang } from "@/lib/lang";
 import type { Role } from "./permissions";
 
-export type ListingFieldGroup = "area" | "property" | "legal" | "terms" | "est" | "media" | "i18n:original" | "i18n:translation" | "i18n:review";
+export type ListingFieldGroup = "area" | "property" | "link" | "legal" | "terms" | "est" | "media" | "i18n:original" | "i18n:translation" | "i18n:review";
 
 export const FIELD_GROUP_ROLES: Record<ListingFieldGroup, readonly Role[]> = {
   area: ["ADMIN", "BROKER"],
   /** 호실 (properties) link — internal, no re-approval */
   property: ["ADMIN", "BROKER"],
+  /** 외부 링크 (linkUrl) */
+  link: ["ADMIN", "BROKER"],
   legal: ["BROKER"],
   terms: ["BROKER"],
   est: ["BROKER"],
@@ -23,7 +27,7 @@ export const FIELD_GROUP_ROLES: Record<ListingFieldGroup, readonly Role[]> = {
 };
 
 /** groups whose change by a broker sends a non-draft listing back to `pending` (re-approval) */
-export const REAPPROVAL_GROUPS: readonly ListingFieldGroup[] = ["legal", "terms", "est"];
+export const REAPPROVAL_GROUPS: readonly ListingFieldGroup[] = ["legal", "terms", "est", "link"];
 
 export function canEditGroup(role: Role, group: ListingFieldGroup): boolean {
   return FIELD_GROUP_ROLES[group].includes(role);
@@ -55,6 +59,8 @@ export function forbiddenListingFields(role: Role, patch: Record<string, unknown
       if (!canEditGroup(role, "area")) out.push("area");
     } else if (k === "property" || k === "propertyId") {
       if (!canEditGroup(role, "property")) out.push(k);
+    } else if (k === "linkUrl") {
+      if (!canEditGroup(role, "link")) out.push(k);
     } else if (k === "legal" || k === "terms" || k === "est") {
       if (!may(k)) {
         const sub = v && typeof v === "object" ? Object.keys(v as object) : [];

@@ -10,6 +10,7 @@ import { pick, translator, type Locale, type MsgKey } from "@/i18n";
 import { ApiError } from "@/server/errors";
 import { getPublicListing } from "@/server/listings/service";
 import { Carousel, type CarouselItem } from "./Carousel";
+import { ExternalLinkButton } from "./ExternalLink";
 import { Gallery, type DefectItem, type GalleryGroup } from "./Gallery";
 import { IntentButton } from "./IntentButton";
 import { INQUIRY_KEYS } from "./inquiry-keys";
@@ -190,6 +191,7 @@ export async function ListingDetail({ locale, id }: { locale: Locale; id: string
               ))}
             </div>
           )}
+          <ExternalLinkButton url={l.linkUrl} locale={locale} />
         </section>
 
         <Gallery

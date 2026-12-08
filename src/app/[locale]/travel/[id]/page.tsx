@@ -11,6 +11,7 @@ import { Carousel } from "@/components/customer/Carousel";
 import { DetailSkeleton } from "@/components/customer/ListingDetail";
 import { IntentButton } from "@/components/customer/IntentButton";
 import { INQUIRY_KEYS } from "@/components/customer/inquiry-keys";
+import { ExternalLinkButton } from "@/components/customer/ExternalLink";
 import { ContentHeader, Kv, Tags, extraText, slidesOf, type TravelItem } from "@/components/customer/content";
 
 export async function generateMetadata({ params }: PageProps<"/[locale]/travel/[id]">): Promise<Metadata> {
@@ -69,6 +70,8 @@ async function Detail({ params }: { params: PageProps<"/[locale]/travel/[id]">["
             />
           </div>
           {x.text.desc && <p lang={x.text.lang} className="pre">{x.text.desc}</p>}
+          <ExternalLinkButton url={x.linkUrl} locale={locale} />
+          {x.agency?.linkUrl && x.agency.linkUrl !== x.linkUrl && <ExternalLinkButton url={x.agency.linkUrl} locale={locale} labelKey="link.agency" />}
         </section>
         {SECTIONS.map((k) => {
           const v = extraText(x, k, tr);

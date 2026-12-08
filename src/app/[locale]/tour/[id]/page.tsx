@@ -10,6 +10,7 @@ import { getPublicContent } from "@/server/content/public";
 import { Carousel } from "@/components/customer/Carousel";
 import { CopyButton } from "@/components/customer/CopyButton";
 import { DetailSkeleton } from "@/components/customer/ListingDetail";
+import { ExternalLinkButton } from "@/components/customer/ExternalLink";
 import { ContentHeader, Kv, MapLink, Tags, extraText, slidesOf, type TourItem } from "@/components/customer/content";
 
 export async function generateMetadata({ params }: PageProps<"/[locale]/tour/[id]">): Promise<Metadata> {
@@ -53,6 +54,7 @@ async function Detail({ params }: { params: PageProps<"/[locale]/tour/[id]">["pa
           <h1 lang={x.text.lang} style={{ fontSize: 19, lineHeight: 1.3, margin: "4px 0 8px" }}>{x.text.title}</h1>
           <Tags tags={x.text.tags} lang={x.text.lang} />
           {x.text.desc && <p lang={x.text.lang} className="pre">{x.text.desc}</p>}
+          <ExternalLinkButton url={x.linkUrl} locale={locale} />
         </section>
 
         {(x.extra.address !== undefined || x.extra.openHours !== undefined || map || x.mapUrl) && (
@@ -99,6 +101,7 @@ async function Detail({ params }: { params: PageProps<"/[locale]/tour/[id]">["pa
           <section className="sec">
             <h2>{tr("tour.contact")}</h2>
             <Kv rows={[[tr("tour.agency"), x.agency?.name ?? ""], [tr("tour.staff"), x.contact?.staffName ?? ""], [tr("tour.wechat"), wechat ? <span translate="no">{wechat}</span> : ""]]} />
+            {x.agency?.linkUrl && x.agency.linkUrl !== x.linkUrl && <ExternalLinkButton url={x.agency.linkUrl} locale={locale} labelKey="link.agency" />}
             {wechat && (
               <>
                 <p className="fine">{tr("tour.wechatHint")}</p>

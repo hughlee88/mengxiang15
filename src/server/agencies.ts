@@ -1,12 +1,15 @@
 /**
  * 여행사 (agencies) master data — ADMIN only. AGENCY login accounts are created with POST /api/admin/users
  * {role: "AGENCY", agencyId}. Bank / business numbers and contact data are logged on full reads (pii_access_logs).
+ * The optional external link (linkUrl) is public business info shown to customers with the agency name; ADMIN edits are
+ * audited (agency.update) like every other agency field (agencies have no approval step).
  */
 import { z } from "zod";
 import { logPiiAccess, writeAudit } from "./audit";
 import { forbidden, notFound } from "./errors";
 import { getDb, type Agency } from "./db";
 import { can } from "./rbac/permissions";
+import { zExternalLink } from "./listings/validate";
 import type { Actor } from "./rbac/ownership";
 
 const fields = {
@@ -22,6 +25,8 @@ const fields = {
   bankAccount: z.string().trim().max(40).regex(/^[0-9\-\s]*$/, "계좌번호는 숫자와 - 만 입력합니다."),
   accountHolder: z.string().trim().max(60),
   bizRegNo: z.string().trim().max(20).regex(/^[0-9\-]*$/, "사업자등록번호는 숫자와 - 만 입력합니다."),
+  /** optional homepage / landing page (customers: tour / travel product pages); "" / null = none */
+  linkUrl: zExternalLink,
   active: z.boolean(),
 };
 export const agencyCreateSchema = z.object({ ...fields, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== "name").map(([k, v]) => [k, v.optional()])) }).strict();
@@ -39,7 +44,7 @@ function listView(a: Agency) {
 }
 
 function fullView(a: Agency, users: { id: string; email: string | null; name: string | null; status: string }[]) {
-  return { ...listView(a), contactName: a.contactName, phone: a.phone, wechatId: a.wechatId, bankName: a.bankName, bankAccount: a.bankAccount, accountHolder: a.accountHolder, bizRegNo: a.bizRegNo, users };
+  return { ...listView(a), linkUrl: a.linkUrl ?? null, contactName: a.contactName, phone: a.phone, wechatId: a.wechatId, bankName: a.bankName, bankAccount: a.bankAccount, accountHolder: a.accountHolder, bizRegNo: a.bizRegNo, users };
 }
 
 function assertManager(actor: Actor) {

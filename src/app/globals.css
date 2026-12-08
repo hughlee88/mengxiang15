@@ -1,7 +1,7 @@
 /* Ported from demo/index.html. System fonts only (no web fonts, no CDN) — China access rule. */
 :root{color-scheme:light dark;--bg:light-dark(#fff,#0f1116);--page:light-dark(#eef0f6,#07080b);--ink:light-dark(#15171c,#eef0f4);--soft:light-dark(#5b606c,#a3a8b4);--line:light-dark(#e6e7ec,#262a33);--card:light-dark(#f5f6fa,#181b22);--brand:light-dark(#2f3fb4,#8f9cff);--accent:#e9475f;--warn:light-dark(#fff4e5,#2b2215);--warnInk:light-dark(#8a4b00,#f3c27a);--okBg:light-dark(#e8f6ee,#13261b);--okInk:light-dark(#1d6b3a,#8fd6a8);--errBg:light-dark(#fdecee,#2d1418);--errInk:light-dark(#a8233a,#ff9aa9);
   /* customer chrome: top bar height (sticky offsets below it) and bottom tab bar height (without the safe area) */
-  --toph:53px;--bnavh:56px}
+  --toph:53px;--bnavh:62px}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--page);color:var(--ink);font:1rem/1.5 "PingFang SC","Hiragino Sans GB","Microsoft YaHei","Apple SD Gothic Neo","Malgun Gothic",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip;-webkit-text-size-adjust:100%;text-size-adjust:100%;-webkit-tap-highlight-color:transparent}
 button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer}
@@ -42,11 +42,14 @@ a{color:inherit}
 .subtabs a[aria-current=page]{color:var(--ink);font-weight:700;box-shadow:inset 0 -2px 0 var(--ink)}
 /* bottom tab bar: 5 items, icon + short label, safe-area aware */
 .bnav{position:fixed;left:0;right:0;bottom:0;z-index:30;max-width:480px;margin:0 auto;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));background:var(--bg);border-top:1px solid var(--line);padding:0 0 env(safe-area-inset-bottom)}
-.bnav a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:var(--bnavh);padding:4px 2px;color:var(--soft);text-decoration:none;font-size:clamp(11px,.6875rem,13px);line-height:1.2}
-.bnav a span{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.bnav svg{width:24px;height:24px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
-.bnav a[aria-current]{color:var(--ink);font-weight:700}
-.bnav a[aria-current] svg{stroke-width:2.3}
+.bnav a{display:flex;align-items:center;justify-content:center;min-height:var(--bnavh);padding:5px 2px;text-decoration:none;--c:var(--soft)}
+.bnav a[data-k=rent]{--c:light-dark(#d6336c,#ff7aa8)}
+.bnav a[data-k=estate]{--c:light-dark(#1c64d9,#74a7ff)}
+.bnav a[data-k=shop]{--c:light-dark(#d9480f,#ff9a5c)}
+.bnav a[data-k=explore]{--c:light-dark(#2b8a3e,#5fd07a)}
+.bnav a[data-k=ask]{--c:light-dark(#7b3fd1,#b98cff)}
+.bnav .bn-c{box-sizing:border-box;width:52px;height:52px;flex:none;border-radius:50%;border:3px solid var(--c);display:flex;align-items:center;justify-content:center;padding:0 3px;color:var(--ink);font-size:clamp(10px,.6875rem,11px);font-weight:700;line-height:1.1;letter-spacing:-.2px;text-align:center;white-space:nowrap;overflow:hidden}
+.bnav a[aria-current] .bn-c{background:var(--c);color:light-dark(#fff,#0f1116)}
 .bnav a:focus-visible{outline-offset:-3px}
 /* filter chips: one horizontally scrolling row each, never wrapping; 32px pill inside a 44px tap target */
 .chips{display:flex;gap:6px;overflow-x:auto;padding:4px 12px 0;scrollbar-width:none;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
@@ -167,6 +170,9 @@ textarea{padding:10px 12px;resize:vertical}
 .inq-done svg{width:56px;height:56px;stroke:var(--okInk);fill:none;stroke-width:2.2;background:var(--okBg);border-radius:50%;padding:10px}
 .inq-done h2{margin:0;font-size:20px}.inq-done p{margin:0}
 .go.ghost{background:none;color:var(--ink);border:1px solid var(--line)}
+/* optional external business link (src/components/customer/ExternalLink.tsx): button + host / "external site" note */
+.xlink{display:grid;gap:6px;margin-top:12px;min-width:0}.xlink .go{min-height:48px;font-size:15px;padding:0 12px}
+.xlink .fine{margin:0;overflow-wrap:anywhere}.more.xl{max-width:100%;overflow-wrap:anywhere}
 
 /* ───── staff (Korean) ───── */
 .adm{font-family:"Apple SD Gothic Neo","Malgun Gothic","PingFang SC","Microsoft YaHei",system-ui,sans-serif}

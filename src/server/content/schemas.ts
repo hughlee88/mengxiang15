@@ -6,7 +6,7 @@ import { z } from "zod";
 import {
   PARTNER_AREAS, PARTNER_CATEGORIES, TOUR_AREAS, TRAVEL_UNITS, extraKeysOf, type ContentType,
 } from "@/lib/content-fields";
-import { zMoney } from "../listings/validate";
+import { zExternalLink, zMoney } from "../listings/validate";
 
 const keys = (o: Record<string, unknown>) => Object.keys(o) as [string, ...string[]];
 
@@ -42,7 +42,11 @@ export function koTextSchema(type: ContentType) {
     .strict();
 }
 
-const common = { sort: z.number().int().min(-10000).max(10000) };
+const common = {
+  sort: z.number().int().min(-10000).max(10000),
+  /** optional external link (homepage / landing page of the business): "" / null = none; normalized http(s) href */
+  linkUrl: zExternalLink,
+};
 
 const shopFields = (type: ContentType = "SHOP_ITEM") => ({
   cat: z.enum(["luxury", "living", "special"]),

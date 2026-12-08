@@ -5,6 +5,7 @@
 import type { ContentType } from "@/lib/content-fields";
 import { fromDbLang, type ApiLang } from "@/lib/lang";
 import { moneyToApi } from "@/lib/money";
+import { safeExternalHref } from "@/lib/external-link";
 import type { ContentI18n, Media } from "../db";
 import { isPublicMedia } from "../media/rules";
 import { can, type Role } from "../rbac/permissions";
@@ -74,6 +75,10 @@ export function approvalMissing(c: ContentFull) {
 
 /** type-specific business fields (same for staff; public picks a subset) */
 function fieldsOf(type: ContentType, r: ContentRow) {
+  return { ...typeFieldsOf(type, r), linkUrl: r.linkUrl ?? null };
+}
+
+function typeFieldsOf(type: ContentType, r: ContentRow) {
   switch (type) {
     case "SHOP_ITEM":
       return { cat: r.cat, cond: r.cond, price: moneyToApi(r.price ?? null), stock: r.stock, soldOut: (r.stock ?? 0) <= 0, official: r.official, authCertified: r.authCertified, sellerType: r.sellerType, sellerId: r.sellerId ?? null };
@@ -150,7 +155,7 @@ export function toStaffContentRow(c: ContentFull) {
 // ───────────────────────────── public (customer) ─────────────────────────────
 
 export interface PublicCtx {
-  agencies?: Map<string, { name: string }>;
+  agencies?: Map<string, { name: string; linkUrl: string | null }>;
 }
 
 function publicMedia(c: ContentFull) {
@@ -165,8 +170,13 @@ export function toPublicContent(c: ContentFull, lang: ApiLang, ctx: PublicCtx = 
   const text = pickPublicContentText(c.type, c.i18n, lang);
   if (!text) return null;
   const r = c.row;
-  const base = { type: c.type, id: r.id, text: { lang: text.lang, title: text.title, desc: text.desc, tags: text.tags }, extra: text.extra, untranslated: text.untranslated, media: publicMedia(c), approvedAt: iso(r.approvedAt) };
-  const agency = r.agencyId ? (ctx.agencies?.get(r.agencyId) ?? null) : null;
+  const base = {
+    type: c.type, id: r.id, text: { lang: text.lang, title: text.title, desc: text.desc, tags: text.tags }, extra: text.extra, untranslated: text.untranslated, media: publicMedia(c), approvedAt: iso(r.approvedAt),
+    /** optional external link of the business (normalized http(s) href, opened in a new tab); null = none */
+    linkUrl: safeExternalHref(r.linkUrl),
+  };
+  const a = r.agencyId ? (ctx.agencies?.get(r.agencyId) ?? null) : null;
+  const agency = a ? { name: a.name, linkUrl: safeExternalHref(a.linkUrl) } : null;
   switch (c.type) {
     case "SHOP_ITEM":
       return {
@@ -178,9 +188,9 @@ export function toPublicContent(c: ContentFull, lang: ApiLang, ctx: PublicCtx = 
         authCertified: !!r.authCertified,
       };
     case "TOUR":
-      return { ...base, area: r.area || null, mapUrl: r.mapUrl || null, agency: agency ? { name: agency.name } : null, contact: r.staffName || r.wechatId ? { staffName: r.staffName || null, wechatId: r.wechatId || null } : null };
+      return { ...base, area: r.area || null, mapUrl: r.mapUrl || null, agency, contact: r.staffName || r.wechatId ? { staffName: r.staffName || null, wechatId: r.wechatId || null } : null };
     case "TRAVEL_PRODUCT":
-      return { ...base, tourId: r.tourId ?? null, price: moneyToApi(r.price ?? null), unit: r.unit, capacity: r.capacity ?? null, minPeople: r.minPeople ?? null, days: r.days ?? null, agency: agency ? { name: agency.name } : null };
+      return { ...base, tourId: r.tourId ?? null, price: moneyToApi(r.price ?? null), unit: r.unit, capacity: r.capacity ?? null, minPeople: r.minPeople ?? null, days: r.days ?? null, agency };
     case "PARTNER":
       return { ...base, area: r.area || null, category: r.category, phone: r.phone || null, wechatId: r.wechatId || null, couponCode: r.couponCode || null, mapUrl: r.mapUrl || null };
   }

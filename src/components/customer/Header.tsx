@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { translator, type Locale } from "@/i18n";
 import { LogoMark } from "./Logo";
-import { IconBag, IconBuilding, IconChat, IconCompass, IconHome, IconUser } from "./icons";
+import { IconUser } from "./icons";
 import { LangMenu } from "./LangMenu";
 import { FooterBusinessInfo } from "./FooterBusinessInfo";
 
@@ -22,11 +22,11 @@ export type TabKey = (typeof TABS)[number]["key"];
  * around me" content, and a 2-way 景点 | 商家 switch sits under the top bar on those two pages (EXPLORE).
  */
 const BOTTOM = [
-  { key: "rent", path: "", label: "tab.rent", Icon: IconHome, tabs: ["rent"] },
-  { key: "estate", path: "/estate", label: "tab.estate", Icon: IconBuilding, tabs: ["estate"] },
-  { key: "shop", path: "/shop", label: "tab.shop", Icon: IconBag, tabs: ["shop"] },
-  { key: "explore", path: "/tour", label: "nav.explore", Icon: IconCompass, tabs: ["tour", "ad"] },
-  { key: "ask", path: "/ask", label: "tab.ask", Icon: IconChat, tabs: ["ask"] },
+  { key: "rent", path: "", label: "tab.rent", tabs: ["rent"] },
+  { key: "estate", path: "/estate", label: "nav.bn.estate", tabs: ["estate"] },
+  { key: "shop", path: "/shop", label: "tab.shop", tabs: ["shop"] },
+  { key: "explore", path: "/tour", label: "nav.explore", tabs: ["tour", "ad"] },
+  { key: "ask", path: "/ask", label: "tab.ask", tabs: ["ask"] },
 ] as const;
 const EXPLORE = ["tour", "ad"] as const;
 
@@ -63,14 +63,14 @@ export function Header({ locale, active }: { locale: Locale; active: TabKey | nu
         )}
       </header>
       <nav className="bnav" aria-label={tr("nav.tabs")}>
-        {BOTTOM.map(({ key, path, label, Icon, tabs }) => {
+        {BOTTOM.map(({ key, path, label, tabs }) => {
           const on = active !== null && (tabs as readonly string[]).includes(active);
           // "page" only when the link is this exact page (发现 on /ad links to /tour → "true" = current section)
           const cur = on ? (active === tabs[0] ? "page" : "true") : undefined;
           return (
-            <Link key={key} href={`/${locale}${path}`} prefetch={false} aria-current={cur}>
-              <Icon />
-              <span>{tr(label)}</span>
+            // each menu name sits inside its own coloured ring (.bn-c, colour per data-k); the current one is filled
+            <Link key={key} href={`/${locale}${path}`} prefetch={false} aria-current={cur} data-k={key}>
+              <span className="bn-c">{tr(label)}</span>
             </Link>
           );
         })}

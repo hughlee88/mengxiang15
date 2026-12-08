@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { translator, type Locale } from "@/i18n";
+import { ExternalLinkSmall } from "./ExternalLink";
 import { FeedVideo } from "./FeedVideo";
 import { IconChat } from "./icons";
 import { priceLine, subLabel } from "./format";
@@ -62,6 +63,7 @@ export function ListingPost({ card, locale, priority }: { card: PublicCard; loca
         <Link className="more" href={href} prefetch={false}>
           {tr("feed.more")}
         </Link>
+        <ExternalLinkSmall url={card.linkUrl} locale={locale} />
       </div>
     </article>
   );

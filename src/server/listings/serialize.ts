@@ -1,3 +1,4 @@
+import { safeExternalHref } from "@/lib/external-link";
 import { missingLegal, type LegalValues } from "@/lib/legal";
 import { fallbackOrder, fromDbLang, type ApiLang } from "@/lib/lang";
 import { moneyToApi } from "@/lib/money";
@@ -211,6 +212,8 @@ export function toStaffListing(l: ListingFull, viewerRole: Role) {
     legal: legalOf(l),
     terms: termsOf(l),
     est: (l.est as Record<string, string | number> | null) ?? {},
+    /** optional external link (homepage / landing page); null = none */
+    linkUrl: l.linkUrl ?? null,
     i18n,
     /** non-empty free-text legal/est values of this listing (Korean source) that translators translate into i18n[lang].fields */
     translatableFields: translatableFields(textSourceOf(l)),
@@ -391,6 +394,8 @@ export function toPublicListing(l: ListingFull, requested: ApiLang) {
     originals: loc.originals,
     /** keys ("legal.mgmtItems", "est.nearby", "office.name", …) whose translation is missing → value is null/absent */
     untranslated: loc.untranslated,
+    /** optional external link (normalized http(s) href, opened in a new tab); null = none */
+    linkUrl: safeExternalHref(l.linkUrl),
     media,
     approvedAt: l.approvedAt?.toISOString() ?? null,
   };
@@ -417,6 +422,7 @@ export function toPublicListingCard(l: ListingFull, requested: ApiLang) {
     rent: full.legal.rent,
     sale: full.legal.sale,
     km: typeof full.est.km === "number" ? full.est.km : null,
+    linkUrl: full.linkUrl,
     cover,
     /** poster image for a video cover: its thumbnail, else the first photo (feed shows this before the video loads) */
     posterUrl:

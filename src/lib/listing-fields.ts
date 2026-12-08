@@ -7,7 +7,7 @@
 export type ListingSec = "rent" | "estate";
 export type PropertyType = "apt" | "house" | "officetel" | "shop" | "land";
 export type ListingStatus = "draft" | "pending" | "approved" | "hidden";
-export type RentArea = "nohyeong" | "yeon" | "other";
+export type RentArea = "nohyeong" | "yeon" | "gujeju" | "other";
 export type ObjType = "APT" | "HOUSE" | "MULTIPLEX" | "MULTI_HOUSEHOLD" | "OFFICETEL" | "SHOP" | "LAND";
 export type DealType = "MONTHLY" | "JEONSE" | "SALE" | "LEASE";
 export type Direction = "S" | "SE" | "SW" | "E" | "W" | "N" | "NE" | "NW";
@@ -21,6 +21,7 @@ type Label = { ko: string; zh: string };
 export const RENT_AREAS: Record<RentArea, Label> = {
   nohyeong: { ko: "노형동", zh: "老衡洞" },
   yeon: { ko: "연동", zh: "莲洞" },
+  gujeju: { ko: "구제주", zh: "旧济州" },
   other: { ko: "기타", zh: "其他" },
 };
 

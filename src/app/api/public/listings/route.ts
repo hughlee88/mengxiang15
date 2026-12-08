@@ -5,7 +5,7 @@ import { listPublicListings } from "@/server/listings/service";
 
 const q = z.object({
   sec: z.enum(["rent", "estate"]).default("rent"),
-  area: z.enum(["nohyeong", "yeon", "other"]).optional(),
+  area: z.enum(["nohyeong", "yeon", "gujeju", "other"]).optional(),
   ptype: z.enum(["apt", "house", "officetel", "shop", "land"]).optional(),
   lang: z.enum(LANGS).catch(DEFAULT_LANG).default(DEFAULT_LANG),
   take: z.coerce.number().int().min(1).max(50).optional(),

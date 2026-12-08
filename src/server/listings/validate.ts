@@ -3,6 +3,7 @@ import { moneyFromApi } from "@/lib/money";
 import { DEAL_TYPES, DIRECTIONS, OBJ_TYPES, RENT_AREAS, estFieldsFor, type PropertyType } from "@/lib/listing-fields";
 import { LANGS } from "@/lib/lang";
 import { TRANSLATABLE_KEYS } from "@/lib/translatable";
+import { normalizeExternalLink } from "@/lib/external-link";
 
 const keys = <T extends Record<string, unknown>>(o: T) => Object.keys(o) as [keyof T & string, ...(keyof T & string)[]];
 
@@ -22,6 +23,19 @@ export const zMoney = z.union([z.number(), z.string(), z.null()]).transform((v, 
     ctx.addIssue({ code: "custom", message: (e as Error).message });
     return z.NEVER;
   }
+});
+
+/**
+ * Optional external link (src/lib/external-link.ts): "" / null → null; else the normalized http(s) href.
+ * Shared by listings, content (shop / tours / travel / partners) and agencies.
+ */
+export const zExternalLink = z.unknown().transform((v, ctx) => {
+  const r = normalizeExternalLink(v);
+  if (!r.ok) {
+    ctx.addIssue({ code: "custom", message: r.error });
+    return z.NEVER;
+  }
+  return r.value;
 });
 
 const int = (min: number, max: number) => z.number().int().min(min).max(max).nullable();
@@ -115,6 +129,8 @@ export const listingPatchSchema = z
     terms: termsPatchSchema.optional(),
     /** validated against the listing's ptype by parseEst() */
     est: z.record(z.string(), z.union([z.string(), z.number(), z.null()])).optional(),
+    /** optional external link (homepage / landing page of the office or the property); "" / null = none */
+    linkUrl: zExternalLink.optional(),
   })
   .strict();
 

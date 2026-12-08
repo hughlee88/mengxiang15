@@ -34,7 +34,7 @@ export interface SampleListing {
   key: string;
   sec: "rent" | "estate";
   ptype?: "apt" | "house" | "officetel" | "shop" | "land";
-  area: "nohyeong" | "yeon" | "other";
+  area: "nohyeong" | "yeon" | "gujeju" | "other";
   est?: Record<string, string | number>;
   ko: Text;
   zh: Text;

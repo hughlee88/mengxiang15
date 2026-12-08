@@ -181,8 +181,8 @@ export async function listFavorites(db: Db, actor: Actor, q: unknown) {
     const rows = await delegate(db, ct).findMany({ where: { id: { in: list }, status: "approved" } });
     const full = await loadMany(db, ct, rows);
     const agencyIds = [...new Set(rows.map((r) => r.agencyId).filter((x): x is string => !!x))];
-    const agencies = agencyIds.length ? await db.agency.findMany({ where: { id: { in: agencyIds } }, select: { id: true, name: true, nameZh: true, nameEn: true } }) : [];
-    const ctx = { agencies: new Map(agencies.map((a) => [a.id, { name: localizedName(a, b.lang) }])) };
+    const agencies = agencyIds.length ? await db.agency.findMany({ where: { id: { in: agencyIds } }, select: { id: true, name: true, nameZh: true, nameEn: true, linkUrl: true } }) : [];
+    const ctx = { agencies: new Map(agencies.map((a) => [a.id, { name: localizedName(a, b.lang), linkUrl: a.linkUrl }])) };
     for (const c of full) {
       const card = toPublicContentCard(c, b.lang, ctx);
       if (card) cards.set(`${CONTENT_TARGET_TYPE[ct]}:${c.row.id}`, card);
