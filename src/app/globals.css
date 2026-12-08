@@ -52,20 +52,19 @@ a{color:inherit}
 .bnav a[aria-current] .bn-c{background:var(--c);color:light-dark(#fff,#0f1116)}
 .bnav a:focus-visible{outline-offset:-3px}
 /* filter chips: one horizontally scrolling row each, never wrapping; 32px pill inside a 44px tap target */
-.chips{display:flex;gap:6px;overflow-x:auto;padding:4px 12px 2px;scrollbar-width:none;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+.chips{display:flex;gap:6px;overflow-x:auto;padding:4px 12px 4px;scrollbar-width:none;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
 .chips::-webkit-scrollbar{display:none}
 /* soft fade on the right edge hints that the row scrolls */
 .chips{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 20px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 20px),transparent)}
 .chips+.chips{padding-top:0}
 .pill{flex:none;display:inline-grid;place-items:center;border:1px solid var(--line);background:var(--bg);min-height:44px;padding:0 16px;border-radius:22px;font-size:14px;text-decoration:none;color:inherit;white-space:nowrap}
 .pill[aria-current=true],.pill[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
-.chips .pill{position:relative;isolation:isolate;border:0;background:none;padding:0 13px;font-size:.8125rem;color:var(--ink)}
-.chips .pill::before{content:"";position:absolute;inset:6px 0;z-index:-1;border-radius:9px;background:var(--card);border:1px solid var(--line)}
-.chips .pill[aria-current=true]{background:none;color:var(--bg);font-weight:600}
-.chips .pill[aria-current=true]::before{background:var(--ink);border-color:var(--ink)}
-/* soft drop shadow on the filter blocks (area / type chips); the selected one lifts a little more */
-.chips .pill::before{box-shadow:0 1px 1px light-dark(rgba(16,24,40,.06),rgba(0,0,0,.4)),0 2px 5px light-dark(rgba(16,24,40,.12),rgba(0,0,0,.55))}
-.chips .pill[aria-current=true]::before{box-shadow:0 2px 3px light-dark(rgba(16,24,40,.14),rgba(0,0,0,.5)),0 3px 6px light-dark(rgba(16,24,40,.22),rgba(0,0,0,.6))}
+.chips .pill{position:relative;isolation:isolate;border:0;background:none;padding:0 13px;font-size:.8125rem;font-weight:500;color:light-dark(#2f3fb4,#c3caff)}
+/* filter blocks (area / type chips): soft indigo tint + indigo-tinted drop shadow; the selected one is a filled
+   brand gradient that lifts more */
+.chips .pill::before{content:"";position:absolute;inset:6px 0;z-index:-1;border-radius:9px;background:light-dark(#f1f3fe,#20253f);border:1px solid light-dark(#d5daf7,#363d66);box-shadow:0 1px 2px light-dark(rgba(47,63,180,.14),rgba(0,0,0,.5)),0 3px 7px light-dark(rgba(47,63,180,.20),rgba(0,0,0,.6))}
+.chips .pill[aria-current=true]{background:none;color:#fff;font-weight:700}
+.chips .pill[aria-current=true]::before{background:linear-gradient(135deg,#4353d6,#2a37a3);border-color:transparent;box-shadow:0 2px 3px rgba(42,55,163,.30),0 4px 8px rgba(42,55,163,.38)}
 .note{margin:6px 12px 8px;padding:8px 10px;border-radius:8px;background:var(--card);font-size:.75rem;line-height:1.5;color:var(--soft)}
 .warn{margin:8px 14px;padding:10px 12px;border-radius:10px;background:var(--warn);color:var(--warnInk);font-size:13px}
 /* feed post: header line · edge-to-edge 4:5 media · actions · price / title / tags */
