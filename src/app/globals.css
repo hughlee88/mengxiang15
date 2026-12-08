@@ -43,11 +43,12 @@ a{color:inherit}
 /* bottom tab bar: 5 items, icon + short label, safe-area aware */
 .bnav{position:fixed;left:0;right:0;bottom:0;z-index:30;max-width:480px;margin:0 auto;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));background:var(--bg);border-top:1px solid var(--line);padding:0 0 env(safe-area-inset-bottom)}
 .bnav a{display:flex;align-items:center;justify-content:center;min-height:var(--bnavh);padding:5px 2px;text-decoration:none;--c:var(--soft)}
-.bnav a[data-k=rent]{--c:light-dark(#d6336c,#ff7aa8)}
-.bnav a[data-k=estate]{--c:light-dark(#1c64d9,#74a7ff)}
-.bnav a[data-k=shop]{--c:light-dark(#d9480f,#ff9a5c)}
-.bnav a[data-k=explore]{--c:light-dark(#2b8a3e,#5fd07a)}
-.bnav a[data-k=ask]{--c:light-dark(#7b3fd1,#b98cff)}
+/* bottom-menu rings: the gold / tangerine / Jeju-leaf palette plus camellia red and Jeju-sea blue */
+.bnav a[data-k=rent]{--c:light-dark(#d9650b,#ffa24d)}
+.bnav a[data-k=estate]{--c:light-dark(#a07414,#e8c25e)}
+.bnav a[data-k=shop]{--c:light-dark(#c0392b,#ff8a7a)}
+.bnav a[data-k=explore]{--c:light-dark(#1f7a5a,#6fd3a8)}
+.bnav a[data-k=ask]{--c:light-dark(#2a6f8f,#7cc4e4)}
 .bnav .bn-c{box-sizing:border-box;width:52px;height:52px;flex:none;border-radius:50%;border:3px solid var(--c);display:flex;align-items:center;justify-content:center;padding:0 3px;color:var(--ink);font-size:clamp(10px,.6875rem,11px);font-weight:700;line-height:1.1;letter-spacing:-.2px;text-align:center;white-space:nowrap;overflow:hidden}
 .bnav a[aria-current] .bn-c{background:var(--c);color:light-dark(#fff,#0f1116)}
 .bnav a:focus-visible{outline-offset:-3px}
