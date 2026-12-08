@@ -87,6 +87,9 @@ a{color:inherit}
 .price{font-size:1.0625rem;font-weight:700;line-height:1.35;font-variant-numeric:tabular-nums}.price small{font-size:.8125rem;font-weight:400;color:var(--soft)}
 .price.ben{font-size:.9375rem;color:var(--accent)}
 .tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.tags span{font-size:12px;padding:2px 8px;border-radius:6px;background:var(--card);color:var(--soft)}
+/* minimum rental period: always the first keyword, highlighted; 1-month rentals are rare → filled */
+.tags span.stay{background:light-dark(#fff0f3,#3a1520);color:light-dark(#c2255c,#ff8fb0);font-weight:700;box-shadow:inset 0 0 0 1.5px currentColor}
+.tags span.stay.one{background:var(--accent);color:#fff;box-shadow:none}
 .cap .tags{flex-wrap:nowrap;overflow:hidden;margin-top:4px;-webkit-mask-image:linear-gradient(90deg,#000 85%,transparent);mask-image:linear-gradient(90deg,#000 85%,transparent)}
 .cap .tags span{flex:none;white-space:nowrap;font-size:.75rem}
 .more{display:inline-flex;align-items:center;min-height:44px;color:var(--soft);font-size:14px;text-decoration:none}

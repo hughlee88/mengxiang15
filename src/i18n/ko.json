@@ -16,6 +16,8 @@
   "nav.back": "뒤로",
   "nav.tabs": "메뉴",
   "nav.bn.estate": "부동산",
+  "stay.oneMonth": "1달 가능",
+  "stay.minMonths": "{n}개월 이상 가능",
   "nav.explore": "탐색",
   "tab.rent": "월세",
   "tab.estate": "부동산",

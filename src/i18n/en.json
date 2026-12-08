@@ -16,6 +16,8 @@
   "nav.back": "Back",
   "nav.tabs": "Sections",
   "nav.bn.estate": "Buy",
+  "stay.oneMonth": "1 month OK",
+  "stay.minMonths": "Min. {n} months",
   "nav.explore": "Explore",
   "tab.rent": "Rent",
   "tab.estate": "Property",

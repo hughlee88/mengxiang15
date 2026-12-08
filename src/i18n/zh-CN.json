@@ -16,6 +16,8 @@
   "nav.back": "返回",
   "nav.tabs": "栏目",
   "nav.bn.estate": "房产",
+  "stay.oneMonth": "可租1个月",
+  "stay.minMonths": "{n}个月起租",
   "nav.explore": "发现",
   "tab.rent": "租房",
   "tab.estate": "房产",

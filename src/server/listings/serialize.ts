@@ -422,6 +422,8 @@ export function toPublicListingCard(l: ListingFull, requested: ApiLang) {
     rent: full.legal.rent,
     sale: full.legal.sale,
     km: typeof full.est.km === "number" ? full.est.km : null,
+    /** 최소 임대 기간 (months, rent terms) → first highlighted keyword chip in the feed */
+    minMonths: full.terms.minMonths,
     linkUrl: full.linkUrl,
     cover,
     /** poster image for a video cover: its thumbnail, else the first photo (feed shows this before the video loads) */

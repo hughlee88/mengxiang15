@@ -3,7 +3,7 @@ import { translator, type Locale } from "@/i18n";
 import { ExternalLinkSmall } from "./ExternalLink";
 import { FeedVideo } from "./FeedVideo";
 import { IconChat } from "./icons";
-import { priceLine, subLabel } from "./format";
+import { priceLine, stayChip, subLabel } from "./format";
 import type { PublicCard } from "./types";
 
 /** One feed post (demo postL): office header, 4:5 cover, actions, price/title/tags. Server component. */
@@ -18,6 +18,7 @@ export function ListingPost({ card, locale, priority }: { card: PublicCard; loca
   const title = card.text.title;
   const cover = card.cover;
   const label = tr("feed.openDetail", { title });
+  const stay = stayChip(card, tr);
   return (
     <article className="post" aria-label={title}>
       <header className="ph">
@@ -53,9 +54,11 @@ export function ListingPost({ card, locale, priority }: { card: PublicCard; loca
           {p1} {p2 && <small>{p2}</small>}
         </div>
         <p className="ttl" lang={card.text.lang}>{title}</p>
-        {card.text.tags.length > 0 && (
+        {(stay || card.text.tags.length > 0) && (
           <div className="tags" lang={card.text.lang}>
-            {card.text.tags.map((tg) => (
+            {/* 4 keyword blocks: the minimum rental period always comes first, highlighted */}
+            {stay && <span className={stay.one ? "stay one" : "stay"} lang={locale}>{stay.label}</span>}
+            {card.text.tags.slice(0, stay ? 3 : 4).map((tg) => (
               <span key={tg}>{tg}</span>
             ))}
           </div>

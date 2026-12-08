@@ -17,7 +17,7 @@ import { INQUIRY_KEYS } from "./inquiry-keys";
 import { IconBack } from "./icons";
 import { LangMenu } from "./LangMenu";
 import { FavoriteSlot } from "./MyPageFavorite";
-import { priceLine, subLabel } from "./format";
+import { priceLine, stayChip, subLabel } from "./format";
 import type { PublicListing } from "./types";
 
 /** value "" → row hidden · original → Korean official text shown in parentheses (zh-CN / en) */
@@ -184,8 +184,12 @@ export async function ListingDetail({ locale, id }: { locale: Locale; id: string
             {subLabel(l, tr)} · {tr("detail.listingNo")} <span translate="no">{l.listingNo}</span>
           </div>
           {l.text.desc && <p lang={l.text.lang} style={{ whiteSpace: "pre-wrap" }}>{l.text.desc}</p>}
-          {l.text.tags.length > 0 && (
+          {(stayChip({ sec: l.sec, minMonths: l.terms.minMonths }, tr) || l.text.tags.length > 0) && (
             <div className="tags" lang={l.text.lang}>
+              {(() => {
+                const s = stayChip({ sec: l.sec, minMonths: l.terms.minMonths }, tr);
+                return s ? <span className={s.one ? "stay one" : "stay"} lang={locale}>{s.label}</span> : null;
+              })()}
               {l.text.tags.map((tg) => (
                 <span key={tg}>{tg}</span>
               ))}
