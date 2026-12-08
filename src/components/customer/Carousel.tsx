@@ -12,6 +12,8 @@ export interface CarouselItem {
   alt: string;
   /** visible category label for photo slides ("建筑外观") */
   caption?: string;
+  /** 参考图片: illustrative photo/video (operator-set) → small overlay tag */
+  isReference?: boolean;
 }
 
 /**
@@ -20,7 +22,7 @@ export interface CarouselItem {
  * China-access rule: only the first (visible) slide loads the full photo; the others load their thumbnail and switch
  * to the full photo once the customer swipes to them, so a 6-photo item costs 1 full photo + 5 thumbnails at first.
  */
-export function Carousel({ items, slideLabel }: { items: CarouselItem[]; slideLabel: string }) {
+export function Carousel({ items, slideLabel, refLabel = "" }: { items: CarouselItem[]; slideLabel: string; refLabel?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [i, setI] = useState(0);
   const [seen, setSeen] = useState<ReadonlySet<number>>(() => new Set([0]));
@@ -44,12 +46,20 @@ export function Carousel({ items, slideLabel }: { items: CarouselItem[]; slideLa
       >
         {items.map((m, k) =>
           m.kind === "video" ? (
-            <video key={m.id} src={m.url} poster={m.poster ?? undefined} controls muted playsInline preload="none" aria-label={m.alt} />
+            m.isReference ? (
+              <figure key={m.id}>
+                <video src={m.url} poster={m.poster ?? undefined} controls muted playsInline preload="none" aria-label={`${m.alt} · ${refLabel}`} />
+                <span className="reftag">{refLabel}</span>
+              </figure>
+            ) : (
+              <video key={m.id} src={m.url} poster={m.poster ?? undefined} controls muted playsInline preload="none" aria-label={m.alt} />
+            )
           ) : (
             <figure key={m.id}>
               {/* eslint-disable-next-line @next/next/no-img-element -- own /api/media */}
-              <img src={seen.has(k) || !m.thumb ? m.url : m.thumb} alt={m.alt} loading={k === 0 ? "eager" : "lazy"} decoding="async" />
+              <img src={seen.has(k) || !m.thumb ? m.url : m.thumb} alt={m.isReference ? `${m.alt} · ${refLabel}` : m.alt} loading={k === 0 ? "eager" : "lazy"} decoding="async" />
               {m.caption && <figcaption className="chip" aria-hidden="true">{m.caption}</figcaption>}
+              {m.isReference && <span className="reftag" aria-hidden="true">{refLabel}</span>}
             </figure>
           ),
         )}

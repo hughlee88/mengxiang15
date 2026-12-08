@@ -9,6 +9,8 @@ import {
 } from "@/lib/translatable";
 import type { BrokerOffice, Listing, ListingI18n, Media, OfficeI18n, Property } from "../db";
 import { propertyDisplay } from "@/lib/property-key";
+import { customerTags } from "@/lib/customer-tags";
+import { isRegisteredOffice } from "@/lib/office-badge";
 import { isPublicMedia } from "../media/rules";
 import { editableGroups } from "../rbac/fields";
 import type { Role } from "../rbac/permissions";
@@ -95,6 +97,8 @@ function mediaOf(m: Media) {
     noteZh: m.noteZh,
     noteKo: m.noteKo,
     noteEn: m.noteEn,
+    /** 참고 이미지 (ADMIN-set): customers see a small "reference image" tag on it */
+    isReference: m.isReference,
   };
 }
 
@@ -307,7 +311,8 @@ export function pickPublicText(rows: Pick<ListingI18n, "lang" | "title" | "desc"
   for (const lang of fallbackOrder(requested)) {
     const r = rows.find((x) => fromDbLang(x.lang) === lang);
     if (!r) continue;
-    if (r.reviewStatus === "published" || (lang === "ko" && r.title.trim())) return { lang, title: r.title, desc: r.desc, tags: r.tags };
+    // internal / sample markers ("샘플", "样例", "sample", …) never reach customer chips (lib/customer-tags)
+    if (r.reviewStatus === "published" || (lang === "ko" && r.title.trim())) return { lang, title: r.title, desc: r.desc, tags: customerTags(r.tags) };
   }
   return null;
 }
@@ -387,6 +392,8 @@ export function toPublicListing(l: ListingFull, requested: ApiLang) {
     area: l.area,
     text,
     office: loc.office,
+    /** 已登记中介 badge: the office is active and has a real registration number (the number itself is in office.regNo) */
+    officeVerified: isRegisteredOffice(l.office),
     legal: loc.legal,
     terms: termsOf(l),
     est: loc.est,
@@ -417,6 +424,8 @@ export function toPublicListingCard(l: ListingFull, requested: ApiLang) {
     officeName: full.office.name,
     /** Korean official office name (zh-CN/en only, when it contains Hangul) */
     officeNameOriginal: full.originals["office.name"] ?? null,
+    /** 已登记中介 badge (boolean only — the card never carries the registration number) */
+    officeVerified: full.officeVerified,
     dealType: full.legal.dealType,
     deposit: full.legal.deposit,
     rent: full.legal.rent,
@@ -424,6 +433,9 @@ export function toPublicListingCard(l: ListingFull, requested: ApiLang) {
     km: typeof full.est.km === "number" ? full.est.km : null,
     /** 최소 임대 기간 (months, rent terms) → first highlighted keyword chip in the feed */
     minMonths: full.terms.minMonths,
+    /** key facts row (localized legal values; null = not shown) */
+    facts: { rooms: full.legal.rooms, baths: full.legal.baths, areaM2: full.legal.areaM2, floor: full.legal.floor, parking: full.legal.parking },
+    approvedAt: full.approvedAt,
     linkUrl: full.linkUrl,
     cover,
     /** poster image for a video cover: its thumbnail, else the first photo (feed shows this before the video loads) */
@@ -431,5 +443,15 @@ export function toPublicListingCard(l: ListingFull, requested: ApiLang) {
       cover?.kind === "video"
         ? (cover.thumbUrl ?? (full.media.find((m) => m.kind === "photo" && m.category !== "defects" && !m.category.startsWith("map")) ?? full.media.find((m) => m.kind === "photo"))?.url ?? null)
         : null,
+    /** small still image for rails (今日推荐 / 相似房源): thumbnails first, never a video file */
+    thumb: thumbOf(full.media, cover),
   };
+}
+
+type PublicMediaOut = NonNullable<ReturnType<typeof toPublicListing>>["media"][number];
+function thumbOf(media: PublicMediaOut[], cover: PublicMediaOut | null): { url: string; isReference: boolean } | null {
+  if (cover?.kind === "photo") return { url: cover.thumbUrl ?? cover.url, isReference: cover.isReference };
+  if (cover?.kind === "video" && cover.thumbUrl) return { url: cover.thumbUrl, isReference: cover.isReference };
+  const p = media.find((m) => m.kind === "photo" && m.category !== "defects" && !m.category.startsWith("map")) ?? media.find((m) => m.kind === "photo");
+  return p ? { url: p.thumbUrl ?? p.url, isReference: p.isReference } : null;
 }

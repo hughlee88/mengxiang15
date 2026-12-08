@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import type { Locale } from "@/i18n";
 import type { listFavorites, myInquiries, myOrders } from "@/server/commerce/me";
 import { formatWon } from "@/lib/money";
+import { wonFor } from "./format";
 import type { MyPageStrings } from "./MyPageKeys";
 import { saveResubmit, type ResubmitPrefill } from "./MyPageResubmit";
 
@@ -156,14 +157,16 @@ function State({ s, err, retry }: { s: S; err: boolean; retry: () => void }) {
   return <div className="empty" role="status" aria-busy="true">{s["me.loading"]}</div>;
 }
 
-function priceOf(c: Card, s: S): string {
+/** listing prices use the customer money format (150万韩元 / 150만 원); shop / tour prices stay ₩-formatted */
+function priceOf(c: Card, s: S, locale: Locale): string {
   if (c.sec) {
-    if (c.dealType === "SALE") return c.sale ? formatWon(c.sale) : s["price.saleNegotiable"];
+    const won = wonFor(locale);
+    if (c.dealType === "SALE") return c.sale ? won(c.sale) : s["price.saleNegotiable"];
     if (c.sec === "rent" || c.dealType === "MONTHLY" || c.dealType === "LEASE") {
-      const main = c.rent ? fill(s["price.perMonth"], { amount: formatWon(c.rent) }) : s["price.rentNegotiable"];
-      return c.deposit !== null && c.deposit !== undefined ? `${main} · ${fill(s["price.deposit"], { amount: formatWon(c.deposit) })}` : main;
+      const main = c.rent ? fill(s["price.perMonth"], { amount: won(c.rent) }) : s["price.rentNegotiable"];
+      return c.deposit !== null && c.deposit !== undefined ? `${main} · ${fill(s["price.deposit"], { amount: won(c.deposit) })}` : main;
     }
-    return c.deposit ? formatWon(c.deposit) : s["price.negotiable"];
+    return c.deposit ? won(c.deposit) : s["price.negotiable"];
   }
   return c.price ? formatWon(c.price) : "";
 }
@@ -201,7 +204,7 @@ function Favorites({ locale, s }: { locale: Locale; s: S }) {
             <span className="cm-li-t">
               <small>{typeLabel}{!f.available ? ` · ${s["me.unavailable"]}` : ""}</small>
               <b lang={c?.text?.lang}>{title}</b>
-              {c && <span className="fine">{priceOf(c, s)}</span>}
+              {c && <span className="fine">{priceOf(c, s, locale)}</span>}
             </span>
           </>
         );

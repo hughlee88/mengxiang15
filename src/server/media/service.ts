@@ -139,10 +139,15 @@ async function loadMedia(actor: Actor, listingId: string, mediaId: string) {
  *  - category: move to another category of the same kind (limits apply; appended at the end) — e.g. fixing the
  *    category of imported media during the import review
  *  - defect level / notes: defect photos only
+ *  - isReference (참고 이미지 tag shown to customers): ADMIN only — never part of the broker's work
  */
-export async function patchListingMedia(actor: Actor, listingId: string, mediaId: string, body: { category?: unknown; defectLevel?: unknown; noteZh?: unknown; noteKo?: unknown; noteEn?: unknown }, ip: string) {
+export async function patchListingMedia(actor: Actor, listingId: string, mediaId: string, body: { category?: unknown; defectLevel?: unknown; noteZh?: unknown; noteKo?: unknown; noteEn?: unknown; isReference?: unknown }, ip: string) {
+  if (body.isReference !== undefined) {
+    if (actor.role !== "ADMIN") throw forbidden("참고 이미지 표시는 운영자만 바꿀 수 있습니다.");
+    if (typeof body.isReference !== "boolean") throw badRequest("VALIDATION", "isReference는 true/false 여야 합니다.");
+  }
   const m = await loadMedia(actor, listingId, mediaId);
-  const data: Partial<Pick<Media, "defectLevel" | "noteZh" | "noteKo" | "noteEn" | "category" | "sort">> = {};
+  const data: Partial<Pick<Media, "defectLevel" | "noteZh" | "noteKo" | "noteEn" | "category" | "sort" | "isReference">> = {};
   let category = m.category;
   if (body.category !== undefined && body.category !== m.category) {
     if (!isMediaCategory(body.category)) throw badRequest("CATEGORY_REQUIRED", "사진·영상 분류가 올바르지 않습니다.");
@@ -156,7 +161,13 @@ export async function patchListingMedia(actor: Actor, listingId: string, mediaId
   }
   const touchesDefect = body.defectLevel !== undefined || DEFECT_NOTE_KEYS.some((k) => body[k] !== undefined);
   if (touchesDefect && category !== "defects") throw badRequest("NOT_DEFECT", "하자 사진에만 정도·설명을 붙일 수 있습니다.");
-  if (!touchesDefect && data.category === undefined) throw badRequest("VALIDATION", "바꿀 항목이 없습니다.");
+  const touchesRef = typeof body.isReference === "boolean" && body.isReference !== m.isReference;
+  if (touchesRef) data.isReference = body.isReference as boolean;
+  if (!touchesDefect && data.category === undefined && !touchesRef) {
+    // re-sending the current reference flag is a no-op, not an error
+    if (typeof body.isReference === "boolean") return getListing(actor, listingId);
+    throw badRequest("VALIDATION", "바꿀 항목이 없습니다.");
+  }
   if (body.defectLevel !== undefined) {
     if (!isDefectLevel(body.defectLevel)) throw badRequest("VALIDATION", "하자 정도가 올바르지 않습니다.");
     data.defectLevel = body.defectLevel;
@@ -169,7 +180,7 @@ export async function patchListingMedia(actor: Actor, listingId: string, mediaId
   }
   await getDb().$transaction(async (tx) => {
     await tx.media.update({ where: { id: mediaId }, data });
-    await writeAudit(tx, { actor, action: "listing.media.edit", targetType: "listing", targetId: listingId, before: { id: mediaId, category: m.category, sort: m.sort, defectLevel: m.defectLevel, noteZh: m.noteZh, noteKo: m.noteKo, noteEn: m.noteEn }, after: { id: mediaId, ...data }, ip });
+    await writeAudit(tx, { actor, action: "listing.media.edit", targetType: "listing", targetId: listingId, before: { id: mediaId, category: m.category, sort: m.sort, defectLevel: m.defectLevel, noteZh: m.noteZh, noteKo: m.noteKo, noteEn: m.noteEn, isReference: m.isReference }, after: { id: mediaId, ...data }, ip });
     await reopenImportReview(tx, actor, m.listing);
   });
   return getListing(actor, listingId);

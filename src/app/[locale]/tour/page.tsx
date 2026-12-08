@@ -6,7 +6,7 @@ import { connection } from "next/server";
 import { TOUR_AREAS } from "@/lib/content-fields";
 import { isLocale, t, translator, type Locale, type MsgKey } from "@/i18n";
 import { Footer, Header } from "@/components/customer/Header";
-import { FeedFallback } from "@/components/customer/Feed";
+import { EmptyState, FeedFallback } from "@/components/customer/Feed";
 import { CoverMedia, LinkChips, Tags, isId, listCards, one, type TourCard } from "@/components/customer/content";
 
 export async function generateMetadata({ params }: PageProps<"/[locale]/tour">): Promise<Metadata> {
@@ -71,7 +71,7 @@ async function TourBody({ locale, searchParams }: { locale: Locale; searchParams
           );
         })
       ) : (
-        <div className="empty">{tr("tour.empty")}</div>
+        <EmptyState text={tr("tour.empty")} actions={[...(area ? [{ href: base, label: tr("empty.showAll"), primary: true }] : []), { href: `/${locale}/ask`, label: tr("empty.ask") }]} />
       )}
       {nextCursor && (
         <div style={{ padding: "16px 14px" }}>

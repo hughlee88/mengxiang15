@@ -20,6 +20,7 @@ import { importReviewAfterBrokerEdit } from "./import";
 import { findOrCreateProperty, propertySuggestions } from "../properties/service";
 import { notifyListingImportReview } from "../notify/service";
 import type { z } from "zod";
+import { rankSimilar } from "@/lib/listing-picks";
 
 async function load(id: string): Promise<ListingFull | null> {
   return getDb().listing.findUnique({ where: { id }, include: listingInclude });
@@ -430,7 +431,11 @@ export async function putListingI18n(actor: Actor, id: string, lang: ApiLang, bo
 
 // ───────────── public (customer) ─────────────
 
-export async function listPublicListings(q: { sec: "rent" | "estate"; area?: string; ptype?: string; lang: ApiLang; take?: number; cursor?: string }) {
+/**
+ * Customer feed query. `oneMonth`: only listings whose minimum rental period is at most 1 month (可租1个月 filter;
+ * listings without a minimum period are excluded). Combines with `area` / `ptype`.
+ */
+export async function listPublicListings(q: { sec: "rent" | "estate"; area?: string; ptype?: string; oneMonth?: boolean; lang: ApiLang; take?: number; cursor?: string }) {
   const order = fallbackOrder(q.lang);
   const take = Math.min(Math.max(q.take ?? 20, 1), 50);
   // must match pickPublicText(): published zh-CN/en, or (for ko) the ko original with a title
@@ -443,6 +448,7 @@ export async function listPublicListings(q: { sec: "rent" | "estate"; area?: str
   };
   if (q.area) where.area = q.area as never;
   if (q.ptype) where.ptype = q.ptype as never;
+  if (q.oneMonth) where.minMonths = { lte: 1 };
   const rows = await getDb().listing.findMany({
     where,
     include: listingInclude,
@@ -455,6 +461,16 @@ export async function listPublicListings(q: { sec: "rent" | "estate"; area?: str
     items: page.map((l) => toPublicListingCard(l, q.lang)).filter(Boolean),
     nextCursor: rows.length > take ? page[page.length - 1]!.id : null,
   };
+}
+
+/**
+ * 相似房源: up to `n` other approved listings of the same section — same area first, then the closest minimum rental
+ * period, then newest (lib/listing-picks rankSimilar). Candidates come from the public feed query (newest 40).
+ */
+export async function listSimilarPublicListings(current: { id: string; sec: "rent" | "estate"; area: string | null; minMonths: number | null }, lang: ApiLang, n = 3) {
+  const { items } = await listPublicListings({ sec: current.sec, lang, take: 40 });
+  const cards = items.filter((x): x is NonNullable<typeof x> => !!x);
+  return rankSimilar(current, cards, n);
 }
 
 export async function getPublicListing(id: string, lang: ApiLang) {

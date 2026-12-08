@@ -6,7 +6,7 @@ import { connection } from "next/server";
 import { PARTNER_AREAS, PARTNER_CATEGORIES } from "@/lib/content-fields";
 import { isLocale, t, translator, type Locale, type MsgKey } from "@/i18n";
 import { Footer, Header } from "@/components/customer/Header";
-import { FeedFallback } from "@/components/customer/Feed";
+import { EmptyState, FeedFallback } from "@/components/customer/Feed";
 import { ExternalLinkSmall } from "@/components/customer/ExternalLink";
 import { CoverMedia, LinkChips, isId, listCards, one, type PartnerCard } from "@/components/customer/content";
 
@@ -83,7 +83,7 @@ async function AdBody({ locale, searchParams }: { locale: Locale; searchParams: 
           );
         })
       ) : (
-        <div className="empty">{tr("ad.empty")}</div>
+        <EmptyState text={tr("ad.empty")} actions={[...(area || category ? [{ href: href(null, null), label: tr("empty.showAll"), primary: true }] : []), { href: `/${locale}/ask`, label: tr("empty.ask") }]} />
       )}
       {nextCursor && (
         <div style={{ padding: "16px 14px" }}>

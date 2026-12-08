@@ -3,7 +3,7 @@ import { deleteListingMedia, patchListingMedia } from "@/server/media/service";
 
 type P = { id: string; mediaId: string };
 
-/** PATCH /api/listings/:id/media/:mediaId { defectLevel?, noteZh?, noteKo?, noteEn? } — defects only */
+/** PATCH /api/listings/:id/media/:mediaId { category?, defectLevel?, noteZh?, noteKo?, noteEn? (defects only), isReference? (ADMIN only) } */
 export const PATCH = authed<P>({ action: "listing:media" }, async ({ req, params, user, ip }) =>
   json(await patchListingMedia(user, params.id, params.mediaId, ((await readJson(req)) ?? {}) as Record<string, unknown>, ip)),
 );

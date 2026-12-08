@@ -19,10 +19,13 @@ const InquiryForm = dynamic(() => import("./InquiryForm").then((m) => m.InquiryF
  *  - variant "sticky" (default): sticky footer with hint text; "inline": a plain button inside the page
  *  - anchor: the sheet opens directly when the page URL hash is `#<anchor>` (feed CTA links)
  *  - disabledLabel: shows a disabled button instead (sold out)
+ *  - price (sticky only): listing detail inquiry bar — price on the left, button on the right, one compact row; the
+ *    hint text then lives in the sheet only (keeps the bar low on 320 px screens)
  */
 export function IntentButton({
-  s, form, kind, listingId, targetId, terms, tour, locale, backHref, variant = "sticky", anchor = "intent", disabledLabel, className,
+  s, form, kind, listingId, targetId, terms, tour, locale, backHref, variant = "sticky", anchor = "intent", disabledLabel, className, price,
 }: {
+  price?: { main: string; sub?: string };
   s: { cta: string; hint: string; title: string; close: string };
   form: InquiryStrings;
   kind: InquiryKind;
@@ -56,7 +59,15 @@ export function IntentButton({
   );
   return (
     <>
-      {variant === "sticky" ? (
+      {variant === "sticky" && price ? (
+        <div className="stick ibar" id={anchor}>
+          <div className="ibar-p">
+            <b className="price">{price.main}</b>
+            {price.sub && <small>{price.sub}</small>}
+          </div>
+          {button}
+        </div>
+      ) : variant === "sticky" ? (
         <div className="stick" id={anchor}>
           {s.hint && <p className="fine" style={{ margin: "0 0 8px" }}>{s.hint}</p>}
           {button}

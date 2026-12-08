@@ -809,6 +809,9 @@ model Media {
   noteZh        String?            @map("note_zh")
   noteKo        String?            @map("note_ko")
   noteEn        String?            @map("note_en")
+  /// 참고 이미지: the photo/video is illustrative (e.g. same-type unit, staged) — customers see a small "参考图片" tag.
+  /// Set by ADMIN only (staff media manager, audited); brokers never fill this in.
+  isReference   Boolean            @default(false) @map("is_reference")
   sort          Int                @default(0)
   uploadedBy    String             @map("uploaded_by")
   createdAt     DateTime           @default(now()) @map("created_at")

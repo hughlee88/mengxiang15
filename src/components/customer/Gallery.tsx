@@ -9,7 +9,7 @@ export interface GalleryGroup {
   label: string;
   count: string;
   /** thumb: 480 px thumbnail shown in the strip (the lightbox loads the full photo) */
-  items: { id: string; url: string; thumb?: string | null; alt: string }[];
+  items: { id: string; url: string; thumb?: string | null; alt: string; isReference?: boolean }[];
 }
 export interface DefectItem {
   id: string;
@@ -26,7 +26,7 @@ export function Gallery({
 }: {
   groups: GalleryGroup[];
   defects: DefectItem[];
-  s: { photos: string; enlarge: string; close: string; viewer: string; defects: string; asIs: string };
+  s: { photos: string; enlarge: string; close: string; viewer: string; defects: string; asIs: string; ref: string };
 }) {
   const [open, setOpen] = useState<{ url: string; alt: string } | null>(null);
   const close = useCallback(() => setOpen(null), []);
@@ -42,9 +42,10 @@ export function Gallery({
               </h3>
               <div className="strip">
                 {g.items.map((m) => (
-                  <button key={m.id} type="button" aria-label={`${s.enlarge}: ${m.alt}`} onClick={() => setOpen({ url: m.url, alt: m.alt })}>
+                  <button key={m.id} type="button" aria-label={`${s.enlarge}: ${m.alt}${m.isReference ? ` · ${s.ref}` : ""}`} onClick={() => setOpen({ url: m.url, alt: m.alt })}>
                     {/* eslint-disable-next-line @next/next/no-img-element -- own /api/media */}
                     <img src={m.thumb || m.url} alt="" loading="lazy" decoding="async" />
+                    {m.isReference && <span className="reftag" aria-hidden="true">{s.ref}</span>}
                   </button>
                 ))}
               </div>

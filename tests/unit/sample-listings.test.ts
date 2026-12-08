@@ -40,6 +40,13 @@ describe("sample listings manifest", () => {
     const m4 = base(); m4.listings[0].media[1] = { cat: "room", file: "../etc/passwd.jpg" };
     expect(codeOf(m4)).toMatch(/경로/);
   });
+  it("accepts an optional ref: true (참고 이미지) and rejects non-boolean ref", () => {
+    const m1 = base(); (m1.listings[0].media[1] as { ref?: unknown }).ref = true;
+    expect(codeOf(m1)).toBeNull();
+    expect(validateManifest(m1).listings[0]!.media[1]!.ref).toBe(true);
+    const m2 = base(); (m2.listings[0].media[1] as { ref?: unknown }).ref = "yes";
+    expect(codeOf(m2)).toMatch(/ref/);
+  });
   it("rejects unknown legal fields and bad keys", () => {
     const m1 = base(); (m1.listings[0].legal as Record<string, unknown>).owner = "x";
     expect(codeOf(m1)).toMatch(/알 수 없는 항목/);

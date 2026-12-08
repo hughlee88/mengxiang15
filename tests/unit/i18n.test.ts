@@ -30,7 +30,7 @@ describe("i18n dictionaries", () => {
 
 describe("t()", () => {
   it("interpolates vars and validates locales", () => {
-    expect(t("zh-CN", "price.perMonth", { amount: "₩500,000" })).toBe("₩500,000/月");
+    expect(t("zh-CN", "price.perMonth", { amount: "50万韩元" })).toBe("月租50万韩元");
     expect(t("en", "detail.slide", { n: 2, total: 5 })).toBe("2 of 5");
     expect(format("{a}-{b}", { a: 1 })).toBe("1-{b}");
     expect(isLocale("ko")).toBe(true);

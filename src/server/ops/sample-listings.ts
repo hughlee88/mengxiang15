@@ -5,6 +5,7 @@
  * original and a published zh-CN translation, plus their media (already web-ready: ≤40s 720p mp4, ≤1600px jpg).
  * Every title carries "[샘플]" / "【样例】" so nobody mistakes assumed values for confirmed ones.
  *
+ * - Media entries: { cat, file, ref? } — ref: true marks a 참고 이미지 (Media.isReference; customers see a small tag).
  * - Needs the first ADMIN (approvals are recorded as that ADMIN).
  * - Office: manifest.officeId or manifest.officeName (an existing ACTIVE office, name compared without spaces) or a fixed "[샘플] 제휴 공인중개사사무소" (id sample_office).
  * - Idempotent: fixed ids sample_<key>. An existing listing is skipped unless replace=true (then it is deleted with
@@ -40,7 +41,8 @@ export interface SampleListing {
   zh: Text;
   zhFields?: Record<string, string>;
   legal: Record<string, string | number | boolean | null>;
-  media: { cat: MediaCategory; file: string }[];
+  /** ref: true → 참고 이미지 (customers see a "reference image" tag on it) */
+  media: { cat: MediaCategory; file: string; ref?: boolean }[];
 }
 export interface SampleManifest { officeId?: string; officeName?: string; listings: SampleListing[] }
 export interface SampleResult { created: string[]; skipped: string[]; replaced: string[] }
@@ -70,6 +72,7 @@ export function validateManifest(m: unknown): SampleManifest {
     for (const m of s.media ?? []) {
       const def = MEDIA_CATEGORIES[m.cat];
       if (!def) throw new ApiError(400, "SAMPLE_MANIFEST", `${s.key}: 알 수 없는 사진 칸 ${m.cat}`);
+      if (m.ref !== undefined && typeof m.ref !== "boolean") throw new ApiError(400, "SAMPLE_MANIFEST", `${s.key}: ref 는 true / false 만 쓸 수 있습니다: ${m.file}`);
       if (path.basename(m.file) !== m.file) throw new ApiError(400, "SAMPLE_MANIFEST", `${s.key}: 파일 이름에 경로를 넣을 수 없습니다: ${m.file}`);
       const ext = path.extname(m.file).slice(1).toLowerCase();
       if ((def.kind === "video") !== (ext === "mp4")) throw new ApiError(400, "SAMPLE_MANIFEST", `${s.key}: ${m.cat} 칸에 맞지 않는 파일 ${m.file}`);
@@ -159,7 +162,7 @@ export async function importSampleListings(db: Db, opts: { dir: string; replace?
         data: {
           id: mediaId, listingId: id, ownerType: "LISTING", ownerId: id, category: m.cat, kind: video ? "video" : "photo", storageKey: key, thumbKey,
           mime: MIME[ext] ?? "image/jpeg", sizeBytes: bytes.byteLength, durationSec: video && probe?.durationSec != null ? Math.ceil(probe.durationSec) : null,
-          width: probe?.width ?? null, height: probe?.height ?? null, processStatus: "ready", sort, uploadedBy: admin.id,
+          width: probe?.width ?? null, height: probe?.height ?? null, processStatus: "ready", isReference: m.ref === true, sort, uploadedBy: admin.id,
         },
       });
     }

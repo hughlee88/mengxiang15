@@ -6,7 +6,7 @@ import { connection } from "next/server";
 import { formatWon } from "@/lib/money";
 import { isLocale, pick, t, translator, type Locale } from "@/i18n";
 import { Footer, Header } from "@/components/customer/Header";
-import { FeedFallback } from "@/components/customer/Feed";
+import { EmptyState, FeedFallback } from "@/components/customer/Feed";
 import { IntentButton } from "@/components/customer/IntentButton";
 import { INQUIRY_KEYS } from "@/components/customer/inquiry-keys";
 import { LinkChips, isId, listCards, one, type ShopCard } from "@/components/customer/content";
@@ -95,7 +95,7 @@ async function ShopBody({ locale, searchParams }: { locale: Locale; searchParams
           })}
         </div>
       ) : (
-        <div className="empty">{tr("shop.empty")}</div>
+        <EmptyState text={tr("shop.empty")} actions={[...(cond ? [{ href: href(cat, null), label: tr("empty.showAll"), primary: true }] : []), { href: `/${locale}/ask`, label: tr("empty.ask") }]} />
       )}
       {nextCursor && (
         <div style={{ padding: "16px 14px" }}>

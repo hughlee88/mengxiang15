@@ -315,7 +315,7 @@ export async function importFromListing(actor: Actor, targetId: string, body: un
               id, listingId: targetId, ownerType: "LISTING", ownerId: targetId, category: m.category, kind: m.kind,
               storageKey: m.storageKey, thumbKey: m.thumbKey, mime: m.mime, sizeBytes: m.sizeBytes, durationSec: m.durationSec,
               width: m.width, height: m.height, processStatus: "ready", flag: c.flag, defectLevel: m.defectLevel,
-              noteZh: m.noteZh, noteKo: m.noteKo, noteEn: m.noteEn, sort, uploadedBy: actor.id,
+              noteZh: m.noteZh, noteKo: m.noteKo, noteEn: m.noteEn, isReference: m.isReference, sort, uploadedBy: actor.id,
             },
           });
           created.push({ id, sourceMediaId: m.id, category: m.category, flag: c.flag });

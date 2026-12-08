@@ -309,7 +309,7 @@ function EditorBody({
       {me.permissions.includes("listing:raw") && <RawSection l={l} onChange={onChange} />}
 
       {/* per-category media manager: ADMIN (and read-only for interpreters); brokers upload originals instead (원본 자료) */}
-      {me.role !== "BROKER" && <MediaManager l={l} canEdit={can("media")} canConfirmSibling={me.role === "ADMIN"} onChange={onChange} />}
+      {me.role !== "BROKER" && <MediaManager l={l} canEdit={can("media")} canConfirmSibling={me.role === "ADMIN"} canMarkReference={me.role === "ADMIN" && can("media")} onChange={onChange} />}
 
       <section className="asec" aria-labelledby="s-ko">
         <h2 id="s-ko">한국어 소개 (원문) {lock("플랫폼·중개사")}</h2>
