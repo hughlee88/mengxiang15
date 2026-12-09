@@ -393,7 +393,7 @@
   "inq.err.PEOPLE_OVER_CAPACITY": "이 상품은 최대 {n}명입니다. 인원을 줄여 주세요.",
   "inq.err.PEOPLE_OVER_CAPACITY_one": "이 상품은 최대 {n}명입니다. 인원을 줄여 주세요.",
   "inq.err.PEOPLE_UNDER_MIN": "이 상품은 최소 {n}명부터 진행합니다. 인원을 늘려 주세요.",
-  "ad.note": "제주 곳곳의 제휴 상점입니다. 이 화면을 보여 주면 플랫폼 고객 혜택을 받을 수 있습니다.",
+  "ad.note": "드림 타워 주변과 쉐라톤호텔 인근 구제주 지역, 기타 제주도 전역의 제휴 상점입니다. 이 화면을 보여주면 플랫폼 고객 혜택을 받을 수 있습니다.",
   "ad.areaFilter": "지역별 보기",
   "ad.catFilter": "업종별 보기",
   "ad.allCats": "전체 업종",
