@@ -77,8 +77,10 @@ function uploadError(s: InquiryStrings, code: string, mb: number): string {
  * inquiry. Removing an uploaded photo also deletes it on the server (best effort; unused uploads expire anyway).
  */
 export function SellPhotoPicker({
-  s, limits, photos, setPhotos, invalid,
+  s, limits, photos, setPhotos, invalid, legend,
 }: {
+  /** legend template with {n} (default sell.photos "商品照片…") */
+  legend?: string;
   s: InquiryStrings;
   limits: SellPhotoLimits;
   photos: SellPhoto[];
@@ -164,7 +166,7 @@ export function SellPhotoPicker({
   if (limits.maxPhotos <= 0) return null;
   return (
     <fieldset className="fs" aria-describedby="sell-ph-hint">
-      <legend>{fill(s["sell.photos"], { n: limits.maxPhotos })}</legend>
+      <legend>{fill(legend ?? s["sell.photos"], { n: limits.maxPhotos })}</legend>
       <span id="sell-ph-hint" className="fine">{fill(s["sell.photosHint"], { mb })}</span>
       <div className="sellph">
         {photos.map((p, i) => (

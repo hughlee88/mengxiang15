@@ -7,7 +7,9 @@
  * Personal data (wechatId, name, phone) is only in the detail view; every detail read is written to pii_access_logs.
  */
 import { z } from "zod";
-import { SELL_REQUEST_CATEGORIES } from "@/lib/content-fields";
+import { SELL_REQUEST_CATEGORIES, SHOP_CATEGORY_KEYS, type ShopCategory } from "@/lib/content-fields";
+import { PARTNERSHIP_LIMITS, PARTNERSHIP_MIN_CONTACTS, isContactEmail, isPartnerSector, partnershipContactCount } from "@/lib/partnership";
+import { FIND_LIMITS, FIND_MIN_FILLED, FIND_PICKUP, FIND_REQUEST_CATEGORIES, findFilledCount, hasFindContact, isContactPhone, normalizeFindLink } from "@/lib/find-request";
 import { fromDbLang, isApiLang, toDbLang, type ApiLang } from "@/lib/lang";
 import { logPiiAccess, writeAudit } from "../audit";
 import { ApiError, forbidden, notFound } from "../errors";
@@ -17,7 +19,7 @@ import { can } from "../rbac/permissions";
 import { inquiryScope, type Actor } from "../rbac/ownership";
 import { getSetting } from "../settings";
 import { parseListingNo } from "../listings/number";
-import { notifyCommerceInquiryCreated, notifyInquiryAssigned, notifyInquiryCreated, overdueWhere, reminderCutoff } from "../notify/service";
+import { notifyCommerceInquiryCreated, notifyFindRequestCreated, notifyPartnershipCreated, notifyInquiryAssigned, notifyInquiryCreated, overdueWhere, reminderCutoff } from "../notify/service";
 import { CONTENT_TARGET_TYPE, TARGET_CONTENT_TYPE, loadCommerceTarget, supplierUserIds, type CommerceTarget } from "./targets";
 import { hashIp } from "../tracking/ip";
 import { linkSellPhotos, sellPhotoLimits, sellPhotoViews } from "./sell-photos";
@@ -41,7 +43,7 @@ export async function getStoreCandidates(who: { visitorId: string | null; userId
     consentVersion: await getSetting(db, "consent.currentVersion"),
     /** stay rule: stayDays >= listing.terms.minMonths × stayDaysPerMonth */
     stayDaysPerMonth: await getSetting(db, "inquiry.stay.daysPerMonth"),
-    /** 我要卖 photo limits (settings sellRequest.maxPhotos / sellRequest.photoMaxBytes) */
+    /** 我要卖 / 帮我找 photo limits (settings sellRequest.maxPhotos / sellRequest.photoMaxBytes) */
     sellPhotos: await sellPhotoLimits(db),
   };
 }
@@ -50,10 +52,16 @@ export async function getStoreCandidates(who: { visitorId: string | null; userId
 
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "YYYY-MM-DD");
 
-/** 我要卖 (SELL_REQUEST) item description — demo openSell form. Photos are uploaded separately (sell-photos.ts → photoTokens). */
+const shopCat = z.enum(SHOP_CATEGORY_KEYS as [ShopCategory, ...ShopCategory[]]);
+const optText = (max: number) => z.string().trim().max(max).optional().nullable();
+
+/**
+ * 我要卖 (SELL_REQUEST) item description — demo openSell form. Photos are uploaded separately (sell-photos.ts → photoTokens).
+ * cat: living only since 2026-12-09 (checked below with code CATEGORY_NOT_ALLOWED).
+ */
 const sellSchema = z
   .object({
-    cat: z.enum(SELL_REQUEST_CATEGORIES as unknown as ["living", "luxury"]),
+    cat: shopCat,
     cond: z.enum(["NEW", "USED"]),
     title: z.string().trim().min(1).max(40),
     price: z.number().int().min(1).max(1_000_000_000),
@@ -62,7 +70,38 @@ const sellSchema = z
   })
   .strict();
 
-export const PUBLIC_INQUIRY_KINDS = ["RENT", "ESTATE", "ASK", "SHOP", "TOUR", "AD", "LAND_REPORT", "SELL_REQUEST"] as const;
+/**
+ * 帮我找 / 구해 주세요 (FIND_REQUEST) — what the customer is looking for (src/lib/find-request.ts: ≥ FIND_MIN_FILLED
+ * filled, photos count as one). Contact = the inquiry's wechatId / phone (at least one). Never PII in here.
+ * cat: luxury | living | beauty (checked below with code CATEGORY_NOT_ALLOWED).
+ */
+const findSchema = z
+  .object({
+    cat: shopCat,
+    brand: optText(FIND_LIMITS.brand),
+    title: optText(FIND_LIMITS.title),
+    qty: z.number().int().min(1).max(FIND_LIMITS.qtyMax).optional().nullable(),
+    code: optText(FIND_LIMITS.code),
+    maxPrice: z.number().int().min(1).max(FIND_LIMITS.priceMax).optional().nullable(),
+    /** date (YYYY-MM-DD) or free text ("下周五之前") */
+    neededBy: optText(FIND_LIMITS.neededBy),
+    pickup: z.enum(FIND_PICKUP).optional().nullable(),
+    /** reference link (normalized by normalizeFindLink → external-link.ts) */
+    link: z.string().max(2000).optional().nullable(),
+    notes: optText(FIND_LIMITS.notes),
+  })
+  .strict();
+
+export const PUBLIC_INQUIRY_KINDS = ["RENT", "ESTATE", "ASK", "SHOP", "TOUR", "AD", "LAND_REPORT", "SELL_REQUEST", "FIND_REQUEST", "PARTNERSHIP"] as const;
+
+/**
+ * kinds only ADMIN users handle (2026-12-09): never assigned to an interpreter (assignment would show the customer's
+ * data to them and notify them). Brokers never see them anyway (no office).
+ */
+export const ADMIN_ONLY_KINDS: readonly string[] = ["FIND_REQUEST", "PARTNERSHIP"];
+
+/** kinds that may carry customer photos (the 我要卖 upload: sell-photos.ts) */
+const PHOTO_KINDS: readonly string[] = ["SELL_REQUEST", "FIND_REQUEST", "PARTNERSHIP"];
 
 export const submitSchema = z
   .object({
@@ -75,16 +114,23 @@ export const submitSchema = z
     date: ymd.optional().nullable(),
     /** SELL_REQUEST */
     sell: sellSchema.optional().nullable(),
-    /** SELL_REQUEST: tokens from POST /api/public/inquiries/sell-photos (≤ setting sellRequest.maxPhotos, same visitor cookie) */
+    /** FIND_REQUEST */
+    find: findSchema.optional().nullable(),
+    /** PARTNERSHIP: 부문 (src/lib/partnership.ts PARTNER_SECTORS); name = 업체명 또는 이름, message = 문의사항 */
+    partnership: z.object({ sector: z.string().max(40).optional().nullable() }).strict().optional().nullable(),
+    /** PARTNERSHIP only: e-mail contact */
+    email: z.string().trim().max(PARTNERSHIP_LIMITS.email).optional().nullable(),
+    /** SELL_REQUEST / FIND_REQUEST: tokens from POST /api/public/inquiries/sell-photos (≤ setting sellRequest.maxPhotos, same visitor cookie) */
     photoTokens: z.array(z.string().max(100)).max(10).optional().nullable(),
-    wechatId: z.string().trim().min(1).max(60),
-    name: z.string().trim().max(40).optional().nullable(),
+    /** required, except FIND_REQUEST: WeChat ID or phone (at least one) */
+    wechatId: z.string().trim().max(60).optional().nullable(),
+    name: z.string().trim().max(PARTNERSHIP_LIMITS.name).optional().nullable(),
     phone: z.string().trim().max(30).regex(/^[0-9+\-\s()]*$/).optional().nullable(),
     moveIn: ymd.optional().nullable(),
     stayDays: z.number().int().min(1).max(3650).optional().nullable(),
     stayMonths: z.number().int().min(1).max(120).optional().nullable(),
     people: z.number().int().min(1).max(50).optional().nullable(),
-    message: z.string().trim().max(1000).optional().nullable(),
+    message: z.string().trim().max(PARTNERSHIP_LIMITS.message).optional().nullable(),
     lang: z.string().max(10).optional().nullable(),
     /** 개인정보 수집·이용 동의 (required) */
     consent: z.literal(true),
@@ -120,15 +166,30 @@ export interface SubmitCtx {
 export async function submitInquiry(body: unknown, ctx: SubmitCtx, db: Db = getDb()) {
   const b = submitSchema.parse(body);
   const now = ctx.now ?? new Date();
-  const wechatId = b.wechatId.trim();
-  if (!WECHAT_ID_RE.test(wechatId)) throw new ApiError(400, "WECHAT_ID_FORMAT", "위챗 ID 형식이 올바르지 않습니다.");
+  const wechatId = b.wechatId?.trim() ?? "";
+  if (b.kind === "FIND_REQUEST") {
+    // 帮我找: WeChat ID or phone — at least one (an empty wechatId is stored as "")
+    if (!hasFindContact(wechatId, b.phone)) throw new ApiError(400, "CONTACT_REQUIRED", "위챗 ID 또는 전화번호 중 하나는 입력해야 합니다.");
+    if (b.phone?.trim() && !isContactPhone(b.phone)) throw new ApiError(400, "PHONE_FORMAT", "전화번호 형식이 올바르지 않습니다.");
+  } else if (b.kind === "PARTNERSHIP") {
+    // 제휴 문의: two of phone / WeChat ID / e-mail
+    const email = b.email?.trim() ?? "";
+    if (partnershipContactCount({ phone: b.phone, wechatId, email }) < PARTNERSHIP_MIN_CONTACTS)
+      throw new ApiError(400, "CONTACTS_TOO_FEW", `전화번호·위챗 ID·이메일 중 ${PARTNERSHIP_MIN_CONTACTS}가지 이상 입력해야 합니다.`, { min: PARTNERSHIP_MIN_CONTACTS });
+    if (email && !isContactEmail(email)) throw new ApiError(400, "EMAIL_FORMAT", "이메일 형식이 올바르지 않습니다.");
+    if (b.phone?.trim() && !isContactPhone(b.phone)) throw new ApiError(400, "PHONE_FORMAT", "전화번호 형식이 올바르지 않습니다.");
+  } else if (!wechatId) throw new ApiError(400, "WECHAT_REQUIRED", "위챗 ID를 입력하세요.");
+  if (b.kind !== "PARTNERSHIP" && b.email) throw new ApiError(400, "EMAIL_NOT_ALLOWED", "이 문의에는 이메일을 받지 않습니다.");
+  if (b.kind !== "PARTNERSHIP" && b.name && b.name.trim().length > 40) throw new ApiError(400, "VALIDATION", "이름은 40자 이하로 입력하세요.");
+  if (b.kind !== "PARTNERSHIP" && b.message && b.message.trim().length > 1000) throw new ApiError(400, "VALIDATION", "문의 내용은 1000자 이하로 입력하세요.");
+  if (wechatId && !WECHAT_ID_RE.test(wechatId)) throw new ApiError(400, "WECHAT_ID_FORMAT", "위챗 ID 형식이 올바르지 않습니다.");
   if (b.stayDays != null && b.stayMonths != null) throw new ApiError(400, "STAY_AMBIGUOUS", "체류 기간은 일수 또는 개월 중 하나만 보냅니다.");
 
   const currentConsent = await getSetting(db, "consent.currentVersion", now);
   if (b.consentVersion && b.consentVersion !== currentConsent)
     throw new ApiError(409, "CONSENT_VERSION_CHANGED", "개인정보 동의 문구가 바뀌었습니다. 다시 확인해 주세요.", { consentVersion: currentConsent });
 
-  // ── target (listing for RENT / ESTATE / LAND_REPORT; content for SHOP / TOUR / AD; none for ASK / SELL_REQUEST)
+  // ── target (listing for RENT / ESTATE / LAND_REPORT; content for SHOP / TOUR / AD; none for ASK / SELL_REQUEST / FIND_REQUEST)
   let listing: { id: string; listingNo: string; officeId: string; minMonths: number | null; maxPeople: number | null; extraOk: boolean | null } | null = null;
   let content: CommerceTarget | null = null;
   const listingKind = b.kind === "RENT" || b.kind === "ESTATE" || b.kind === "LAND_REPORT";
@@ -151,18 +212,44 @@ export async function submitInquiry(body: unknown, ctx: SubmitCtx, db: Db = getD
     if (content.soldOut) throw new ApiError(409, "SOLD_OUT", "품절된 상품입니다.");
   } else if (b.targetId) throw new ApiError(400, "TARGET_NOT_ALLOWED", "이 문의에는 상품을 지정하지 않습니다.");
   if (b.kind !== "SELL_REQUEST" && b.sell) throw new ApiError(400, "SELL_NOT_ALLOWED", "판매 요청에만 상품 정보를 보냅니다.");
+  if (b.kind !== "FIND_REQUEST" && b.find) throw new ApiError(400, "FIND_NOT_ALLOWED", "구해 주세요 요청에만 찾는 상품 정보를 보냅니다.");
   const photoTokens = b.photoTokens ?? [];
-  if (b.kind !== "SELL_REQUEST" && photoTokens.length) throw new ApiError(400, "PHOTOS_NOT_ALLOWED", "판매 요청에만 사진을 보냅니다.");
+  if (b.kind !== "PARTNERSHIP" && b.partnership) throw new ApiError(400, "PARTNERSHIP_NOT_ALLOWED", "제휴 문의에만 부문을 보냅니다.");
+  if (!PHOTO_KINDS.includes(b.kind) && photoTokens.length) throw new ApiError(400, "PHOTOS_NOT_ALLOWED", "판매·구해 주세요·제휴 문의에만 사진을 보냅니다.");
   const maxPhotos = photoTokens.length ? await getSetting(db, "sellRequest.maxPhotos", now) : 0;
   if (photoTokens.length > maxPhotos) throw new ApiError(400, "TOO_MANY_PHOTOS", `사진은 최대 ${maxPhotos}장까지 보낼 수 있습니다.`, { maxPhotos });
   if (b.kind !== "TOUR" && b.date) throw new ApiError(400, "DATE_NOT_ALLOWED", "여행 상품 문의에만 날짜를 보냅니다.");
-  if (b.kind === "ASK" && !b.message?.trim()) throw new ApiError(400, "MESSAGE_REQUIRED", "문의 내용을 입력하세요.");
+  if ((b.kind === "ASK" || b.kind === "PARTNERSHIP") && !b.message?.trim()) throw new ApiError(400, "MESSAGE_REQUIRED", "문의 내용을 입력하세요.");
   let details: Record<string, string | number | null> | null = null;
   if (b.kind === "SELL_REQUEST") {
     if (!b.sell) throw new ApiError(400, "SELL_REQUIRED", "판매할 상품 정보를 입력하세요.");
+    // 2026-12-09: 내 물건 팔기 is offered in 생활용품 only
+    if (!(SELL_REQUEST_CATEGORIES as readonly string[]).includes(b.sell.cat))
+      throw new ApiError(400, "CATEGORY_NOT_ALLOWED", "판매 요청은 생활용품만 받습니다.", { allowed: SELL_REQUEST_CATEGORIES });
     // demo openSell: 二手商品请填写瑕疵说明（没有瑕疵请写"无"）
     if (b.sell.cond === "USED" && !b.sell.defect?.trim()) throw new ApiError(400, "DEFECT_REQUIRED", "중고 상품은 하자 설명을 입력해야 합니다.");
     details = { cat: b.sell.cat, cond: b.sell.cond, title: b.sell.title, price: b.sell.price, defect: b.sell.defect?.trim() || null, desc: b.sell.desc?.trim() || null };
+  }
+  if (b.kind === "PARTNERSHIP") {
+    const sector = b.partnership?.sector ?? null;
+    if (!isPartnerSector(sector)) throw new ApiError(400, "SECTOR_REQUIRED", "제휴 부문을 선택하세요.");
+    details = { sector };
+  }
+  if (b.kind === "FIND_REQUEST") {
+    const f = b.find;
+    if (!f) throw new ApiError(400, "FIND_REQUIRED", "찾는 상품 정보를 입력하세요.");
+    if (!(FIND_REQUEST_CATEGORIES as readonly string[]).includes(f.cat))
+      throw new ApiError(400, "CATEGORY_NOT_ALLOWED", "구해 주세요 요청은 명품·생활용품·화장품·건강보조식품만 받습니다.", { allowed: FIND_REQUEST_CATEGORIES });
+    const link = normalizeFindLink(f.link);
+    if (!link.ok) throw new ApiError(400, "FIND_LINK_INVALID", "상품 링크는 http:// 또는 https:// 로 시작하는 웹 주소만 입력할 수 있습니다.");
+    const filled = findFilledCount({ ...f, link: link.value }, photoTokens.length);
+    if (filled < FIND_MIN_FILLED)
+      throw new ApiError(400, "FIND_TOO_FEW", `찾는 상품 정보를 ${FIND_MIN_FILLED}개 이상 입력하세요.`, { min: FIND_MIN_FILLED, filled });
+    const t = (v: string | null | undefined) => v?.trim() || null;
+    details = {
+      cat: f.cat, brand: t(f.brand), title: t(f.title), qty: f.qty ?? null, code: t(f.code), maxPrice: f.maxPrice ?? null,
+      neededBy: t(f.neededBy), pickup: f.pickup ?? null, link: link.value, notes: t(f.notes),
+    };
   }
   if (b.kind === "TOUR") {
     if (!b.date) throw new ApiError(400, "DATE_REQUIRED", "여행 날짜를 입력하세요.");
@@ -228,7 +315,7 @@ export async function submitInquiry(body: unknown, ctx: SubmitCtx, db: Db = getD
     const inq = await tx.inquiry.create({
       data: {
         kind: b.kind, targetType, targetId: listing?.id ?? content?.id ?? null, visitorId, userId: ctx.userId,
-        wechatId, name: b.name?.trim() ?? "", phone: b.phone?.trim() || null,
+        wechatId, name: b.name?.trim() ?? "", phone: b.phone?.trim() || null, email: b.email?.trim() || null,
         checkIn: b.moveIn ? new Date(b.moveIn + "T00:00:00Z") : b.date ? new Date(b.date + "T00:00:00Z") : null,
         details: details ?? undefined,
         checkOut: b.moveIn && stayDays ? addDays(b.moveIn, stayDays) : null,
@@ -243,7 +330,13 @@ export async function submitInquiry(body: unknown, ctx: SubmitCtx, db: Db = getD
     await tx.inquiryAttributionChange.create({
       data: { inquiryId: inq.id, fromStoreId: null, toStoreId: decision.storeId, method: decision.method, changedBy: null, reason: `제출 시 귀속 (후보 ${candidates.length}곳)`, at: now },
     });
-    if (content) await notifyCommerceInquiryCreated(tx, { id: inq.id, kind: inq.kind, createdAt: inq.createdAt, title: content.titleKo, supplierUserIds: await supplierUserIds(tx, content), targetId: content.id }, now);
+    if (b.kind === "PARTNERSHIP")
+      // ADMIN users only
+      await notifyPartnershipCreated(tx, { id: inq.id, createdAt: inq.createdAt, sector: String(details?.sector ?? ""), hasPhone: !!inq.phone, hasWechat: !!wechatId, hasEmail: !!inq.email, photos: photoTokens.length }, now);
+    else if (b.kind === "FIND_REQUEST")
+      // ADMIN users only (never brokers / interpreters / suppliers)
+      await notifyFindRequestCreated(tx, { id: inq.id, createdAt: inq.createdAt, details: details ?? {}, hasWechat: !!wechatId, hasPhone: !!inq.phone }, now);
+    else if (content) await notifyCommerceInquiryCreated(tx, { id: inq.id, kind: inq.kind, createdAt: inq.createdAt, title: content.titleKo, supplierUserIds: await supplierUserIds(tx, content), targetId: content.id }, now);
     else await notifyInquiryCreated(tx, { id: inq.id, kind: inq.kind, createdAt: inq.createdAt, listingNo: listing?.listingNo ?? null, officeId: inq.officeId, interpreterId: null }, now);
     return inq;
   });
@@ -323,7 +416,10 @@ function itemView(actor: Actor, i: Inquiry, rel: Related, cutoff: Date) {
     store: isAdmin && store ? { id: store.id, code: store.code, name: store.name, status: store.status } : null,
     attributionMethod: isAdmin ? i.attributionMethod : null,
     interpreter: i.interpreterId ? { id: i.interpreterId, name: interp?.name ?? "" } : null,
-    wechatIdMasked: maskWechat(i.wechatId),
+    /** "" when the customer left only a phone number (FIND_REQUEST) */
+    wechatIdMasked: i.wechatId ? maskWechat(i.wechatId) : "",
+    /** a phone number was given (the number itself is only in the detail view) */
+    hasPhone: !!i.phone,
     lang: fromDbLang(i.lang),
     moveIn: day(i.checkIn),
     moveOut: day(i.checkOut),
@@ -346,9 +442,24 @@ function itemView(actor: Actor, i: Inquiry, rel: Related, cutoff: Date) {
   };
 }
 
+export const INQUIRY_KINDS_ALL = ["RENT", "ESTATE", "ASK", "SHOP", "TOUR", "TRAVEL", "AD", "LAND_REPORT", "SELL_REQUEST", "FIND_REQUEST", "PARTNERSHIP"] as const;
+export type InquiryKindValue = (typeof INQUIRY_KINDS_ALL)[number];
+/**
+ * 상담 관리 tabs (2026-12-09 owner decision): 부동산 · 상품 구입 문의 · 기타 문의. "other" is every kind not in the first
+ * two groups (computed, so a future kind lands there instead of disappearing).
+ */
+export const INQUIRY_GROUPS: Record<"estate" | "shop" | "other", readonly InquiryKindValue[]> = (() => {
+  const estate = ["RENT", "ESTATE", "LAND_REPORT"] as const;
+  const shop = ["SHOP", "FIND_REQUEST", "SELL_REQUEST"] as const;
+  const taken = new Set<string>([...estate, ...shop]);
+  return { estate, shop, other: INQUIRY_KINDS_ALL.filter((k) => !taken.has(k)) };
+})();
+
 const listQuery = z.object({
   status: z.string().max(60).optional(),
-  kind: z.enum(["RENT", "ESTATE", "ASK", "SHOP", "TOUR", "TRAVEL", "AD", "LAND_REPORT", "SELL_REQUEST"]).optional(),
+  kind: z.enum(INQUIRY_KINDS_ALL).optional(),
+  /** 상담 관리 tabs: estate (부동산) · shop (상품 구입 문의) · other (기타 문의) — see INQUIRY_GROUPS */
+  group: z.enum(["estate", "shop", "other"]).optional(),
   overdue: z.enum(["1", "true", "0", "false"]).optional(),
   listingNo: z.string().max(20).optional(),
   storeId: z.string().max(40).optional(),
@@ -379,6 +490,7 @@ export async function listInquiries(actor: Actor, q: ListQuery, db: Db = getDb()
     and.push({ status: { in: sts as InquiryStatusValue[] } });
   }
   if (q.kind) and.push({ kind: q.kind });
+  if (q.group) and.push({ kind: { in: [...INQUIRY_GROUPS[q.group]] } });
   if (q.overdue === "1" || q.overdue === "true") and.push(overdueWhere(cutoff));
   if (q.storeId) and.push({ storeId: q.storeId });
   if (q.officeId) and.push({ officeId: q.officeId });
@@ -416,7 +528,7 @@ async function loadScoped(db: DbLike, actor: Actor, id: string): Promise<Inquiry
   return i;
 }
 
-export const INQUIRY_PII_FIELDS = ["wechatId", "name", "phone"];
+export const INQUIRY_PII_FIELDS = ["wechatId", "name", "phone", "email"];
 
 async function detailView(db: DbLike, actor: Actor, i: Inquiry, now: Date) {
   const isAdmin = actor.role === "ADMIN";
@@ -444,11 +556,13 @@ async function detailView(db: DbLike, actor: Actor, i: Inquiry, now: Date) {
     wechatId: i.wechatId,
     name: i.name,
     phone: i.phone,
+    /** PARTNERSHIP e-mail contact (null otherwise) */
+    email: i.email,
     message: i.note,
-    /** SELL_REQUEST {cat, cond, title, price, defect, desc}; TOUR {date} */
+    /** SELL_REQUEST {cat, cond, title, price, defect, desc}; FIND_REQUEST {cat, brand, title, qty, code, maxPrice, neededBy, pickup, link, notes}; TOUR {date} */
     details: (i.details as Record<string, unknown> | null) ?? null,
-    /** 我要卖 photos — ADMIN only (null for other roles); each image request is PII-logged */
-    sellPhotos: isAdmin && i.kind === "SELL_REQUEST" ? await sellPhotoViews(db, i.id) : null,
+    /** 我要卖 / 帮我找 photos — ADMIN only (null for other roles); each image request is PII-logged */
+    sellPhotos: isAdmin && PHOTO_KINDS.includes(i.kind) ? await sellPhotoViews(db, i.id) : null,
     staffMemo: i.staffMemo,
     consentAt: i.consentAt.toISOString(),
     consentVersion: i.consentVersion,
@@ -563,6 +677,8 @@ export async function assignInterpreter(actor: Actor, id: string, body: unknown,
   const b = assignSchema.parse(body);
   await db.$transaction(async (tx) => {
     const cur = await loadScoped(tx, actor, id);
+    if (b.interpreterId && ADMIN_ONLY_KINDS.includes(cur.kind))
+      throw new ApiError(409, "ADMIN_ONLY_KIND", "이 문의는 운영자만 처리합니다. 통역원에게 배정할 수 없습니다.", { kind: cur.kind });
     if (b.interpreterId) {
       const u = await tx.user.findUnique({ where: { id: b.interpreterId }, select: { role: true, status: true } });
       if (!u || u.role !== "INTERPRETER") throw new ApiError(400, "NOT_INTERPRETER", "통역원 계정이 아닙니다.");

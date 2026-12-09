@@ -4,7 +4,7 @@
  */
 import { z } from "zod";
 import { localizedName } from "@/lib/localized-name";
-import type { ContentType } from "@/lib/content-fields";
+import { SHOP_CATEGORY_KEYS, noCondFilter, type ContentType, type ShopCategory } from "@/lib/content-fields";
 import { DEFAULT_LANG, LANGS, fallbackOrder, toDbLang, type ApiLang } from "@/lib/lang";
 import { notFound } from "../errors";
 import { getDb, type Db, type Prisma } from "../db";
@@ -17,7 +17,7 @@ const base = {
   cursor: z.string().max(40).optional(),
 };
 export const PUBLIC_QUERIES = {
-  SHOP_ITEM: z.object({ ...base, cat: z.enum(["luxury", "living", "special"]).optional(), cond: z.enum(["NEW", "USED"]).optional() }),
+  SHOP_ITEM: z.object({ ...base, cat: z.enum(SHOP_CATEGORY_KEYS as [ShopCategory, ...ShopCategory[]]).optional(), cond: z.enum(["NEW", "USED"]).optional() }),
   TOUR: z.object({ ...base, area: z.string().max(20).optional() }),
   TRAVEL_PRODUCT: z.object({ ...base, tourId: z.string().max(40).optional() }),
   PARTNER: z.object({ ...base, area: z.string().max(20).optional(), category: z.string().max(20).optional() }),
@@ -46,8 +46,8 @@ export async function listPublicContent(type: ContentType, sp: URLSearchParams, 
   const where: Record<string, unknown> = { status: "approved", id: { in: await idsWithText(db, type, q.lang) } };
   if (type === "SHOP_ITEM") {
     if (q.cat) where.cat = q.cat;
-    // demo renderShop: SPECIAL OFFER has no new/used filter
-    if (q.cond && q.cat !== "special") where.cond = q.cond;
+    // demo renderShop: SPECIAL OFFER has no new/used filter; 화장품·건강보조식품 is new-only (no filter either)
+    if (q.cond && !noCondFilter(q.cat)) where.cond = q.cond;
   }
   if ((type === "TOUR" || type === "PARTNER") && q.area) where.area = q.area;
   if (type === "PARTNER" && q.category) where.category = q.category;

@@ -10,7 +10,7 @@
  *    Price changes return FEE_SPLIT_EXCEEDS_PRICE warnings (checkProductFeeSplitAgainstPrice).
  */
 import { z } from "zod";
-import { CONTENT_SLUGS, CONTENT_TYPES, SLUG_OF, type ContentType } from "@/lib/content-fields";
+import { CONTENT_SLUGS, CONTENT_TYPES, SHOP_CATEGORIES, SHOP_CATEGORY_KEYS, SLUG_OF, isNewOnlyCategory, type ContentType, type ShopCategory } from "@/lib/content-fields";
 import { toDbLang, type ApiLang } from "@/lib/lang";
 import { writeAudit } from "../audit";
 import { ApiError, forbidden, notFound } from "../errors";
@@ -65,7 +65,7 @@ async function view(db: DbLike, actor: Actor, type: ContentType, id: string) {
 const listQuery = z.object({
   status: z.enum(["draft", "pending", "approved", "hidden"]).optional(),
   q: z.string().max(100).optional(),
-  cat: z.enum(["luxury", "living", "special"]).optional(),
+  cat: z.enum(SHOP_CATEGORY_KEYS as [ShopCategory, ...ShopCategory[]]).optional(),
   agencyId: z.string().max(40).optional(),
   take: z.coerce.number().int().min(1).max(100).optional(),
   cursor: z.string().max(40).optional(),
@@ -123,6 +123,12 @@ function mergeKo(type: ContentType, cur: { title: string; desc: string; tags: st
 function assertDefect(type: ContentType, cond: string | undefined, ko: { extra: Record<string, string> }) {
   if (type === "SHOP_ITEM" && cond === "USED" && !ko.extra.defect?.trim())
     throw new ApiError(400, "DEFECT_REQUIRED", "중고 상품은 하자 설명을 입력해야 합니다. 하자가 없으면 '없음'이라고 적어 주세요.");
+}
+
+/** 2026-12-09: 화장품·건강보조식품 sells new goods only — a USED item is refused (create, edit of cat or cond) */
+export function assertCondForCat(type: ContentType, cat: string | undefined, cond: string | undefined) {
+  if (type === "SHOP_ITEM" && cond === "USED" && isNewOnlyCategory(cat))
+    throw new ApiError(400, "USED_NOT_ALLOWED", `${SHOP_CATEGORIES[cat as ShopCategory].ko} 분류는 새 상품만 등록할 수 있습니다. 상태를 '새 상품'으로 바꾸세요.`, { cat });
 }
 
 async function assertSellerUser(db: DbLike, userId: string | null | undefined) {
@@ -185,6 +191,7 @@ export async function createContent(actor: Actor, type: ContentType, body: unkno
     } else {
       Object.assign(data, { sellerType: "SELLER", sellerId: actor.id, official: false, authCertified: false });
     }
+    assertCondForCat(type, fields.cat as string, fields.cond as string);
     assertDefect(type, fields.cond as string, ko);
   }
   if (type === "TOUR") {
@@ -235,6 +242,7 @@ export async function updateContent(actor: Actor, type: ContentType, id: string,
       if (st === "SELLER") await assertSellerUser(db, (data.sellerId as string | null | undefined) ?? cur.sellerId);
       else data.sellerId = null;
     }
+    assertCondForCat(type, (data.cat as string | undefined) ?? cur.cat, (data.cond as string | undefined) ?? cur.cond);
     assertDefect(type, (data.cond as string | undefined) ?? cur.cond, ko);
   }
   if (type === "TOUR" && data.agencyId !== undefined) await assertAgency(db, data.agencyId as string | null, false);

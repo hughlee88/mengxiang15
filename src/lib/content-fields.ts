@@ -23,13 +23,24 @@ export type ContentStatus = "draft" | "pending" | "approved" | "hidden";
 
 type Label = { ko: string; zh: string };
 
-export type ShopCategory = "luxury" | "living" | "special";
-/** demo SHOPCAT */
+export type ShopCategory = "luxury" | "living" | "beauty" | "special";
+/** demo SHOPCAT + 화장품·건강보조식품 (2026-12-09). Key order = display order everywhere. */
 export const SHOP_CATEGORIES: Record<ShopCategory, Label> = {
   luxury: { ko: "명품", zh: "奢侈品" },
   living: { ko: "생활용품", zh: "生活用品" },
+  beauty: { ko: "화장품·건강보조식품", zh: "护肤品·保健品" },
   special: { ko: "SPECIAL OFFER", zh: "SPECIAL OFFER" },
 };
+export const SHOP_CATEGORY_KEYS = Object.keys(SHOP_CATEGORIES) as ShopCategory[];
+
+/**
+ * Categories that sell new goods only (no 二手 / 중고): 화장품·건강보조식품 (2026-12-09 owner decision). The server
+ * rejects cond USED for them; the customer list shows no 新旧 filter chips.
+ */
+export const NEW_ONLY_CATEGORIES: readonly ShopCategory[] = ["beauty"];
+export const isNewOnlyCategory = (cat: string | null | undefined) => (NEW_ONLY_CATEGORIES as readonly string[]).includes(cat ?? "");
+/** categories without the 全部 / 全新 / 二手 filter chips (SPECIAL OFFER: demo renderShop; new-only categories) */
+export const noCondFilter = (cat: string | null | undefined) => cat === "special" || isNewOnlyCategory(cat);
 
 export type ItemCondition = "NEW" | "USED";
 export const ITEM_CONDITIONS: Record<ItemCondition, Label> = {
@@ -107,5 +118,11 @@ export const CONTENT_MEDIA_SLOTS: Record<ContentType, Partial<Record<"photo" | "
   PARTNER: { video: { max: 1, kind: "video", ko: "소개 영상" }, photo: { max: 10, kind: "photo", ko: "상품 사진" } },
 };
 
-/** 중고 판매 요청 (SELL_REQUEST) — demo openSell form (cat: living | luxury) */
-export const SELL_REQUEST_CATEGORIES: readonly ShopCategory[] = ["living", "luxury"];
+/**
+ * 내 물건 팔기 / 我要卖 (SELL_REQUEST) — living only since 2026-12-09 (the button was removed from 명품 / SPECIAL OFFER;
+ * older luxury requests stay as they are).
+ */
+export const SELL_REQUEST_CATEGORIES = ["living"] as const satisfies readonly ShopCategory[];
+
+/** 구해 주세요 / 帮我找 (FIND_REQUEST) — sections that show the button (not SPECIAL OFFER) */
+export const FIND_REQUEST_CATEGORIES = ["luxury", "living", "beauty"] as const satisfies readonly ShopCategory[];

@@ -14,7 +14,7 @@ export const ORDER_STATUS_BD: Record<string, string> = {
   PENDING_PAYMENT: "pending", PAID: "mt", FULFILLED: "approved", CLOSED: "", CANCELLED: "hidden", REFUNDED: "miss", PARTIALLY_REFUNDED: "miss",
 };
 export const ORDER_KIND_KO: Record<string, string> = { SHOP: "쇼핑", TRAVEL: "여행" };
-export const CATEGORY_KO: Record<string, string> = { LUXURY: "명품", LIVING: "생활용품", SPECIAL: "SPECIAL OFFER", TRAVEL: "여행 상품" };
+export const CATEGORY_KO: Record<string, string> = { LUXURY: "명품", LIVING: "생활용품", BEAUTY: "화장품·건강보조식품", SPECIAL: "SPECIAL OFFER", TRAVEL: "여행 상품" };
 export const PAY_METHOD_KO: Record<string, string> = { CASH: "현금", TRANSFER: "계좌이체", WECHAT: "위챗페이", ALIPAY: "알리페이", OTHER: "기타" };
 export const PAY_METHODS = ["TRANSFER", "CASH", "WECHAT", "ALIPAY", "OTHER"] as const;
 export const SELLER_TYPE_KO: Record<string, string> = { PLATFORM: "플랫폼 직접 판매", SELLER: "판매자", AGENCY: "여행사" };

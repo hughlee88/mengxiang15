@@ -31,8 +31,18 @@ export const INQ_STATUS_BD: Record<string, string> = { NEW: "pending", CONTACTED
 export const INQ_TO_KO: Record<string, string> = { NEW: "신규로", CONTACTED: "연락 상태로", CONTRACTED: "계약으로", CLOSED: "종료" };
 export const INQ_KIND_KO: Record<string, string> = {
   RENT: "임대", ESTATE: "부동산", ASK: "자문", SHOP: "쇼핑", TOUR: "여행 상품", TRAVEL: "여행 상품", AD: "제휴 상점", REPORT: "토지 보고서",
-  LAND_REPORT: "토지 보고서(유료)", SELL_REQUEST: "중고 판매 요청",
+  LAND_REPORT: "토지 보고서(유료)", SELL_REQUEST: "중고 판매 요청", FIND_REQUEST: "구해 주세요", PARTNERSHIP: "제휴 문의",
 };
+/**
+ * 상담 관리 tabs (2026-12-09 owner decision) — same groups as the server (INQUIRY_GROUPS in server/inquiries/service.ts).
+ * "" = 전체.
+ */
+export const INQ_GROUPS = [
+  { key: "", label: "전체", kinds: [] },
+  { key: "estate", label: "부동산", kinds: ["RENT", "ESTATE", "LAND_REPORT"] },
+  { key: "shop", label: "상품 구입 문의", kinds: ["SHOP", "FIND_REQUEST", "SELL_REQUEST"] },
+  { key: "other", label: "기타 문의", kinds: ["ASK", "TOUR", "AD", "PARTNERSHIP"] },
+] as const;
 /** inquiry target types (SHOP / TOUR / AD) */
 export const TARGET_TYPE_KO: Record<string, string> = { shop_item: "쇼핑 상품", travel_product: "여행 상품", partner: "제휴 상점", tour: "관광지" };
 export const TARGET_ADMIN_URL: Record<string, string> = { shop_item: "shop-items", travel_product: "travel-products", partner: "partners", tour: "tours" };

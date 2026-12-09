@@ -121,7 +121,7 @@ export async function myInquiries(db: Db, actor: Actor, q: unknown) {
         stayMonths: r.stayMonths,
         people: r.people,
         note: r.note,
-        details: r.kind === "SELL_REQUEST" || r.kind === "TOUR" ? (r.details ?? null) : null,
+        details: r.kind === "SELL_REQUEST" || r.kind === "FIND_REQUEST" || r.kind === "TOUR" ? (r.details ?? null) : null,
         /** the customer can send it again (target still public, or no target) */
         canResubmit: !t || t.available,
         createdAt: iso(r.createdAt),

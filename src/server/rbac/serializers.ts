@@ -32,6 +32,7 @@ export interface StoreStatsFull {
   commerce?: {
     luxury: { count: number; amount: number };
     living: { count: number; amount: number };
+    beauty: { count: number; amount: number };
     special: { count: number; amount: number };
     travel: { count: number; amount: number };
   };

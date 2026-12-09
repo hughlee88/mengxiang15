@@ -5,7 +5,7 @@ export const MYPAGE_KEYS = [
   "me.title", "me.tabFav", "me.tabInq", "me.tabOrders", "me.loginNeeded", "me.loginBtn", "me.hello", "me.loading", "me.error", "me.retry",
   "me.emptyFav", "me.emptyInq", "me.emptyOrders", "me.unavailable", "me.remove", "me.removeOf",
   "me.type.listing", "me.type.shop", "me.type.tour", "me.type.travel", "me.type.partner",
-  "me.kind.RENT", "me.kind.ESTATE", "me.kind.ASK", "me.kind.SHOP", "me.kind.TOUR", "me.kind.AD", "me.kind.LAND_REPORT", "me.kind.SELL_REQUEST",
+  "me.kind.RENT", "me.kind.ESTATE", "me.kind.ASK", "me.kind.SHOP", "me.kind.TOUR", "me.kind.AD", "me.kind.LAND_REPORT", "me.kind.SELL_REQUEST", "me.kind.FIND_REQUEST",
   "me.inqStatus.NEW", "me.inqStatus.CONTACTED", "me.inqStatus.CONTRACTED", "me.inqStatus.CLOSED",
   "me.resubmit", "me.resubmitOf", "me.cantResubmit", "me.submittedAt", "me.moveIn", "me.stayMonths", "me.stayMonths_one", "me.stayDays", "me.stayDays_one", "me.people", "me.people_one", "me.date", "me.noTarget",
   "me.orderStatus.PENDING_PAYMENT", "me.orderStatus.PAID", "me.orderStatus.FULFILLED", "me.orderStatus.CLOSED", "me.orderStatus.CANCELLED",

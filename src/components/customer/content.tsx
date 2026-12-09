@@ -3,7 +3,7 @@
  * /api/public/{shop|tours|travel-products|partners}: approved content, published text only (src/server/content/public.ts).
  */
 import Link from "next/link";
-import type { ContentType } from "@/lib/content-fields";
+import type { ContentType, ShopCategory } from "@/lib/content-fields";
 import { translator, type Locale, type MsgKey } from "@/i18n";
 import { listPublicContent } from "@/server/content/public";
 import { FeedVideo } from "./FeedVideo";
@@ -35,7 +35,7 @@ interface CardBase extends PubBase {
   posterUrl: string | null;
   hasVideo: boolean;
 }
-export interface ShopFields { cat: "luxury" | "living" | "special"; cond: "NEW" | "USED"; price: number | null; soldOut: boolean; seller: "PLATFORM" | "USER"; official: boolean; authCertified: boolean }
+export interface ShopFields { cat: ShopCategory; cond: "NEW" | "USED"; price: number | null; soldOut: boolean; seller: "PLATFORM" | "USER"; official: boolean; authCertified: boolean }
 export interface TourFields { area: string | null; mapUrl: string | null; agency: { name: string; linkUrl: string | null } | null; contact: { staffName: string | null; wechatId: string | null } | null }
 export interface TravelFields { tourId: string | null; price: number | null; unit: string; capacity: number | null; minPeople: number | null; days: number | null; agency: { name: string; linkUrl: string | null } | null }
 export interface PartnerFields { area: string | null; category: string; phone: string | null; wechatId: string | null; couponCode: string | null; mapUrl: string | null }

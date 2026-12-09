@@ -6,7 +6,7 @@ import type { listInquiries } from "@/server/inquiries/service";
 import { api } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import {
-  CONTRACT_SUB_BD, CONTRACT_SUB_KO, INQ_KIND_KO, TARGET_TYPE_KO, INQ_STATUS_BD, INQ_STATUS_KO, elapsedKo, fmtClockKst, fmtDateTime, minutesSince, stayKo,
+  CONTRACT_SUB_BD, CONTRACT_SUB_KO, INQ_GROUPS, INQ_KIND_KO, TARGET_TYPE_KO, INQ_STATUS_BD, INQ_STATUS_KO, elapsedKo, fmtClockKst, fmtDateTime, minutesSince, stayKo,
 } from "./labels";
 import { useMe } from "./StaffShell";
 
@@ -15,7 +15,6 @@ export type InquiryItem = ListResp["items"][number];
 interface Opt { id: string; label: string }
 
 const STATUSES = ["NEW", "CONTACTED", "CONTRACTED", "CLOSED"] as const;
-const KINDS = ["RENT", "ESTATE", "ASK", "LAND_REPORT", "SHOP", "SELL_REQUEST", "TOUR", "AD"] as const;
 const REFRESH_MS = 60_000;
 
 /** "접수 후 42분 · 미응답" when overdue; first-response info otherwise */
@@ -27,6 +26,8 @@ export function ResponseNote({ i, now }: { i: Pick<InquiryItem, "overdue" | "cre
 
 /**
  * 상담 관리 목록 (HANDOFF 2.4 / 2.6). ADMIN: all; BROKER: own office; INTERPRETER: assigned only (server-side scope).
+ * Tabs (2026-12-09): 전체 · 부동산 · 상품 구입 문의 · 기타 문의 (the 종류 select then lists that tab's kinds).
+ * Brokers only ever have real-estate inquiries, so they get no tabs.
  * Overdue rows (no first response after inquiry.reminder.minutes) are red. Refreshes every 60 s.
  */
 export function InquiryList() {
@@ -34,6 +35,7 @@ export function InquiryList() {
   const isAdmin = me.role === "ADMIN";
   const [statuses, setStatuses] = useState<string[]>([]);
   const [overdue, setOverdue] = useState(false);
+  const [group, setGroup] = useState<(typeof INQ_GROUPS)[number]["key"]>("");
   const [kind, setKind] = useState("");
   const [noText, setNoText] = useState("");
   const [no, setNo] = useState("");
@@ -65,6 +67,7 @@ export function InquiryList() {
       const qs = new URLSearchParams();
       if (statuses.length) qs.set("status", statuses.join(","));
       if (overdue) qs.set("overdue", "1");
+      if (group) qs.set("group", group);
       if (kind) qs.set("kind", kind);
       if (no.trim()) qs.set("listingNo", no.trim());
       if (isAdmin && storeId) qs.set("storeId", storeId);
@@ -72,7 +75,7 @@ export function InquiryList() {
       if (cursor) qs.set("cursor", cursor);
       return qs;
     },
-    [statuses, overdue, kind, no, storeId, interp, isAdmin],
+    [statuses, overdue, group, kind, no, storeId, interp, isAdmin],
   );
 
   const load = useCallback(
@@ -104,6 +107,10 @@ export function InquiryList() {
 
   const toggleStatus = (s: string) => setStatuses((cur) => (cur.includes(s) ? cur.filter((x) => x !== s) : [...cur, s]));
   const overdueCount = items?.filter((i) => i.overdue).length ?? 0;
+  const showTabs = me.role !== "BROKER";
+  const tabKinds: readonly string[] = INQ_GROUPS.find((g) => g.key === group)?.kinds.length
+    ? INQ_GROUPS.find((g) => g.key === group)!.kinds
+    : INQ_GROUPS.flatMap((g) => g.kinds);
 
   return (
     <>
@@ -117,6 +124,22 @@ export function InquiryList() {
         {me.role === "INTERPRETER" ? "배정받은 문의만 보입니다. " : me.role === "BROKER" ? "우리 사무소 매물의 문의만 보입니다. " : ""}
         접수 후 {reminder ?? 15}분이 지나도 첫 연락이 없으면 빨간색으로 표시하고 운영자에게 다시 알립니다.
       </p>
+
+      {showTabs && (
+        <div className="tabs2" role="group" aria-label="문의 분류">
+          {INQ_GROUPS.map((g) => (
+            <button
+              key={g.key || "all"} type="button" className="tab2" aria-pressed={group === g.key}
+              onClick={() => {
+                setGroup(g.key);
+                setKind("");
+              }}
+            >
+              {g.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="chips2" role="group" aria-label="상태">
         <button type="button" className="pill" aria-pressed={statuses.length === 0} onClick={() => setStatuses([])}>전체</button>
@@ -146,7 +169,7 @@ export function InquiryList() {
           종류
           <select value={kind} onChange={(e) => setKind(e.target.value)}>
             <option value="">전체</option>
-            {KINDS.map((k) => <option key={k} value={k}>{INQ_KIND_KO[k]}</option>)}
+            {tabKinds.map((k) => <option key={k} value={k}>{INQ_KIND_KO[k]}</option>)}
           </select>
         </label>
         {isAdmin && (
@@ -214,7 +237,9 @@ export function InquiryList() {
                       ) : (
                         <span className="fine">—</span>
                       )}
-                      <div className="fine" translate="no">위챗 {i.wechatIdMasked}</div>
+                      <div className="fine" translate="no">
+                        {i.wechatIdMasked ? `위챗 ${i.wechatIdMasked}` : i.hasPhone ? "전화로 연락 (위챗 없음)" : ""}
+                      </div>
                     </td>
                     <td className="nw">{INQ_KIND_KO[i.kind] ?? i.kind}</td>
                     <td className="nw">

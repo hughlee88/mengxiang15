@@ -72,7 +72,7 @@ export function PeriodPicker({ value, onChange }: { value: Period; onChange: (p:
   );
 }
 
-const COMMERCE_KO: Record<string, string> = { luxury: "명품", living: "생활용품", special: "SPECIAL OFFER", travel: "여행 상품" };
+const COMMERCE_KO: Record<string, string> = { luxury: "명품", living: "생활용품", beauty: "화장품·건강보조식품", special: "SPECIAL OFFER", travel: "여행 상품" };
 
 /** number cards; `commerce` (ADMIN only) is rendered only when the response carries it */
 export function StatsCards({ s }: { s: StoreStatsFull }) {

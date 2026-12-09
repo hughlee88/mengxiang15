@@ -1,5 +1,6 @@
 /**
- * 我要卖 (SELL_REQUEST) photos — 2026-12-02 owner decision.
+ * 我要卖 (SELL_REQUEST) photos — 2026-12-02 owner decision. Since 2026-12-09 the same uploads (same table, limits,
+ * private/sell/ storage, ADMIN-only visibility) also serve 帮我找 (FIND_REQUEST) photos of the wanted product.
  *
  * Flow (customers need no account):
  *  1. POST /api/public/inquiries/sell-photos (multipart, field `file`, one photo per request). Requires the visitor
@@ -10,7 +11,7 @@
  *     processed JPEG + thumbnail are stored under private/sell/; the original upload is discarded.
  *     Response: a one-time token (only sha256(token) is stored) valid for SELL_PHOTO.TOKEN_TTL_MS, usable only
  *     with the same visitor cookie.
- *  2. POST /api/public/inquiries {kind: "SELL_REQUEST", photoTokens: [...]} links the photos (≤ setting
+ *  2. POST /api/public/inquiries {kind: "SELL_REQUEST" | "FIND_REQUEST", photoTokens: [...]} links the photos (≤ setting
  *     sellRequest.maxPhotos) to the new inquiry in the same transaction.
  *  3. Unlinked uploads are deleted by the worker after SELL_PHOTO.UNUSED_RETENTION_MS (cleanupSellPhotos).
  * Visibility: ADMIN only (inquiry detail + GET /api/inquiries/:id/sell-photos/:photoId, PII-logged). Never public,

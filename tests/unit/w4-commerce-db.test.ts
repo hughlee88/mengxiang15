@@ -356,7 +356,7 @@ d("W4 commerce (DB)", () => {
     const full = (await stats.adminStoreStats(admin, "seed_store_1", { from: "2026-08-01", to: "2026-10-31" }, db)) as import("@/server/rbac/serializers").StoreStatsFull;
     // store-attributed, by PAYMENT date (sales statistics, unlike the fulfilment-month settlement): order A (120,000 −
     // 20,000) + order B 120,000 + order N 50,000 (paid in October, not received yet) (LIVING); travel 178,000 − 89,000
-    expect(full.commerce).toEqual({ luxury: { count: 0, amount: 0 }, living: { count: 3, amount: 270_000 }, special: { count: 0, amount: 0 }, travel: { count: 1, amount: 89_000 } });
+    expect(full.commerce).toEqual({ luxury: { count: 0, amount: 0 }, living: { count: 3, amount: 270_000 }, beauty: { count: 0, amount: 0 }, special: { count: 0, amount: 0 }, travel: { count: 1, amount: 89_000 } });
     const dash = await stats.storeDashboard(store1, { from: "2026-08-01", to: "2026-10-31" }, db);
     expect(Object.keys(dash).sort()).toEqual(["consulted", "contracts", "inquiries", "period", "scans", "shares", "sharesNote", "storeCode", "storeId", "storeName", "visitors"]);
     expect(JSON.stringify(dash)).not.toMatch(/commerce|living|travel|270000|89000/i);

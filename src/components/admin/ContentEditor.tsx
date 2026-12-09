@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  CONTENT_EXTRA_FIELDS, CONTENT_SLUGS, ITEM_CONDITIONS, PARTNER_AREAS, PARTNER_CATEGORIES, SHOP_CATEGORIES, TOUR_AREAS, TRAVEL_UNITS,
+  CONTENT_EXTRA_FIELDS, CONTENT_SLUGS, ITEM_CONDITIONS, PARTNER_AREAS, PARTNER_CATEGORIES, SHOP_CATEGORIES, TOUR_AREAS, TRAVEL_UNITS, isNewOnlyCategory,
   type ContentType,
 } from "@/lib/content-fields";
 import { formatWon } from "@/lib/money";
@@ -190,7 +190,10 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
       api<{ items: { id: string; name: string | null; email: string | null }[] }>("/api/admin/users?role=SELLER").then((d) => setSellers(d.items), () => {});
   }, [admin, type, vals.sellerType, sellers.length]);
 
+  const newOnly = type === "SHOP_ITEM" && isNewOnlyCategory(vals.cat);
   const optionsFor = (f: FieldDef): [string, string][] => {
+    // 화장품·건강보조식품: 새 상품만 (the server refuses USED — 2026-12-09 owner decision)
+    if (f.key === "cond" && newOnly) return [["NEW", ITEM_CONDITIONS.NEW.ko]];
     if (f.options) return f.options;
     if (f.key === "agencyId") {
       const list: [string, string][] = agencies.map((a) => [a.id, a.name]);
@@ -217,6 +220,7 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
     setErr(null);
     setOk(null);
     setWarn(null);
+    if (newOnly && vals.cond === "USED") return setErr(new FormErr(`${SHOP_CATEGORIES.beauty.ko} 분류는 새 상품만 등록할 수 있습니다. 상태를 '새 상품'으로 바꾸세요.`));
     if (defectMissing) return setErr(new FormErr("중고 상품은 하자 설명을 입력해야 합니다. 하자가 없으면 '없음'이라고 적어 주세요."));
     const body: Record<string, unknown> = {};
     try {
@@ -272,7 +276,9 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
     const id = `cf-${f.key}`;
     const ro = dis || (f.admin && !admin);
     const v = vals[f.key] ?? "";
-    const set = (x: string) => setVals((s) => ({ ...s, [f.key]: x }));
+    // choosing a new-only category switches the condition to 새 상품 at once
+    const set = (x: string) => setVals((s) => ({ ...s, [f.key]: x, ...(type === "SHOP_ITEM" && f.key === "cat" && isNewOnlyCategory(x) ? { cond: "NEW" } : {}) }));
+    const hint = f.key === "cond" && newOnly ? `${SHOP_CATEGORIES.beauty.ko} 분류는 새 정품만 판매합니다 (중고 등록 불가).` : f.hint;
     const lbl = (
       <>
         {f.label}
@@ -291,17 +297,17 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
       <label key={f.key} htmlFor={id}>
         {lbl}
         {f.kind === "select" ? (
-          <select id={id} value={v} disabled={ro} onChange={(e) => set(e.target.value)}>
+          <select id={id} value={v} disabled={ro} onChange={(e) => set(e.target.value)} aria-describedby={hint ? `${id}-h` : undefined}>
             {optionsFor(f).map(([k, t]) => <option key={k} value={k}>{t}</option>)}
           </select>
         ) : (
           <input
             id={id} value={v} disabled={ro} maxLength={f.max ?? (f.kind === "url" ? 500 : 20)} inputMode={f.kind === "money" || f.kind === "int" ? "numeric" : f.kind === "url" ? "url" : undefined}
-            type={f.kind === "url" ? "url" : "text"} onChange={(e) => set(e.target.value)} aria-describedby={f.hint ? `${id}-h` : undefined}
+            type={f.kind === "url" ? "url" : "text"} onChange={(e) => set(e.target.value)} aria-describedby={hint ? `${id}-h` : undefined}
           />
         )}
         {f.kind === "money" && v && /^\d+$/.test(v.replace(/[,\s]/g, "")) && <span className="fine">{formatWon(Number(v.replace(/[,\s]/g, "")))}</span>}
-        {f.hint && <span className="fine" id={`${id}-h`}>{f.hint}</span>}
+        {hint && <span className="fine" id={`${id}-h`}>{hint}</span>}
       </label>
     );
   }

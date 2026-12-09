@@ -114,6 +114,7 @@ a{color:inherit}
 .empty .go{margin-top:16px;max-width:240px}
 .foot{padding:20px 12px 28px;font-size:.75rem;line-height:1.55;color:var(--soft);display:grid;gap:4px}
 .foot p{margin:0}
+.foot-links{display:flex;flex-wrap:wrap;gap:0 18px}
 .foot a{justify-self:start;display:inline-flex;align-items:center;min-height:44px;padding:0 2px;text-decoration:underline;text-underline-offset:3px}
 /* room for the fixed bottom tab bar at the end of every tab page */
 .bnav~.foot{padding-bottom:calc(var(--bnavh) + env(safe-area-inset-bottom) + 16px)}
@@ -266,6 +267,10 @@ textarea{padding:10px 12px;resize:vertical}
 .money{font-variant-numeric:tabular-nums}
 @media(max-width:600px){.amain{padding:10px}.asec{padding:12px}.abar{padding:6px 10px}}
 /* 상담 관리 · QR 매장 */
+/* 상담 관리 분류 탭 (전체 · 부동산 · 상품 구입 문의 · 기타 문의) */
+.tabs2{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-bottom:1px solid var(--line);margin:0 0 12px}
+.tab2{min-height:48px;border:0;background:none;color:var(--soft);font-size:15px;border-bottom:3px solid transparent;padding:0 4px;line-height:1.25;word-break:keep-all}
+.tab2[aria-pressed=true]{color:var(--ink);font-weight:700;border-bottom-color:var(--accent)}
 .chips2{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
 .chips2 .pill{min-height:44px;padding:0 14px}
 .pill.od[aria-pressed=true]{background:var(--errInk);border-color:var(--errInk);color:#fff}
@@ -307,7 +312,10 @@ textarea{padding:10px 12px;resize:vertical}
 .badge.r{right:8px}.badge.l{left:8px;background:var(--brand)}.badge.so{right:8px;top:auto;bottom:8px;background:#444}
 .cond{font-size:12px;color:var(--brand)}
 .pill.add{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:700}
-.sellrow{display:flex;justify-content:flex-end;padding:4px 14px 0}
+.sellrow{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px;padding:4px 14px 0}
+.pill.add.alt{background:var(--bg);color:var(--accent)}
+.lbl{display:grid;gap:4px;font-size:13px;color:var(--soft)}
+.fixed{min-height:46px;display:flex;align-items:center;padding:0 12px;border:1px dashed var(--line);border-radius:10px;color:var(--ink);font-size:16px}
 .benefit{margin:0;padding:12px;border-radius:12px;background:var(--warn);color:var(--warnInk);white-space:pre-line;font-size:15px}
 .benefit b{display:block;font-size:17px;margin-bottom:4px}
 .coupon{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px}

@@ -46,7 +46,7 @@ type Actor = { id: string; role: Role };
 /** clock-skew tolerance for operator-entered times (technical, not a business value) */
 const FUTURE_TOLERANCE_MS = 5 * 60 * 1000;
 const ZERO = BigInt(0);
-const SHOP_CATEGORY = { luxury: "LUXURY", living: "LIVING", special: "SPECIAL" } as const;
+const SHOP_CATEGORY = { luxury: "LUXURY", living: "LIVING", beauty: "BEAUTY", special: "SPECIAL" } as const;
 const TERMINAL: OrderStatus[] = ["CANCELLED", "REFUNDED", "PARTIALLY_REFUNDED"];
 
 function assertNotFuture(d: Date, now: Date, code: string) {
@@ -195,7 +195,7 @@ export async function adminOrderView(db: DbLike, id: string) {
 
 interface ItemInfo {
   ownerType: "SHOP_ITEM" | "TRAVEL_PRODUCT";
-  category: "LUXURY" | "LIVING" | "SPECIAL" | "TRAVEL";
+  category: "LUXURY" | "LIVING" | "BEAUTY" | "SPECIAL" | "TRAVEL";
   price: bigint;
   sellerType: "PLATFORM" | "SELLER" | "AGENCY";
   sellerId: string | null;

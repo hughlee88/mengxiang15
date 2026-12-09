@@ -8,6 +8,7 @@ import { NOTIFY } from "../config";
 import { getSetting } from "../settings";
 import { appOrigin } from "../origin";
 import { getSenders, type Senders } from "./senders";
+import { PARTNER_SECTORS, type PartnerSector } from "@/lib/partnership";
 import { formatKst, isTemplateCode, missingVars, render, type TemplateCode } from "./templates";
 
 type DbLike = Db | Tx;
@@ -109,6 +110,8 @@ export const INQUIRY_KIND_KO: Record<string, string> = {
   ASK: "자문 문의",
   LAND_REPORT: "토지 보고서 요청",
   SELL_REQUEST: "중고 판매 요청",
+  FIND_REQUEST: "구해 주세요",
+  PARTNERSHIP: "제휴 문의",
 };
 
 export interface InquiryNotifyInfo {
@@ -161,6 +164,62 @@ export async function notifyCommerceInquiryCreated(
       eventKey: "supplier",
     });
   return n;
+}
+
+const FIND_CAT_KO: Record<string, string> = { luxury: "명품", living: "생활용품", beauty: "화장품·건강보조식품" };
+
+/**
+ * 帮我找 / 구해 주세요 (FIND_REQUEST) → ADMIN users only (the company representative is an ADMIN). Brokers, interpreters
+ * and suppliers never get it. Like every template, no customer personal data: 연락수단 only says WHICH contact was
+ * left ("위챗 ID · 전화번호"); staff open the link (PII-logged) for the values.
+ */
+export async function notifyFindRequestCreated(
+  db: DbLike,
+  inq: { id: string; createdAt: Date; details: Record<string, string | number | null>; hasWechat: boolean; hasPhone: boolean },
+  now = new Date(),
+) {
+  const d = inq.details;
+  const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : "미입력");
+  return enqueue(db, {
+    template: "FIND_REQUEST_V1",
+    recipients: await adminRecipients(db),
+    payload: {
+      분류: FIND_CAT_KO[String(d.cat)] ?? String(d.cat ?? "-"),
+      브랜드: text(d.brand),
+      상품명: text(d.title),
+      수량: typeof d.qty === "number" ? `${d.qty}개` : "미입력",
+      최고가: typeof d.maxPrice === "number" ? `${d.maxPrice.toLocaleString("ko-KR")}원` : "미입력",
+      연락수단: [inq.hasWechat ? "위챗 ID" : "", inq.hasPhone ? "전화번호" : ""].filter(Boolean).join(" · ") || "없음",
+      접수시각: formatKst(inq.createdAt),
+      응답기한분: await getSetting(db, "inquiry.reminder.minutes", now),
+      링크: staffLink(`/admin/inquiries/${inq.id}`),
+    },
+    related: { type: "inquiry", id: inq.id },
+  });
+}
+
+/**
+ * 제휴 문의 / 合作咨询 (PARTNERSHIP) → ADMIN users only. No personal data or free text in the message (company / name
+ * and the message itself may identify a person): staff open the link (PII-logged).
+ */
+export async function notifyPartnershipCreated(
+  db: DbLike,
+  inq: { id: string; createdAt: Date; sector: string; hasPhone: boolean; hasWechat: boolean; hasEmail: boolean; photos: number },
+  now = new Date(),
+) {
+  return enqueue(db, {
+    template: "PARTNERSHIP_V1",
+    recipients: await adminRecipients(db),
+    payload: {
+      부문: PARTNER_SECTORS[inq.sector as PartnerSector]?.ko ?? inq.sector,
+      연락수단: [inq.hasPhone ? "전화번호" : "", inq.hasWechat ? "위챗 ID" : "", inq.hasEmail ? "이메일" : ""].filter(Boolean).join(" · ") || "없음",
+      사진: inq.photos ? `${inq.photos}장` : "없음",
+      접수시각: formatKst(inq.createdAt),
+      응답기한분: await getSetting(db, "inquiry.reminder.minutes", now),
+      링크: staffLink(`/admin/inquiries/${inq.id}`),
+    },
+    related: { type: "inquiry", id: inq.id },
+  });
 }
 
 /** Interpreter assignment → that interpreter (one notification per assignment). */

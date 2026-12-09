@@ -13,6 +13,9 @@ import {
   fmtDateTime, stayKo,
 } from "./labels";
 import { useMe } from "./StaffShell";
+import { FIND_PICKUP_KO } from "@/lib/find-request";
+import { PARTNER_SECTORS, type PartnerSector } from "@/lib/partnership";
+import { SHOP_CATEGORIES, type ShopCategory } from "@/lib/content-fields";
 
 type Detail = Awaited<ReturnType<typeof getInquiry>>;
 type StoreRef = { id: string; code: string; name: string; status: string } | null;
@@ -43,7 +46,7 @@ function CopyText({ value, label }: { value: string; label: string }) {
   );
 }
 
-const SELL_CAT_KO: Record<string, string> = { living: "생활용품", luxury: "명품" };
+const catKo = (c: unknown) => SHOP_CATEGORIES[String(c) as ShopCategory]?.ko ?? String(c ?? "");
 const COND_KO: Record<string, string> = { NEW: "새 상품", USED: "중고" };
 
 type SellPhotos = Detail["sellPhotos"];
@@ -52,21 +55,73 @@ type SellPhotos = Detail["sellPhotos"];
  * 중고 판매 요청 (SELL_REQUEST) item fields + customer photos. Photos are returned to ADMIN only (null otherwise);
  * every thumbnail / full image request is written to the PII access log by the server.
  */
+const str = (v: unknown) => (typeof v === "string" && v.trim() ? v : null);
+const won = (v: unknown) => (typeof v === "number" ? `${v.toLocaleString("ko-KR")}원` : null);
+
 function SellDetails({ x, photos }: { x: Record<string, unknown>; photos: SellPhotos }) {
-  const str = (v: unknown) => (typeof v === "string" && v.trim() ? v : null);
   return (
     <>
       <dt>판매 상품</dt>
       <dd>
         <b>{str(x.title) ?? "(이름 없음)"}</b>
-        <div className="fine">{SELL_CAT_KO[String(x.cat)] ?? String(x.cat ?? "")} · {COND_KO[String(x.cond)] ?? String(x.cond ?? "")} · 희망가 {typeof x.price === "number" ? `${x.price.toLocaleString("ko-KR")}원` : "—"}</div>
+        <div className="fine">{catKo(x.cat)} · {COND_KO[String(x.cond)] ?? String(x.cond ?? "")} · 희망가 {won(x.price) ?? "—"}</div>
       </dd>
       <dt>하자 설명</dt>
       <dd style={{ whiteSpace: "pre-wrap" }}>{str(x.defect) ?? <span className="fine">없음</span>}</dd>
       <dt>상품 설명</dt>
       <dd style={{ whiteSpace: "pre-wrap" }}>{str(x.desc) ?? <span className="fine">없음</span>}</dd>
       <dt>사진</dt>
+      <dd><StaffPhotos photos={photos} alt="판매 상품 사진" /></dd>
+    </>
+  );
+}
+
+/**
+ * 구해 주세요 (FIND_REQUEST, 帮我找): what the customer is looking for (every field, "미입력" when left empty) + photos
+ * (ADMIN only, PII-logged like 我要卖 photos). The link is the customer's — opened in a new tab, never fetched.
+ */
+function FindDetails({ x, photos }: { x: Record<string, unknown>; photos: SellPhotos }) {
+  const none = <span className="fine">미입력</span>;
+  const link = str(x.link);
+  return (
+    <>
+      <dt>분류</dt>
+      <dd>{catKo(x.cat)}</dd>
+      <dt>브랜드</dt>
+      <dd>{str(x.brand) ?? none}</dd>
+      <dt>상품명</dt>
+      <dd>{str(x.title) ? <b>{str(x.title)}</b> : none}</dd>
+      <dt>수량</dt>
+      <dd>{typeof x.qty === "number" ? `${x.qty}개` : none}</dd>
+      <dt>상품 번호·모델명</dt>
+      <dd translate="no">{str(x.code) ?? none}</dd>
+      <dt>최고 희망 가격</dt>
+      <dd className="money">{won(x.maxPrice) ?? none}</dd>
+      <dt>필요한 시기</dt>
+      <dd>{str(x.neededBy) ?? none}</dd>
+      <dt>받는 방법</dt>
+      <dd>{typeof x.pickup === "string" && Object.hasOwn(FIND_PICKUP_KO, x.pickup) ? FIND_PICKUP_KO[x.pickup as keyof typeof FIND_PICKUP_KO] : none}</dd>
+      <dt>상품 링크</dt>
       <dd>
+        {link ? (
+          <>
+            <a href={link} target="_blank" rel="noopener noreferrer nofollow ugc" translate="no" style={{ overflowWrap: "anywhere" }}>{link}</a>
+            <div className="fine">고객이 보낸 주소입니다. 새 창에서 열립니다.</div>
+          </>
+        ) : none}
+      </dd>
+      <dt>기타 설명</dt>
+      <dd style={{ whiteSpace: "pre-wrap" }}>{str(x.notes) ?? none}</dd>
+      <dt>사진</dt>
+      <dd><StaffPhotos photos={photos} alt="찾는 상품 사진" /></dd>
+    </>
+  );
+}
+
+/** customer photos of 我要卖 / 帮我找 — ADMIN only (null otherwise); every image request is PII-logged by the server */
+function StaffPhotos({ photos, alt }: { photos: SellPhotos; alt: string }) {
+  return (
+    <>
         {photos === null ? (
           <span className="fine">운영자만 볼 수 있습니다</span>
         ) : photos.length === 0 ? (
@@ -77,14 +132,13 @@ function SellDetails({ x, photos }: { x: Record<string, unknown>; photos: SellPh
               {photos.map((p, i) => (
                 <a key={p.id} href={p.url} target="_blank" rel="noopener noreferrer" title={`사진 ${i + 1} 원본 크기로 열기 (${p.width}×${p.height})`}>
                   {/* eslint-disable-next-line @next/next/no-img-element -- private ADMIN-only endpoint (cookie auth, no-store) */}
-                  <img src={p.thumbUrl} alt={`판매 상품 사진 ${i + 1}`} loading="lazy" decoding="async" />
+                  <img src={p.thumbUrl} alt={`${alt} ${i + 1}`} loading="lazy" decoding="async" />
                 </a>
               ))}
             </div>
             <span className="fine">누르면 새 창에서 크게 열립니다. 비공개 사진이며 열람 기록이 남습니다.</span>
           </>
         )}
-      </dd>
     </>
   );
 }
@@ -221,11 +275,17 @@ export function InquiryDetail({ id }: { id: string }) {
           <p className="fine" style={{ marginTop: 0 }}>개인정보입니다. 이 화면을 열 때마다 열람 기록이 남습니다. 상담 외 목적으로 쓰지 마세요.</p>
           <dl className="kv">
             <dt>위챗 ID</dt>
-            <dd><CopyText value={d.wechatId} label="위챗 ID" /></dd>
-            <dt>이름</dt>
+            <dd>{d.wechatId ? <CopyText value={d.wechatId} label="위챗 ID" /> : <span className="fine">미입력{d.kind === "FIND_REQUEST" ? " (전화번호로 연락)" : ""}</span>}</dd>
+            <dt>{d.kind === "PARTNERSHIP" ? "업체명·이름" : "이름"}</dt>
             <dd>{d.name || <span className="fine">미입력</span>}</dd>
             <dt>연락처</dt>
             <dd>{d.phone ? <a href={`tel:${d.phone}`}>{d.phone}</a> : <span className="fine">미입력</span>}</dd>
+            {(d.kind === "PARTNERSHIP" || d.email) && (
+              <>
+                <dt>이메일</dt>
+                <dd>{d.email ? <a href={`mailto:${d.email}`} translate="no">{d.email}</a> : <span className="fine">미입력</span>}</dd>
+              </>
+            )}
             {d.kind === "TOUR" ? (
               <>
                 <dt>여행 날짜</dt>
@@ -239,16 +299,29 @@ export function InquiryDetail({ id }: { id: string }) {
                 <dd>{stayKo(d) || "—"}</dd>
               </>
             ) : null}
-            <dt>인원</dt>
-            <dd>{d.people ? `${d.people}명` : "—"} {d.overPeople && <span className="bd miss">권장 인원 초과 · 추가 요금 안내 확인함</span>}</dd>
+            {d.kind !== "FIND_REQUEST" && d.kind !== "SELL_REQUEST" && d.kind !== "PARTNERSHIP" && (
+              <>
+                <dt>인원</dt>
+                <dd>{d.people ? `${d.people}명` : "—"} {d.overPeople && <span className="bd miss">권장 인원 초과 · 추가 요금 안내 확인함</span>}</dd>
+              </>
+            )}
             {d.kind === "SELL_REQUEST" && d.details && <SellDetails x={d.details} photos={d.sellPhotos} />}
+            {d.kind === "FIND_REQUEST" && d.details && <FindDetails x={d.details} photos={d.sellPhotos} />}
+            {d.kind === "PARTNERSHIP" && (
+              <>
+                <dt>제휴 부문</dt>
+                <dd><b>{PARTNER_SECTORS[String(d.details?.sector) as PartnerSector]?.ko ?? String(d.details?.sector ?? "—")}</b></dd>
+                <dt>사진</dt>
+                <dd><StaffPhotos photos={d.sellPhotos} alt="제휴 문의 첨부 사진" /></dd>
+              </>
+            )}
             {d.kind === "LAND_REPORT" && (
               <>
                 <dt>요청</dt>
                 <dd>개발가능성 법규 검토서·투자가치 의견서 (유료) — 비용·기간을 위챗으로 안내한 뒤 진행</dd>
               </>
             )}
-            <dt>남긴 말</dt>
+            <dt>{d.kind === "PARTNERSHIP" ? "문의사항" : "남긴 말"}</dt>
             <dd style={{ whiteSpace: "pre-wrap" }}>{d.message || <span className="fine">없음</span>}</dd>
             <dt>개인정보 동의</dt>
             <dd className="fine">{fmtDateTime(d.consentAt)} · 버전 {d.consentVersion}</dd>
@@ -259,7 +332,7 @@ export function InquiryDetail({ id }: { id: string }) {
           <h2 id="s-act">처리</h2>
           {!d.firstResponseAt && (
             <button className="mini acc" style={{ width: "100%", marginBottom: 10 }} disabled={busy} onClick={() => act("연락함으로 기록했습니다.", () => api(`/api/inquiries/${id}/contacted`, { method: "POST" }))}>
-              연락함 (위챗으로 첫 연락을 했어요)
+              연락함 ({d.kind === "PARTNERSHIP" ? "고객에게" : d.wechatId ? "위챗으로" : "전화로"} 첫 연락을 했어요)
             </button>
           )}
           <label className="chkrow">
@@ -335,51 +408,58 @@ export function InquiryDetail({ id }: { id: string }) {
 
       {isAdmin && (
         <div className="side">
-          <section className="asec" aria-labelledby="s-int">
-            <h2 id="s-int">통역원 배정</h2>
-            <p className="fine" style={{ marginTop: 0 }}>배정된 통역원만 이 문의를 볼 수 있고, 배정하면 알림이 갑니다.</p>
-            <label>
-              통역원
-              <select value={interpValue} onChange={(e) => setInterpSel(e.target.value)} disabled={busy}>
-                <option value="">미배정</option>
-                {d.interpreter && !interps.some((u) => u.id === d.interpreter!.id) && <option value={d.interpreter.id}>{d.interpreter.name || d.interpreter.id}</option>}
-                {interps.map((u) => <option key={u.id} value={u.id}>{u.label}</option>)}
-              </select>
-            </label>
-            <label style={{ marginTop: 6 }}>
-              메모 (선택)
-              <input value={assignNote} onChange={(e) => setAssignNote(e.target.value)} maxLength={500} />
-            </label>
-            <button
-              className="mini pri"
-              style={{ marginTop: 6 }}
-              disabled={busy || interpValue === (d.interpreter?.id ?? "")}
-              onClick={() =>
-                act(interpValue ? "통역원을 배정했습니다." : "배정을 해제했습니다.", () =>
-                  api(`/api/inquiries/${id}/assign`, { method: "POST", json: { interpreterId: interpValue || null, ...(assignNote.trim() ? { note: assignNote.trim() } : {}) } }),
-                ).then((r) => {
-                  if (r) {
-                    setInterpSel(null);
-                    setAssignNote("");
-                  }
-                })
-              }
-            >
-              {interpValue ? "배정 저장" : "배정 해제"}
-            </button>
-            {d.assignmentHistory && d.assignmentHistory.length > 0 && (
-              <>
-                <h3>배정 이력</h3>
-                <ol className="hist">
-                  {d.assignmentHistory.map((a, k) => (
-                    <li key={k}>
-                      <span className="fine">{fmtDateTime(a.at)}</span> {a.from?.name || "미배정"} → <b>{a.to?.name || "미배정"}</b> <span className="fine">· {a.by.name}{a.note ? ` · ${a.note}` : ""}</span>
-                    </li>
-                  ))}
-                </ol>
-              </>
-            )}
-          </section>
+          {d.kind === "FIND_REQUEST" || d.kind === "PARTNERSHIP" ? (
+            <section className="asec" aria-labelledby="s-int">
+              <h2 id="s-int">통역원 배정</h2>
+              <p className="fine" style={{ marginTop: 0 }}>이 문의는 운영자만 처리합니다. 통역원에게 배정할 수 없습니다.</p>
+            </section>
+          ) : (
+            <section className="asec" aria-labelledby="s-int">
+              <h2 id="s-int">통역원 배정</h2>
+              <p className="fine" style={{ marginTop: 0 }}>배정된 통역원만 이 문의를 볼 수 있고, 배정하면 알림이 갑니다.</p>
+              <label>
+                통역원
+                <select value={interpValue} onChange={(e) => setInterpSel(e.target.value)} disabled={busy}>
+                  <option value="">미배정</option>
+                  {d.interpreter && !interps.some((u) => u.id === d.interpreter!.id) && <option value={d.interpreter.id}>{d.interpreter.name || d.interpreter.id}</option>}
+                  {interps.map((u) => <option key={u.id} value={u.id}>{u.label}</option>)}
+                </select>
+              </label>
+              <label style={{ marginTop: 6 }}>
+                메모 (선택)
+                <input value={assignNote} onChange={(e) => setAssignNote(e.target.value)} maxLength={500} />
+              </label>
+              <button
+                className="mini pri"
+                style={{ marginTop: 6 }}
+                disabled={busy || interpValue === (d.interpreter?.id ?? "")}
+                onClick={() =>
+                  act(interpValue ? "통역원을 배정했습니다." : "배정을 해제했습니다.", () =>
+                    api(`/api/inquiries/${id}/assign`, { method: "POST", json: { interpreterId: interpValue || null, ...(assignNote.trim() ? { note: assignNote.trim() } : {}) } }),
+                  ).then((r) => {
+                    if (r) {
+                      setInterpSel(null);
+                      setAssignNote("");
+                    }
+                  })
+                }
+              >
+                {interpValue ? "배정 저장" : "배정 해제"}
+              </button>
+              {d.assignmentHistory && d.assignmentHistory.length > 0 && (
+                <>
+                  <h3>배정 이력</h3>
+                  <ol className="hist">
+                    {d.assignmentHistory.map((a, k) => (
+                      <li key={k}>
+                        <span className="fine">{fmtDateTime(a.at)}</span> {a.from?.name || "미배정"} → <b>{a.to?.name || "미배정"}</b> <span className="fine">· {a.by.name}{a.note ? ` · ${a.note}` : ""}</span>
+                      </li>
+                    ))}
+                  </ol>
+                </>
+              )}
+            </section>
+          )}
 
           <section className="asec" aria-labelledby="s-attr">
             <h2 id="s-attr">귀속 매장 (QR)</h2>

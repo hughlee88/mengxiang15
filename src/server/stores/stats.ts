@@ -33,7 +33,7 @@ export function parsePeriod(q: { from?: string; to?: string }, now = new Date())
 
 type Period = ReturnType<typeof parsePeriod>;
 
-const COMMERCE_KEYS = { LUXURY: "luxury", LIVING: "living", SPECIAL: "special", TRAVEL: "travel" } as const;
+const COMMERCE_KEYS = { LUXURY: "luxury", LIVING: "living", BEAUTY: "beauty", SPECIAL: "special", TRAVEL: "travel" } as const;
 
 /** The store's fee shares in the period (real estate only — fee_splits never contain commerce). */
 async function storeShares(db: Db, storeId: string, p: Period) {
@@ -67,7 +67,7 @@ export async function computeStoreStats(db: Db, storeId: string, p: Period, opts
       where: { storeId, paidAt: range, paidAmount: { not: null } },
       select: { category: true, paidAmount: true, refundAmount: true },
     });
-    const commerce = { luxury: { count: 0, amount: 0 }, living: { count: 0, amount: 0 }, special: { count: 0, amount: 0 }, travel: { count: 0, amount: 0 } };
+    const commerce = { luxury: { count: 0, amount: 0 }, living: { count: 0, amount: 0 }, beauty: { count: 0, amount: 0 }, special: { count: 0, amount: 0 }, travel: { count: 0, amount: 0 } };
     for (const o of orders) {
       const net = (o.paidAmount ?? BigInt(0)) - o.refundAmount;
       if (net <= BigInt(0)) continue; // fully refunded orders are not sales

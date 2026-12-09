@@ -89,7 +89,10 @@ export function Footer({ locale }: { locale: Locale }) {
       <Suspense fallback={null}>
         <FooterBusinessInfo locale={locale} />
       </Suspense>
-      <Link href="/admin/login" lang="ko" prefetch={false}>{tr("footer.staff")}</Link>
+      <div className="foot-links">
+        <Link href={`/${locale}/partnership`} prefetch={false}>{tr("footer.partner")}</Link>
+        <Link href="/admin/login" lang="ko" prefetch={false}>{tr("footer.staff")}</Link>
+      </div>
     </footer>
   );
 }

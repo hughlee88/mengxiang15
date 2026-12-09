@@ -226,6 +226,10 @@ enum InquiryKind {
   LAND_REPORT
   /// 고객 "我要卖" 중고 판매 요청 → 운영자에게만 (자동 등록 없음; details = 상품 정보)
   SELL_REQUEST
+  /// 고객 "帮我找 / 구해 주세요" 상품 구해 주기 요청 → 운영자에게만 (details = 찾는 상품 정보; 사진은 sell_request_photos 재사용)
+  FIND_REQUEST
+  /// 제휴 문의 / 合作咨询 (footer link; 개인·업체) → 운영자에게만 (details = {sector}; 연락처는 wechatId / phone / email 컬럼)
+  PARTNERSHIP
 }
 
 enum InquiryStatus {
@@ -340,6 +344,7 @@ enum OrderKind {
 enum SalesCategory {
   LUXURY
   LIVING
+  BEAUTY
   SPECIAL
   TRAVEL
 }
@@ -410,6 +415,8 @@ enum PayoutStatus {
 enum ShopCategory {
   luxury
   living
+  /// 화장품·건강보조식품 (2026-12-09 사업자 결정) — 새 상품만 (cond = NEW)
+  beauty
   special
 }
 
@@ -907,6 +914,8 @@ model Inquiry {
   wechatId   String        @map("wechat_id")
   name       String
   phone      String?
+  /// e-mail (PARTNERSHIP contact; PII like wechatId / phone — detail view only, access logged)
+  email      String?
   /// 입주 희망일 (moveIn)
   checkIn    DateTime?     @map("check_in") @db.Date
   /// checkIn + stayDays (derived)
@@ -920,7 +929,7 @@ model Inquiry {
   overPeople Boolean       @default(false) @map("over_people")
   /// customer's message
   note       String        @default("")
-  /// kind-specific structured input: SELL_REQUEST {cat, cond, title, price, defect, desc}; TOUR {date}. Never PII.
+  /// kind-specific structured input: SELL_REQUEST {cat, cond, title, price, defect, desc}; FIND_REQUEST {cat, brand, title, qty, code, maxPrice, neededBy, pickup, link, notes}; PARTNERSHIP {sector}; TOUR {date}. Never PII.
   details    Json?
   /// staff-only memo (ADMIN / BROKER own / INTERPRETER assigned)
   staffMemo  String        @default("") @map("staff_memo")

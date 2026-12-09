@@ -308,9 +308,11 @@ d("W3 content — DB", () => {
     // SELL_REQUEST: ADMIN only, structured details, used → defect required
     expect(await code(svc.inq.submitInquiry({ ...base, wechatId: "wx_s1", kind: "SELL_REQUEST", sell: { cat: "living", cond: "USED", title: "电饭煲", price: 20000 } }, ctx))).toBe("DEFECT_REQUIRED");
     const shopCount = await db.shopItem.count();
-    const sell = await svc.inq.submitInquiry({ ...base, wechatId: "wx_s2", kind: "SELL_REQUEST", sell: { cat: "luxury", cond: "USED", title: "手表", price: 900000, defect: "表带磨损" } }, ctx);
+    // 2026-12-09: 내 물건 팔기 is 생활용품 only
+    expect(await code(svc.inq.submitInquiry({ ...base, wechatId: "wx_s3", kind: "SELL_REQUEST", sell: { cat: "luxury", cond: "USED", title: "手表", price: 900000, defect: "表带磨损" } }, ctx))).toBe("CATEGORY_NOT_ALLOWED");
+    const sell = await svc.inq.submitInquiry({ ...base, wechatId: "wx_s2", kind: "SELL_REQUEST", sell: { cat: "living", cond: "USED", title: "电饭煲", price: 20000, defect: "外壳有划痕" } }, ctx);
     const detail = await svc.inq.getInquiry(admin, sell.inquiry.id, "ip");
-    expect(detail.details).toMatchObject({ cat: "luxury", cond: "USED", title: "手表", price: 900000, defect: "表带磨损" });
+    expect(detail.details).toMatchObject({ cat: "living", cond: "USED", title: "电饭煲", price: 20000, defect: "外壳有划痕" });
     expect(await db.shopItem.count()).toBe(shopCount); // no automatic listing — the operator decides
     expect(sell.inquiry.target).toBeNull();
     expect(await db.notification.count({ where: { relatedId: sell.inquiry.id, template: "INQ_NEW_V1" } })).toBeGreaterThan(0);

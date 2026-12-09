@@ -5,7 +5,7 @@
  * Variables are written `#{name}` (Kakao syntax) and the payload keys are the same Korean names.
  * Payloads never contain customer personal data (WeChat ID, name, phone) — staff open the link (logged) to see it.
  */
-export const TEMPLATE_CODES = ["INQ_NEW_V1", "INQ_ASSIGNED_V1", "INQ_REMIND_V1", "CONTRACT_SUBMITTED_V1", "CONTRACT_REJECTED_V1", "INQ_COMMERCE_V1", "LISTING_IMPORT_REVIEW_V1"] as const;
+export const TEMPLATE_CODES = ["INQ_NEW_V1", "INQ_ASSIGNED_V1", "INQ_REMIND_V1", "CONTRACT_SUBMITTED_V1", "CONTRACT_REJECTED_V1", "INQ_COMMERCE_V1", "LISTING_IMPORT_REVIEW_V1", "FIND_REQUEST_V1", "PARTNERSHIP_V1"] as const;
 export type TemplateCode = (typeof TEMPLATE_CODES)[number];
 
 export interface TemplateDef {
@@ -155,6 +155,64 @@ export const TEMPLATES: Record<TemplateCode, TemplateDef> = {
 
 내용을 고친 뒤 다시 제출해 주세요.
 계약 내용 수정: #{링크}
+
+이 메일은 발신 전용입니다.`,
+  },
+  FIND_REQUEST_V1: {
+    vars: ["분류", "브랜드", "상품명", "수량", "최고가", "연락수단", "접수시각", "응답기한분", "링크"],
+    kakao: `[梦想15分钟] 구해 주세요 요청 접수
+
+고객이 상품을 구해 달라고 요청했습니다.
+
+- 분류: #{분류}
+- 브랜드: #{브랜드}
+- 상품명: #{상품명}
+- 수량: #{수량}
+- 최고 가격: #{최고가}
+- 남긴 연락처: #{연락수단}
+- 접수 시각: #{접수시각}
+
+접수 후 #{응답기한분}분 안에 고객에게 연락해 주세요.
+요청 내용 확인: #{링크}`,
+    emailSubject: "[梦想15分钟] 구해 주세요 요청 (#{분류} · #{상품명})",
+    emailText: `고객이 상품을 구해 달라고 요청했습니다.
+
+분류: #{분류}
+브랜드: #{브랜드}
+상품명: #{상품명}
+수량: #{수량}
+최고 가격: #{최고가}
+남긴 연락처: #{연락수단}
+접수 시각: #{접수시각}
+
+접수 후 #{응답기한분}분 안에 고객에게 연락해 주세요.
+요청 내용 확인: #{링크}
+
+이 메일은 발신 전용입니다.`,
+  },
+  PARTNERSHIP_V1: {
+    vars: ["부문", "연락수단", "사진", "접수시각", "응답기한분", "링크"],
+    kakao: `[梦想15分钟] 제휴 문의 접수
+
+플랫폼과의 제휴 문의가 접수되었습니다.
+
+- 부문: #{부문}
+- 남긴 연락처: #{연락수단}
+- 첨부 사진: #{사진}
+- 접수 시각: #{접수시각}
+
+접수 후 #{응답기한분}분 안에 확인해 주세요.
+문의 내용 확인: #{링크}`,
+    emailSubject: "[梦想15分钟] 제휴 문의 (#{부문})",
+    emailText: `플랫폼과의 제휴 문의가 접수되었습니다.
+
+부문: #{부문}
+남긴 연락처: #{연락수단}
+첨부 사진: #{사진}
+접수 시각: #{접수시각}
+
+접수 후 #{응답기한분}분 안에 확인해 주세요.
+문의 내용 확인: #{링크}
 
 이 메일은 발신 전용입니다.`,
   },

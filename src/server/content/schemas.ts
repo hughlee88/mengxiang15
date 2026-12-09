@@ -4,7 +4,7 @@
  */
 import { z } from "zod";
 import {
-  PARTNER_AREAS, PARTNER_CATEGORIES, TOUR_AREAS, TRAVEL_UNITS, extraKeysOf, type ContentType,
+  PARTNER_AREAS, PARTNER_CATEGORIES, SHOP_CATEGORY_KEYS, TOUR_AREAS, TRAVEL_UNITS, extraKeysOf, type ContentType, type ShopCategory,
 } from "@/lib/content-fields";
 import { zExternalLink, zMoney } from "../listings/validate";
 
@@ -49,7 +49,7 @@ const common = {
 };
 
 const shopFields = (type: ContentType = "SHOP_ITEM") => ({
-  cat: z.enum(["luxury", "living", "special"]),
+  cat: z.enum(SHOP_CATEGORY_KEYS as [ShopCategory, ...ShopCategory[]]),
   cond: z.enum(["NEW", "USED"]),
   price: zMoney,
   stock: z.number().int().min(0).max(100000),

@@ -8,11 +8,15 @@ import type { InquiryKind, InquiryStrings, InquiryTerms, TourLimits } from "./in
 import { SellPhotoPicker, type SellPhoto, type SellPhotoLimits } from "./SellPhotoPicker";
 import { clearResubmit, takeResubmit } from "./MyPageResubmit";
 import { consentVars, type PublicBusinessInfo } from "@/lib/business-info-view";
+import { PARTNERSHIP_LIMITS, PARTNERSHIP_MIN_CONTACTS, PARTNER_SECTOR_KEYS, isContactEmail, partnershipContactCount } from "@/lib/partnership";
+import { FIND_LIMITS, FIND_MIN_FILLED, FIND_PICKUP, findFilledCount, isContactPhone, normalizeFindLink, type FindCategory } from "@/lib/find-request";
 
 type Kind = InquiryKind;
 interface Candidate { id: string; code: string; name: string; photoUrl: string | null }
 interface Cfg { candidates: Candidate[]; mode: "NONE" | "AUTO" | "CHOICE"; consentVersion: string; stayDaysPerMonth: number; sellPhotos?: SellPhotoLimits }
-type Field = "wechatId" | "moveIn" | "stay" | "people" | "message" | "store" | "consent" | "date" | "sellTitle" | "sellPrice" | "sellDefect" | "sellPhotos";
+type Field =
+  | "wechatId" | "phone" | "moveIn" | "stay" | "people" | "message" | "store" | "consent" | "date" | "sellTitle" | "sellPrice" | "sellDefect" | "sellPhotos"
+  | "findBrand" | "findQty" | "findPrice" | "findLink" | "sector" | "email";
 
 /** same rule as the server (auth/service WECHAT_ID_RE) — the server re-checks */
 const WECHAT_RE = /^[A-Za-z0-9_\-.+@]{3,40}$/;
@@ -22,7 +26,7 @@ const tourOptions = (t?: TourLimits) => Array.from({ length: Math.max(t?.capacit
 
 const SUBMIT_KEY = {
   RENT: "inq.submit", ESTATE: "inq.submit", ASK: "inq.submitAsk", SHOP: "inq.submitShop", TOUR: "inq.submitTour", AD: "inq.submitAd",
-  LAND_REPORT: "inq.submitReport", SELL_REQUEST: "inq.submitSell",
+  LAND_REPORT: "inq.submitReport", SELL_REQUEST: "inq.submitSell", FIND_REQUEST: "inq.submitFind", PARTNERSHIP: "partner.submit",
 } as const satisfies Record<Kind, keyof InquiryStrings>;
 
 const fill = (tpl: string, v: Record<string, string | number>) => tpl.replace(/\{(\w+)\}/g, (m, k: string) => (k in v ? String(v[k]) : m));
@@ -47,13 +51,20 @@ async function getData<T>(path: string): Promise<T | null> {
  *  - store choice: shown only when the visitor scanned ≥ 2 stores (mode CHOICE), no default — the customer must pick
  *  - SHOP / AD / LAND_REPORT: targetId (content) or listingId (land) + optional message
  *  - TOUR (travel product): date (today or later) + people within minPeople … capacity
- *  - SELL_REQUEST (我要卖): category, condition, name, price, defect (required for used items), description, optional
- *    photos (≤ cfg.sellPhotos.maxPhotos, uploaded on pick → photoTokens; visible to platform staff only)
+ *  - SELL_REQUEST (我要卖, 生活用品 only since 2026-12-09): condition, name, price, defect (required for used items),
+ *    description, optional photos (≤ cfg.sellPhotos.maxPhotos, uploaded on pick → photoTokens; visible to platform staff only)
+ *  - FIND_REQUEST (帮我找, shopCat = luxury | living | beauty): WeChat ID or phone (at least one; no other kind relaxes the
+ *    WeChat rule), ≥ FIND_MIN_FILLED of brand / name / qty / code / photos / max price / needed by / pickup / link /
+ *    notes (src/lib/find-request.ts — same rule as the server)
+ *  - PARTNERSHIP (合作咨询, footer): sector, company / name, message (required), optional photos; ≥ 2 of phone / WeChat ID /
+ *    e-mail (src/lib/partnership.ts)
  */
 export function InquiryForm({
-  kind, listingId, targetId, locale, s, terms, tour, onClose, backHref,
+  kind, listingId, targetId, locale, s, terms, tour, onClose, backHref, shopCat,
 }: {
   kind: Kind;
+  /** FIND_REQUEST: the shop section (sent as find.cat) */
+  shopCat?: FindCategory;
   listingId?: string;
   /** SHOP → shop item id · TOUR → travel product id · AD → partner id */
   targetId?: string;
@@ -79,7 +90,10 @@ export function InquiryForm({
   const [people, setPeople] = useState(String(kind === "TOUR" && tour?.minPeople ? tour.minPeople : 1));
   const [message, setMessage] = useState("");
   const [date, setDate] = useState("");
-  const [sell, setSell] = useState({ cat: "living", cond: "USED", title: "", price: "", defect: "", desc: "" });
+  const [sell, setSell] = useState({ cond: "USED", title: "", price: "", defect: "", desc: "" });
+  const [sector, setSector] = useState("");
+  const [email, setEmail] = useState("");
+  const [find, setFind] = useState({ brand: "", title: "", qty: "", code: "", maxPrice: "", neededBy: "", pickup: "", link: "", notes: "" });
   const [photos, setPhotos] = useState<SellPhoto[]>([]);
   const [storeId, setStoreId] = useState<string | null>(null);
   const [consent, setConsent] = useState(false);
@@ -88,12 +102,14 @@ export function InquiryForm({
   const [ackOver, setAckOver] = useState(false);
   const [err, setErr] = useState<{ text: string; field?: Field } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState<{ duplicate: boolean; wechat: string } | null>(null);
+  const [done, setDone] = useState<{ duplicate: boolean; wechat: string; phone: string } | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const popOk = useRef<HTMLButtonElement>(null);
   const rent = kind === "RENT";
   const isTour = kind === "TOUR";
   const isSell = kind === "SELL_REQUEST";
+  const isFind = kind === "FIND_REQUEST";
+  const isPartner = kind === "PARTNERSHIP";
   const minP = tour?.minPeople ?? null;
   const capP = tour?.capacity ?? null;
   const cvars = consentVars(biz, { company: s["inq.consentCompanyFallback"], privacyOfficer: s["inq.consentOfficerFallback"] });
@@ -159,6 +175,11 @@ export function InquiryForm({
   const stayNum = /^\d{1,4}$/.test(stay.trim()) ? Number(stay.trim()) : null;
   const stayDays = stayNum === null ? null : stayUnit === "months" ? stayNum * dpm : stayNum;
   const over = rent && maxPeople !== null && maxPeople > 0 && Number(people) > maxPeople;
+  const findQty = /^\d{1,3}$/.test(find.qty) ? Number(find.qty) : null;
+  const findPrice = /^\d{1,10}$/.test(find.maxPrice) ? Number(find.maxPrice) : null;
+  const findFilled = isFind
+    ? findFilledCount({ ...find, qty: find.qty ? 1 : null, maxPrice: find.maxPrice ? 1 : null, pickup: find.pickup || null }, photos.length)
+    : 0;
 
   function fail(text: string, field?: Field) {
     setErr({ text, field });
@@ -186,8 +207,19 @@ export function InquiryForm({
     if (busy || !cfg) return;
     setErr(null);
     const wid = wechatId.trim();
-    if (!wid) return fail(s["inq.err.WECHAT_REQUIRED"], "wechatId");
-    if (!WECHAT_RE.test(wid)) return fail(s["err.WECHAT_ID_FORMAT"] + " " + s["auth.wechatIdHint"], "wechatId");
+    const ph = phone.trim();
+    const em = email.trim();
+    if (isPartner) {
+      if (!sector) return fail(s["inq.err.SECTOR_REQUIRED"], "sector");
+      if (!message.trim()) return fail(s["inq.err.MESSAGE_REQUIRED"], "message");
+      if (partnershipContactCount({ phone: ph, wechatId: wid, email: em }) < PARTNERSHIP_MIN_CONTACTS) return fail(s["inq.err.CONTACTS_TOO_FEW"], ph ? (wid ? "email" : "wechatId") : "phone");
+      if (em && !isContactEmail(em)) return fail(s["inq.err.EMAIL_FORMAT"], "email");
+      if (ph && !isContactPhone(ph)) return fail(s["inq.err.PHONE_FORMAT"], "phone");
+      if (photos.some((p) => p.status === "uploading")) return fail(s["inq.err.PHOTO_UPLOADING"], "sellPhotos");
+      if (photos.some((p) => p.status === "error")) return fail(s["inq.err.PHOTO_FAILED"], "sellPhotos");
+    } else if (!isFind && !wid) return fail(s["inq.err.WECHAT_REQUIRED"], "wechatId");
+    // 帮我找: the item fields come first on screen, so they are checked first; contact right after them (below)
+    if (!isFind && wid && !WECHAT_RE.test(wid)) return fail(s["err.WECHAT_ID_FORMAT"] + " " + s["auth.wechatIdHint"], "wechatId");
     if (rent) {
       if (!moveIn) return fail(s["inq.err.MOVE_IN_REQUIRED"], "moveIn");
       if (moveIn < todayKst()) return fail(s["inq.err.MOVE_IN_INVALID"], "moveIn");
@@ -214,16 +246,30 @@ export function InquiryForm({
       if (photos.some((p) => p.status === "uploading")) return fail(s["inq.err.PHOTO_UPLOADING"], "sellPhotos");
       if (photos.some((p) => p.status === "error")) return fail(s["inq.err.PHOTO_FAILED"], "sellPhotos");
     }
+    let findLink: string | null = null;
+    if (isFind) {
+      if (find.qty && (findQty === null || findQty < 1)) return fail(s["inq.err.FIND_QTY"], "findQty");
+      if (find.maxPrice && (findPrice === null || findPrice < 1)) return fail(s["inq.err.FIND_PRICE"], "findPrice");
+      const l = normalizeFindLink(find.link);
+      if (!l.ok) return fail(s["inq.err.FIND_LINK_INVALID"], "findLink");
+      findLink = l.value;
+      if (photos.some((p) => p.status === "uploading")) return fail(s["inq.err.PHOTO_UPLOADING"], "sellPhotos");
+      if (photos.some((p) => p.status === "error")) return fail(s["inq.err.PHOTO_FAILED"], "sellPhotos");
+      if (findFilled < FIND_MIN_FILLED) return fail(fill(s["inq.err.FIND_TOO_FEW"], { min: FIND_MIN_FILLED }), "findBrand");
+      if (!wid && !ph) return fail(s["inq.err.CONTACT_REQUIRED"], "wechatId");
+      if (wid && !WECHAT_RE.test(wid)) return fail(s["err.WECHAT_ID_FORMAT"] + " " + s["auth.wechatIdHint"], "wechatId");
+      if (ph && !isContactPhone(ph)) return fail(s["inq.err.PHONE_FORMAT"], "phone");
+    }
     if (kind === "ASK" && !message.trim()) return fail(s["inq.err.MESSAGE_REQUIRED"], "message");
     if (cfg.mode === "CHOICE" && !storeId) return fail(s["inq.err.STORE_CHOICE_REQUIRED"], "store");
     if (!consent) return fail(s["inq.err.CONSENT_REQUIRED"], "consent");
 
     const body: Record<string, unknown> = {
       kind,
-      wechatId: wid,
+      wechatId: wid || null,
       name: name.trim() || null,
-      phone: phone.trim() || null,
-      message: message.trim() || null,
+      phone: ph || null,
+      message: isFind ? null : message.trim() || null,
       lang: locale,
       consent: true,
       consentVersion: cfg.consentVersion || null,
@@ -237,10 +283,19 @@ export function InquiryForm({
     }
     if (isSell)
       body.sell = {
-        cat: sell.cat, cond: sell.cond, title: sell.title.trim(), price: Number(sell.price.trim()),
+        cat: "living", cond: sell.cond, title: sell.title.trim(), price: Number(sell.price.trim()),
         defect: sell.defect.trim() || null, desc: sell.desc.trim() || null,
       };
-    if (isSell && photos.length) body.photoTokens = photos.map((p) => p.token).filter((t): t is string => !!t);
+    if (isFind)
+      body.find = {
+        cat: shopCat ?? "living", brand: find.brand.trim() || null, title: find.title.trim() || null, qty: findQty, code: find.code.trim() || null,
+        maxPrice: findPrice, neededBy: find.neededBy.trim() || null, pickup: find.pickup || null, link: findLink, notes: find.notes.trim() || null,
+      };
+    if (isPartner) {
+      body.partnership = { sector };
+      body.email = em || null;
+    }
+    if ((isSell || isFind || isPartner) && photos.length) body.photoTokens = photos.map((p) => p.token).filter((t): t is string => !!t);
     if (rent) {
       body.moveIn = moveIn;
       body[stayUnit === "months" ? "stayMonths" : "stayDays"] = stayNum;
@@ -257,7 +312,7 @@ export function InquiryForm({
     const j = (await r.json().catch(() => null)) as { data?: { duplicate: boolean }; error?: { code: string; details?: Record<string, unknown> } } | null;
     setBusy(false);
     if (r.ok && j?.data) {
-      setDone({ duplicate: j.data.duplicate, wechat: wid });
+      setDone({ duplicate: j.data.duplicate, wechat: wid, phone: ph });
       return;
     }
     await onError(r.status, j?.error?.code ?? "UNKNOWN", j?.error?.details ?? {});
@@ -299,6 +354,25 @@ export function InquiryForm({
         return fail(s["inq.err.MESSAGE_REQUIRED"], "message");
       case "WECHAT_ID_FORMAT":
         return fail(s["err.WECHAT_ID_FORMAT"] + " " + s["auth.wechatIdHint"], "wechatId");
+      case "WECHAT_REQUIRED":
+        return fail(s["inq.err.WECHAT_REQUIRED"], "wechatId");
+      case "CONTACT_REQUIRED":
+        return fail(s["inq.err.CONTACT_REQUIRED"], "wechatId");
+      case "PHONE_FORMAT":
+        return fail(s["inq.err.PHONE_FORMAT"], "phone");
+      case "FIND_TOO_FEW":
+      case "FIND_REQUIRED":
+        return fail(fill(s["inq.err.FIND_TOO_FEW"], { min: Number(d.min ?? FIND_MIN_FILLED) }), "findBrand");
+      case "CONTACTS_TOO_FEW":
+        return fail(s["inq.err.CONTACTS_TOO_FEW"], "phone");
+      case "EMAIL_FORMAT":
+        return fail(s["inq.err.EMAIL_FORMAT"], "email");
+      case "SECTOR_REQUIRED":
+        return fail(s["inq.err.SECTOR_REQUIRED"], "sector");
+      case "FIND_LINK_INVALID":
+        return fail(s["inq.err.FIND_LINK_INVALID"], "findLink");
+      case "CATEGORY_NOT_ALLOWED":
+        return fail(s["inq.err.CATEGORY_NOT_ALLOWED"]);
       case "LISTING_NOT_FOUND":
       case "LISTING_REQUIRED":
         return fail(s["inq.err.LISTING_NOT_FOUND"]);
@@ -344,7 +418,7 @@ export function InquiryForm({
       <div className="inq-done" role="status">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
         <h2>{s["inq.done.title"]}</h2>
-        <p>{fill(s["inq.done.body"], { wechat: done.wechat })}</p>
+        <p>{isPartner ? s["inq.done.bodyPartner"] : done.wechat ? fill(s["inq.done.body"], { wechat: done.wechat }) : fill(s["inq.done.bodyPhone"], { phone: done.phone })}</p>
         {done.duplicate && <p className="fine">{s["inq.done.duplicate"]}</p>}
         {kind === "RENT" || kind === "ESTATE" || !backHref ? (
           <Link className="go alt" href={backHref ?? `/${locale}`}>{s["inq.done.more"]}</Link>
@@ -363,25 +437,166 @@ export function InquiryForm({
   const minHint = minDays ? fillCount(s, "inq.stayMin", { months: minMonths!, days: minDays }) : null;
   const stayShort = rent && minDays !== null && stayDays !== null && stayDays < minDays;
 
+  const wechatInput = (
+    <input
+      data-field="wechatId" name="wechatId" value={wechatId} onChange={(e) => setWechatId(e.target.value)} placeholder={s["inq.wechatIdPh"]}
+      autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={40} required={!isFind && !isPartner} aria-invalid={inv("wechatId")}
+    />
+  );
+  const nameInput = <input name="name" value={name} onChange={(e) => setName(e.target.value)} maxLength={40} autoComplete="name" />;
+  const findTxt = (k: "brand" | "title" | "code" | "neededBy" | "link" | "notes") => ({
+    name: `find-${k}`, value: find[k], onChange: (e: { target: { value: string } }) => setFind((f) => ({ ...f, [k]: e.target.value })),
+  });
+  const findShort = findFilled < FIND_MIN_FILLED;
+
   return (
     <form ref={formRef} className="f inq" onSubmit={submit} noValidate aria-busy={!cfg || busy}>
-      <label>
-        <span>{s["inq.wechatId"]} {req}</span>
-        <input
-          data-field="wechatId" name="wechatId" value={wechatId} onChange={(e) => setWechatId(e.target.value)} placeholder={s["inq.wechatIdPh"]}
-          autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={40} required aria-invalid={inv("wechatId")}
-        />
-      </label>
-      <div className="two">
-        <label>
-          {s["inq.name"]}
-          <input name="name" value={name} onChange={(e) => setName(e.target.value)} maxLength={40} autoComplete="name" />
-        </label>
-        <label>
-          {s["inq.phone"]}
-          <input name="phone" type="tel" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={30} autoComplete="tel" />
-        </label>
-      </div>
+      {isPartner ? (
+        <>
+          <label>
+            <span>{s["partner.sector"]} {req}</span>
+            <select data-field="sector" name="sector" value={sector} onChange={(e) => setSector(e.target.value)} required aria-invalid={inv("sector")}>
+              <option value="">{s["partner.sectorPh"]}</option>
+              {PARTNER_SECTOR_KEYS.map((k) => <option key={k} value={k}>{s[`partner.sector.${k}`]}</option>)}
+            </select>
+          </label>
+          <label>
+            {s["partner.name"]}
+            <input name="name" value={name} onChange={(e) => setName(e.target.value)} maxLength={PARTNERSHIP_LIMITS.name} autoComplete="organization" />
+          </label>
+          <label>
+            <span>{s["partner.message"]} {req}</span>
+            <textarea
+              data-field="message" name="message" rows={5} maxLength={PARTNERSHIP_LIMITS.message} value={message} onChange={(e) => setMessage(e.target.value)}
+              placeholder={s["partner.messagePh"]} required aria-invalid={inv("message")}
+            />
+          </label>
+          {cfg?.sellPhotos && <SellPhotoPicker s={s} legend={s["partner.photos"]} limits={cfg.sellPhotos} photos={photos} setPhotos={setPhotos} invalid={inv("sellPhotos")} />}
+          <fieldset className="fs" aria-describedby="partner-contact-hint">
+            <legend>{s["partner.contact"]} {req}</legend>
+            <span id="partner-contact-hint" className={err?.field && ["phone", "wechatId", "email"].includes(err.field) ? "fine bad" : "fine"}>{s["partner.contactHint"]}</span>
+            <label>
+              {s["find.phone"]}
+              <input
+                data-field="phone" name="phone" type="tel" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={30}
+                autoComplete="tel" placeholder={s["find.phonePh"]} aria-invalid={inv("phone")}
+              />
+            </label>
+            <label>
+              {s["inq.wechatId"]}
+              {wechatInput}
+            </label>
+            <label>
+              {s["partner.email"]}
+              <input
+                data-field="email" name="email" type="email" inputMode="email" value={email} onChange={(e) => setEmail(e.target.value)} maxLength={PARTNERSHIP_LIMITS.email}
+                autoComplete="email" autoCapitalize="none" spellCheck={false} placeholder={s["partner.emailPh"]} aria-invalid={inv("email")}
+              />
+            </label>
+          </fieldset>
+        </>
+      ) : isFind ? (
+        <>
+          <p className="fine" style={{ margin: 0 }}>{fill(s["find.intro"], { min: FIND_MIN_FILLED })}</p>
+          <fieldset className="fs" aria-describedby="find-filled">
+            <legend>{s["find.section"]}</legend>
+            <span id="find-filled" className={findShort && err?.field === "findBrand" ? "fine bad" : "fine"} aria-live="polite">
+              {fill(s["find.filled"], { n: findFilled, min: FIND_MIN_FILLED })}
+            </span>
+            <div className="two">
+              <label>
+                {s["find.brand"]}
+                <input data-field="findBrand" {...findTxt("brand")} maxLength={FIND_LIMITS.brand} placeholder={s["find.brandPh"]} aria-invalid={inv("findBrand")} />
+              </label>
+              <label>
+                {s["find.title"]}
+                <input {...findTxt("title")} maxLength={FIND_LIMITS.title} placeholder={s["find.titlePh"]} />
+              </label>
+            </div>
+            <div className="two">
+              <label>
+                {s["find.qty"]}
+                <input
+                  data-field="findQty" name="find-qty" inputMode="numeric" pattern="\d*" maxLength={3} placeholder="1" value={find.qty}
+                  onChange={(e) => setFind((f) => ({ ...f, qty: e.target.value.replace(/\D/g, "").slice(0, 3) }))} aria-invalid={inv("findQty")}
+                />
+              </label>
+              <label>
+                {s["find.code"]}
+                <input {...findTxt("code")} maxLength={FIND_LIMITS.code} placeholder={s["find.codePh"]} autoCapitalize="characters" spellCheck={false} />
+              </label>
+            </div>
+            {cfg?.sellPhotos && <SellPhotoPicker s={s} limits={cfg.sellPhotos} photos={photos} setPhotos={setPhotos} invalid={inv("sellPhotos")} />}
+            <label>
+              {s["find.maxPrice"]}
+              <input
+                data-field="findPrice" name="find-maxPrice" inputMode="numeric" pattern="\d*" maxLength={10} placeholder="300000" value={find.maxPrice}
+                onChange={(e) => setFind((f) => ({ ...f, maxPrice: e.target.value.replace(/\D/g, "").slice(0, 10) }))} aria-invalid={inv("findPrice")}
+              />
+            </label>
+            <div className="two">
+              <label>
+                {s["find.neededBy"]}
+                <input {...findTxt("neededBy")} maxLength={FIND_LIMITS.neededBy} placeholder={s["find.neededByPh"]} />
+              </label>
+              <label>
+                {s["find.pickup"]}
+                <select name="find-pickup" value={find.pickup} onChange={(e) => setFind((f) => ({ ...f, pickup: e.target.value }))}>
+                  <option value="">{s["find.pickup.none"]}</option>
+                  {FIND_PICKUP.map((p) => <option key={p} value={p}>{s[`find.pickup.${p}`]}</option>)}
+                </select>
+              </label>
+            </div>
+            <label>
+              {s["find.link"]}
+              <input
+                data-field="findLink" {...findTxt("link")} type="url" inputMode="url" maxLength={2000} placeholder={s["find.linkPh"]}
+                autoCapitalize="none" spellCheck={false} aria-invalid={inv("findLink")}
+              />
+            </label>
+            <label>
+              {s["find.notes"]}
+              <textarea {...findTxt("notes")} rows={2} maxLength={FIND_LIMITS.notes} placeholder={s["find.notesPh"]} />
+            </label>
+          </fieldset>
+          <fieldset className="fs" aria-describedby="find-contact-hint">
+            <legend>{s["find.contact"]} {req}</legend>
+            <span id="find-contact-hint" className={err?.field === "wechatId" && !wechatId.trim() && !phone.trim() ? "fine bad" : "fine"}>{s["find.contactHint"]}</span>
+            <label>
+              {s["inq.wechatId"]}
+              {wechatInput}
+            </label>
+            <label>
+              {s["find.phone"]}
+              <input
+                data-field="phone" name="phone" type="tel" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={30}
+                autoComplete="tel" placeholder={s["find.phonePh"]} aria-invalid={inv("phone")}
+              />
+            </label>
+            <label>
+              {s["inq.name"]}
+              {nameInput}
+            </label>
+          </fieldset>
+        </>
+      ) : (
+        <>
+          <label>
+            <span>{s["inq.wechatId"]} {req}</span>
+            {wechatInput}
+          </label>
+          <div className="two">
+            <label>
+              {s["inq.name"]}
+              {nameInput}
+            </label>
+            <label>
+              {s["inq.phone"]}
+              <input name="phone" type="tel" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={30} autoComplete="tel" />
+            </label>
+          </div>
+        </>
+      )}
 
       {rent && (
         <>
@@ -439,13 +654,11 @@ export function InquiryForm({
         <>
           <p className="fine" style={{ margin: 0 }}>{s["sell.intro"]}</p>
           <div className="two">
-            <label>
+            {/* 2026-12-09: 내 물건 팔기 is 생활용품 only — the category is fixed (the server refuses others) */}
+            <div className="lbl">
               {s["sell.cat"]}
-              <select name="sellCat" value={sell.cat} onChange={(e) => setSell({ ...sell, cat: e.target.value })}>
-                <option value="living">{s["shop.cat.living"]}</option>
-                <option value="luxury">{s["shop.cat.luxury"]}</option>
-              </select>
-            </label>
+              <output name="sellCat" className="fixed">{s["shop.cat.living"]}</output>
+            </div>
             <label>
               {s["sell.cond"]}
               <select name="sellCond" value={sell.cond} onChange={(e) => setSell({ ...sell, cond: e.target.value })}>
@@ -454,7 +667,6 @@ export function InquiryForm({
               </select>
             </label>
           </div>
-          {sell.cat === "luxury" && <p className="fine" style={{ margin: 0 }}>{s["sell.luxuryNote"]}</p>}
           <label>
             <span>{s["sell.itemTitle"]} {req}</span>
             <input data-field="sellTitle" name="sellTitle" maxLength={40} value={sell.title} onChange={(e) => setSell({ ...sell, title: e.target.value })} aria-invalid={inv("sellTitle")} />
@@ -478,13 +690,15 @@ export function InquiryForm({
         </>
       )}
 
-      <label>
-        <span>{kind === "ASK" ? <>{s["inq.messageAsk"]} {req}</> : s["inq.message"]}</span>
-        <textarea
-          data-field="message" name="message" rows={kind === "ASK" ? 5 : 3} maxLength={1000} value={message} onChange={(e) => setMessage(e.target.value)}
-          placeholder={kind === "ASK" ? s["inq.messageAskPh"] : undefined} aria-invalid={inv("message")}
-        />
-      </label>
+      {!isFind && !isPartner && (
+        <label>
+          <span>{kind === "ASK" ? <>{s["inq.messageAsk"]} {req}</> : s["inq.message"]}</span>
+          <textarea
+            data-field="message" name="message" rows={kind === "ASK" ? 5 : 3} maxLength={1000} value={message} onChange={(e) => setMessage(e.target.value)}
+            placeholder={kind === "ASK" ? s["inq.messageAskPh"] : undefined} aria-invalid={inv("message")}
+          />
+        </label>
+      )}
 
       {cfg?.mode === "CHOICE" && (
         <fieldset className="fs" aria-describedby="inq-store-hint">
@@ -513,12 +727,12 @@ export function InquiryForm({
       <div className="consent">
         <label className="chk">
           <input data-field="consent" type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} aria-invalid={inv("consent")} aria-describedby="inq-consent-ver" />
-          <span>{fill(s["inq.consent"], cvars)} {req}</span>
+          <span>{fill(s[isFind ? "inq.consentFind" : isPartner ? "inq.consentPartner" : "inq.consent"], cvars)} {req}</span>
         </label>
         <button type="button" className="lnk" aria-expanded={consentOpen} aria-controls="inq-consent-full" onClick={() => setConsentOpen((v) => !v)}>
           {consentOpen ? s["inq.consentLess"] : s["inq.consentMore"]}
         </button>
-        {consentOpen && <div id="inq-consent-full" className="cfull">{fill(s["inq.consentFull"], cvars)}</div>}
+        {consentOpen && <div id="inq-consent-full" className="cfull">{fill(s[isFind ? "inq.consentFindFull" : isPartner ? "inq.consentPartnerFull" : "inq.consentFull"], cvars)}</div>}
         {cfg?.consentVersion ? <span id="inq-consent-ver" className="fine" translate="no">{fill(s["inq.consentVersion"], { v: cfg.consentVersion })}</span> : null}
       </div>
 
