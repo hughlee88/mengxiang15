@@ -37,9 +37,6 @@ export interface FindFields {
   notes?: string | null;
 }
 
-/** keys counted for the "≥ 2 fields" rule, plus "photos" */
-export const FIND_COUNTED = ["brand", "title", "qty", "code", "photos", "maxPrice", "neededBy", "pickup", "link", "notes"] as const;
-
 const has = (v: string | null | undefined) => typeof v === "string" && v.trim().length > 0;
 
 /** how many item fields are filled (photos = one field when ≥ 1 photo) */

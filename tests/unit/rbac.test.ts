@@ -78,7 +78,11 @@ describe("ownership", () => {
     expect(canAccessInquiry(store, { ...inq, storeId: "st2" })).toBe(false);
     expect(canAccessInquiry(broker, { ...inq, officeId: "o2" })).toBe(false);
     expect(canAccessInquiry(customer, { ...inq, userId: null })).toBe(false);
-    expect(inquiryScope(interp)).toEqual({ interpreterId: "i" });
+    expect(inquiryScope(interp)).toEqual({ interpreterId: "i", kind: { notIn: ["FIND_REQUEST", "PARTNERSHIP"] } });
+    // ADMIN-only kinds stay hidden even if one was (wrongly) assigned
+    expect(canAccessInquiry(interp, { ...inq, kind: "FIND_REQUEST" })).toBe(false);
+    expect(canAccessInquiry(interp, { ...inq, kind: "PARTNERSHIP" })).toBe(false);
+    expect(canAccessInquiry(interp, { ...inq, kind: "RENT" })).toBe(true);
     expect(inquiryScope(store)).toEqual({ storeId: "st1" });
   });
   it("stores and offices", () => {

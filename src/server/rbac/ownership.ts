@@ -83,7 +83,7 @@ export function canAccessInquiry(actor: Actor, inq: InquiryOwnership): boolean {
     case "BROKER":
       return !!actor.officeId && inq.officeId === actor.officeId;
     case "INTERPRETER":
-      return inq.interpreterId === actor.id;
+      return inq.interpreterId === actor.id && inq.kind !== "FIND_REQUEST" && inq.kind !== "PARTNERSHIP";
     case "STORE":
       return !!actor.storeId && inq.storeId === actor.storeId;
     case "AGENCY":
@@ -103,7 +103,8 @@ export function inquiryScope(actor: Actor): Record<string, unknown> {
     case "BROKER":
       return { officeId: actor.officeId ?? "__none__" };
     case "INTERPRETER":
-      return { interpreterId: actor.id };
+      // 구해 주세요 / 제휴 문의 are ADMIN-only (inquiries/service ADMIN_ONLY_KINDS) — excluded even if mis-assigned
+      return { interpreterId: actor.id, kind: { notIn: ["FIND_REQUEST", "PARTNERSHIP"] } };
     case "STORE":
       return { storeId: actor.storeId ?? "__none__" };
     case "AGENCY":
@@ -126,10 +127,6 @@ export function canAccessStore(actor: Actor, storeId: string): boolean {
   if (actor.role === "ADMIN") return true;
   if (actor.role === "STORE") return !!actor.storeId && actor.storeId === storeId;
   return false;
-}
-
-export function assertStoreAccess(actor: Actor, storeId: string) {
-  if (!canAccessStore(actor, storeId)) throw forbidden();
 }
 
 export function canAccessOffice(actor: Actor, officeId: string, mode: AccessMode): boolean {

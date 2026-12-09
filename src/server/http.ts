@@ -6,7 +6,7 @@ import { getSessionUser } from "./auth/session";
 import { can, type Action } from "./rbac/permissions";
 import { Prisma } from "./db";
 
-export { ApiError, unauthorized, forbidden, notFound, badRequest, conflict } from "./errors";
+export { ApiError, unauthorized, forbidden, notFound, badRequest } from "./errors";
 import { ApiError, unauthorized, forbidden, badRequest } from "./errors";
 
 /** JSON.stringify replacer: BigInt must be converted explicitly by serializers; this is a safety net. */
@@ -112,7 +112,9 @@ function wrap<P extends Record<string, string>>(
         if (e.code === "P2025") return errorResponse(new ApiError(404, "NOT_FOUND", "찾을 수 없습니다."));
         if (e.code === "P2034") return errorResponse(new ApiError(409, "RETRY", "동시에 처리된 요청이 있습니다. 다시 시도하세요."));
       }
-      console.error("[api] unhandled", req.method, req.nextUrl.pathname, e);
+      // Prisma validation errors print the query arguments (which can hold customer data) — log only their type.
+      const detail = e instanceof Prisma.PrismaClientValidationError ? e.name : e instanceof Error ? (e.stack ?? `${e.name}: ${e.message}`) : String(e);
+      console.error("[api] unhandled", req.method, req.nextUrl.pathname, detail);
       return errorResponse(new ApiError(500, "INTERNAL", "서버 오류가 발생했습니다."));
     }
   };

@@ -21,6 +21,21 @@ export function normalizeWechatId(w: string): string {
 
 export const WECHAT_ID_RE = /^[A-Za-z0-9_\-.+@]{3,40}$/;
 
+/**
+ * Counts one failed attempt atomically in the DB (parallel guesses from several IPs cannot overwrite each other's
+ * count) and locks the account once the count reaches the limit.
+ */
+async function recordFailure(userId: string): Promise<{ lockedUntil: Date | null }> {
+  const db = getDb();
+  const { failedAttempts } = await db.user.update({
+    where: { id: userId }, data: { failedAttempts: { increment: 1 } }, select: { failedAttempts: true },
+  });
+  const next = afterFailure(failedAttempts - 1);
+  if (!next.lockedUntil) return { lockedUntil: null };
+  await db.user.updateMany({ where: { id: userId, failedAttempts: { gte: failedAttempts } }, data: next });
+  return { lockedUntil: next.lockedUntil };
+}
+
 async function attempt(user: User | null, secret: string, kind: "password" | "pin", ip: string, ua: string | null) {
   const db = getDb();
   const h = user ? (kind === "password" ? user.passwordHash : user.pinHash) : null;
@@ -31,8 +46,7 @@ async function attempt(user: User | null, secret: string, kind: "password" | "pi
   if (isLocked(user.lockedUntil)) throw LOCKED(user.lockedUntil!);
   const ok = await verifySecret(h, secret);
   if (!ok) {
-    const next = afterFailure(user.failedAttempts);
-    await db.user.update({ where: { id: user.id }, data: next });
+    const next = await recordFailure(user.id);
     await writeAudit(db, { actor: { id: user.id, role: user.role }, action: "auth.login_failed", targetType: "user", targetId: user.id, ip, after: { locked: !!next.lockedUntil } });
     if (next.lockedUntil) throw LOCKED(next.lockedUntil);
     throw INVALID();
@@ -87,8 +101,7 @@ export async function changeOwnPassword(me: SessionUser, body: unknown, ip: stri
     throw new ApiError(400, "NO_PASSWORD", "이 계정은 비밀번호를 쓰지 않습니다.");
   if (isLocked(user.lockedUntil)) throw LOCKED(user.lockedUntil!);
   if (!input.currentPassword || !(await verifySecret(user.passwordHash, input.currentPassword))) {
-    const next = afterFailure(user.failedAttempts);
-    await db.user.update({ where: { id: user.id }, data: next });
+    const next = await recordFailure(user.id);
     await writeAudit(db, { actor: { id: user.id, role: user.role }, action: "auth.password_change_failed", targetType: "user", targetId: user.id, ip, after: { locked: !!next.lockedUntil } });
     if (next.lockedUntil) throw LOCKED(next.lockedUntil);
     throw new ApiError(400, "WRONG_CURRENT_PASSWORD", "지금 비밀번호가 맞지 않습니다.");

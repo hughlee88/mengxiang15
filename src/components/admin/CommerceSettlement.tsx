@@ -406,8 +406,8 @@ function CommerceSummary() {
                   <td className="money nw">{won(r.supplierNet)}</td>
                   <td className="money nw">{won(r.revenue.purchaseCost)}{r.revenue.costMissing.orders ? <div className="fine">매입가 미입력 {r.revenue.costMissing.orders}건</div> : null}</td>
                   <td className="money nw">
-                    {won(r.revenue.sellerItemFees + r.revenue.platformItemMargin)}
-                    <div className="fine">수수료 {won(r.revenue.sellerItemFees)} · 매출이익 {won(r.revenue.platformItemMargin)}</div>
+                    {won(r.revenue.sellerItemFees + r.revenue.platformItemMargin + r.revenue.travelCommission)}
+                    <div className="fine">수수료 {won(r.revenue.sellerItemFees)} · 매출이익 {won(r.revenue.platformItemMargin)}{r.revenue.travelCommission ? ` · 여행사 예약 ${won(r.revenue.travelCommission)}` : ""}</div>
                     {r.platformVat ? <div className="fine">부가세 {won(r.platformVat)}</div> : null}
                   </td>
                   {isMonth && <td className="money nw">{won(("adFees" in r ? r.adFees : 0) as number)}</td>}
@@ -431,7 +431,8 @@ function RevenueBox({ r, month }: { r: Revenue; month: string }) {
       <div className="tblwrap">
         <table className="tbl">
           <tbody>
-            <tr><th scope="row">판매자·여행사 상품 수수료</th><td className="money nw">{won(r.sellerItemFees)}</td><td className="fine">부가세 별도</td></tr>
+            <tr><th scope="row">판매자 상품 수수료</th><td className="money nw">{won(r.sellerItemFees)}</td><td className="fine">부가세 별도 (12월 9일 이전에 받은 여행 상품 주문 포함)</td></tr>
+            <tr><th scope="row">여행사 예약 수수료</th><td className="money nw">{won(r.travelCommission)}</td><td className="fine">부가세 별도 · 이용 완료·노쇼는 이용일, 취소는 취소일이 속한 달 ({r.travelBookings}건) · 받을 돈 기준 — 실제 입금은 「여행 예약 실적」에서 확인</td></tr>
             <tr>
               <th scope="row">플랫폼 매입 상품 매출이익</th>
               <td className="money nw" style={r.platformItemMargin < 0 ? { color: "var(--errInk)" } : undefined}>{won(r.platformItemMargin)}</td>

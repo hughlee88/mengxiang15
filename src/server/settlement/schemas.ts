@@ -128,7 +128,6 @@ export const feeRuleDeriveSchema = z
       .refine((o) => Object.keys(o).length > 0, "변경할 항목이 없습니다"),
   })
   .strict();
-export type FeeRuleDeriveBody = z.infer<typeof feeRuleDeriveSchema>;
 
 // ── commerce split rows (products & templates) ──
 const rowBase = { partyTypeId: zId, accountKind: z.enum(values(AccountKind)).nullish(), accountId: zId.nullish() };

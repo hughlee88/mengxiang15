@@ -88,11 +88,6 @@ export function addMonths(ym: string, n: number) {
   const d = new Date(Date.UTC(y, m - 1 + n, 1));
   return d.toISOString().slice(0, 7);
 }
-/** last calendar day of YYYY-MM as YYYY-MM-DD */
-export function monthEnd(ym: string) {
-  const [y, m] = ym.split("-").map(Number) as [number, number];
-  return `${ym}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, "0")}`;
-}
 /** won input: digits only → number | null */
 export function parseWon(v: string): number | null {
   const s = v.replace(/[,\s₩원]/g, "");

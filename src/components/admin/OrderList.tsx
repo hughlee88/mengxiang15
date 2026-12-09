@@ -9,7 +9,6 @@ import { fmtDateTime } from "./labels";
 import { CATEGORY_KO, ORDER_KIND_KO, ORDER_STATUS_BD, ORDER_STATUS_KO, SELLER_TYPE_KO, won } from "./OrderLabels";
 
 type ListRes = Awaited<ReturnType<typeof listOrders>>;
-export type OrderRow = ListRes["items"][number];
 interface StoreOpt { id: string; code: string; name: string }
 
 interface Filters {

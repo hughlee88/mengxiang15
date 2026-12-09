@@ -23,8 +23,6 @@ export function resolverHasNoAccount(r: PartyResolver): boolean {
   return RESOLVER_ACCOUNT_KIND[r] === null;
 }
 
-export const ACCOUNT_KINDS = Object.values(AccountKind) as AccountKind[];
-
 type AccountLookupDb = Pick<Db, "brokerOffice" | "store" | "user" | "agency" | "partner"> | Tx;
 
 /** Existence lookup per account table (account kind → row with that id, or null). */

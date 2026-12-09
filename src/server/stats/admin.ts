@@ -8,6 +8,8 @@
  *  - contracts  = ADMIN-confirmed contract submissions whose contract is live, by contractDate (계약일, a KST calendar
  *                 date); amounts from the confirmed contract; brokerageFee = Σ brokerage_fees.fee_amount (VAT excluded)
  *  - commerce   = shop / travel orders by paidAt: count, Σ paid, Σ refunded (of those orders)
+ *  - travelBookings = agency travel bookings (agency collects the money, 2026-12-09) by the KST date the agency received
+ *                 the payment: count, Σ received, Σ refunded to customers
  * Breakdowns: per QR store (scans / distinct scan visitors / inquiries / consulted / contracts / brokerage fee, plus one
  * "귀속 없음" row with storeId null when unattributed records exist) and the top N listings by inquiries
  * (views = page_views whose path is /listings/:id or /:locale/listings/:id).
@@ -78,11 +80,13 @@ interface Bucket {
   contracts: number;
   contractAmounts: { deposit: number; monthlyRent: number; annualRent: number; salePrice: number; brokerageFee: number };
   commerce: { orders: number; paidAmount: number; refunds: number };
+  travelBookings: { count: number; amount: number; refunds: number };
 }
 const emptyBucket = (key: string): Bucket => ({
   key, visitors: 0, pageViews: 0, qrScans: 0, inquiries: { total: 0, byKind: {} }, consulted: 0, contracts: 0,
   contractAmounts: { deposit: 0, monthlyRent: 0, annualRent: 0, salePrice: 0, brokerageFee: 0 },
   commerce: { orders: 0, paidAmount: 0, refunds: 0 },
+  travelBookings: { count: 0, amount: 0, refunds: 0 },
 });
 
 export async function computeAdminStats(db: Db, q: z.infer<typeof statsQuery>, now = new Date()) {
@@ -101,7 +105,7 @@ export async function computeAdminStats(db: Db, q: z.infer<typeof statsQuery>, n
     WHERE cs.status = 'CONFIRMED' AND cs.contract_date >= ${p.dateFrom}::date AND cs.contract_date < ${p.dateEnd}::date`;
   const listingViewId = Prisma.raw(`substring(pv.path from '^(?:/[A-Za-z-]{2,10})?/listings/([^/]+)/?$')`);
 
-  const [pv, pvTotal, scans, inq, cons, contracts, orders, stScans, stInq, stCons, stContracts, stores, listings] = await Promise.all([
+  const [pv, pvTotal, scans, inq, cons, contracts, orders, bookings, stScans, stInq, stCons, stContracts, stores, listings] = await Promise.all([
     db.$queryRaw<{ key: string; pv: number; v: number }[]>`
       SELECT ${tsKey("at")} AS key, COUNT(*)::int AS pv, COUNT(DISTINCT visitor_id)::int AS v
       FROM page_views WHERE ${inRange("at")} GROUP BY 1`,
@@ -120,6 +124,9 @@ export async function computeAdminStats(db: Db, q: z.infer<typeof statsQuery>, n
     db.$queryRaw<{ key: string; n: number; paid: Big; refunds: Big }[]>`
       SELECT ${tsKey("paid_at")} AS key, COUNT(*)::int AS n, SUM(paid_amount)::text AS paid, SUM(refund_amount)::text AS refunds
       FROM orders WHERE paid_amount IS NOT NULL AND ${inRange("paid_at")} GROUP BY 1`,
+    db.$queryRaw<{ key: string; n: number; amount: Big; refunds: Big }[]>`
+      SELECT ${dKey("payment_received_on")} AS key, COUNT(*)::int AS n, SUM(amount)::text AS amount, SUM(refund_amount)::text AS refunds
+      FROM travel_bookings WHERE payment_received_on >= ${p.dateFrom}::date AND payment_received_on < ${p.dateEnd}::date GROUP BY 1`,
     db.$queryRaw<{ id: string; n: number; v: number }[]>`
       SELECT store_id AS id, COUNT(*)::int AS n, COUNT(DISTINCT visitor_id)::int AS v FROM scans WHERE ${inRange("scanned_at")} GROUP BY 1`,
     db.$queryRaw<{ id: string | null; n: number }[]>`
@@ -175,6 +182,7 @@ export async function computeAdminStats(db: Db, q: z.infer<typeof statsQuery>, n
     x.contractAmounts = { deposit: big(r.deposit), monthlyRent: big(r.monthly), annualRent: big(r.annual), salePrice: big(r.sale), brokerageFee: big(r.fee) };
   }
   for (const r of orders) b(r.key).commerce = { orders: r.n, paidAmount: big(r.paid), refunds: big(r.refunds) };
+  for (const r of bookings) b(r.key).travelBookings = { count: r.n, amount: big(r.amount), refunds: big(r.refunds) };
   const list = [...buckets.values()].sort((a, c) => a.key.localeCompare(c.key));
 
   // totals: sums of the buckets, except visitors (distinct over the whole period). Money sums stay integer (safe range
@@ -192,6 +200,9 @@ export async function computeAdminStats(db: Db, q: z.infer<typeof statsQuery>, n
     totals.commerce.orders += x.commerce.orders;
     totals.commerce.paidAmount = sumSafe(totals.commerce.paidAmount, x.commerce.paidAmount);
     totals.commerce.refunds = sumSafe(totals.commerce.refunds, x.commerce.refunds);
+    totals.travelBookings.count += x.travelBookings.count;
+    totals.travelBookings.amount = sumSafe(totals.travelBookings.amount, x.travelBookings.amount);
+    totals.travelBookings.refunds = sumSafe(totals.travelBookings.refunds, x.travelBookings.refunds);
   }
   totals.visitors = pvTotal[0]?.v ?? 0;
   const { key: _key, ...totalsOut } = totals;

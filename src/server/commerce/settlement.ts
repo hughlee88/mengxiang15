@@ -46,6 +46,7 @@ import { closeSchema, monthQuery, summaryQuery } from "./schemas";
 import { supplierPayee } from "./orders";
 import { UNRESOLVED_TO_PLATFORM } from "./split";
 import { platformShareOf, supplierStatementTotals } from "./purchase";
+import { travelCommissionByMonth } from "../travel/bookings";
 
 type Actor = { id: string; role: Role };
 const ZERO = BigInt(0);
@@ -230,7 +231,7 @@ export function addRevenueRow(acc: RevenueAcc, r: Pick<Row, "accountId" | "isSup
   } else acc.platformItemShare += share;
 }
 
-export function revenueView(acc: RevenueAcc, adFees = ZERO) {
+export function revenueView(acc: RevenueAcc, adFees = ZERO, travelCommission = ZERO, travelBookings = 0) {
   const margin = acc.platformItemShare - acc.purchaseCost;
   return {
     sellerItemFees: moneyToApi(acc.sellerItemFees),
@@ -238,9 +239,12 @@ export function revenueView(acc: RevenueAcc, adFees = ZERO) {
     purchaseCost: moneyToApi(acc.purchaseCost),
     /** 매입 상품 매출이익 (may be negative) */
     platformItemMargin: moneyToApi(margin),
-    /** 플랫폼 수익 = seller-item fees + platform-item margins (+ ad fees when given) */
-    total: moneyToApi(acc.sellerItemFees + margin + adFees),
+    /** 플랫폼 수익 = seller-item fees + platform-item margins (+ agency travel commission + ad fees when given) */
+    total: moneyToApi(acc.sellerItemFees + margin + travelCommission + adFees),
     adFees: moneyToApi(adFees),
+    /** 여행사 예약(travel_bookings) 플랫폼 수수료, VAT excluded (travel/bookings.ts travelCommissionByMonth) */
+    travelCommission: moneyToApi(travelCommission),
+    travelBookings,
     costMissing: { orders: acc.costMissingOrders.size, platformShare: moneyToApi(acc.costMissingShare) },
   };
 }
@@ -467,6 +471,7 @@ export async function commerceMonthOverview(db: Db, q: unknown, now = new Date()
   for (const r of monthRows) addRevenueRow(acc, { ...r, resolver: r.partyType.resolver });
   acc.purchaseCost = (await db.orderPurchaseCost.aggregate({ where: { month }, _sum: { amount: true } }))._sum.amount ?? ZERO;
   const ads = await db.partnerAdInvoice.aggregate({ where: { month, status: "PAID" }, _sum: { amount: true } });
+  const travel = (await travelCommissionByMonth(db, month, month)).get(month);
   return {
     month,
     closing: closing ? { id: closing.id, month: closing.month, closedAt: closing.closedAt.toISOString(), closedBy: closing.closedBy, reopenCount: closing.reopenCount, lastReopenAt: closing.lastReopenAt?.toISOString() ?? null } : null,
@@ -479,7 +484,7 @@ export async function commerceMonthOverview(db: Db, q: unknown, now = new Date()
       payable: moneyToApi(supplierStatements.reduce((a, x) => a + BigInt(x.payable > 0 ? x.payable : 0), ZERO)),
       paid: moneyToApi(supplierStatements.filter((x) => x.status === "PAID").reduce((a, x) => a + BigInt(x.payable), ZERO)),
     },
-    revenue: revenueView(acc, ads._sum.amount ?? ZERO),
+    revenue: revenueView(acc, ads._sum.amount ?? ZERO, travel?.commission ?? ZERO, travel?.count ?? 0),
     awaitingFulfilment: await awaitingFulfilment(db, month, now),
   };
 }
@@ -498,6 +503,7 @@ export async function commerceSummary(db: Db, actor: Actor, q: unknown) {
   const ads = b.groupBy === "month" ? await db.partnerAdInvoice.findMany({ where: { month: { gte: b.from, lte: b.to }, status: "PAID" }, select: { month: true, amount: true, vatAmount: true } }) : [];
   type G = { key: string; sellerType?: string; sellerId?: string | null; gross: bigint; refunds: bigint; fees: Record<string, { code: string; nameKo: string; amount: bigint; vatAmount: bigint }>; supplierNet: bigint; platformRevenue: bigint; platformVat: bigint; adFees: bigint; adVat: bigint; orders: Set<string>; rev: RevenueAcc };
   const groups = new Map<string, G>();
+  const travel = b.groupBy === "month" ? await travelCommissionByMonth(db, b.from, b.to) : new Map<string, { commission: bigint; vat: bigint; count: number }>();
   const g = (key: string, extra: Partial<G> = {}) => {
     const x = groups.get(key) ?? { key, gross: ZERO, refunds: ZERO, fees: {}, supplierNet: ZERO, platformRevenue: ZERO, platformVat: ZERO, adFees: ZERO, adVat: ZERO, orders: new Set<string>(), rev: newRevenueAcc(), ...extra };
     groups.set(key, x);
@@ -521,10 +527,12 @@ export async function commerceSummary(db: Db, actor: Actor, q: unknown) {
       x.fees[r.partyTypeId] = f;
       if (!r.accountId && (r.partyType.resolver === "PLATFORM" || r.note === UNRESOLVED_TO_PLATFORM)) {
         x.platformRevenue += r.amount;
-        x.platformVat += r.vatAmount;
+        // platform-sold items: that "VAT" is already inside the item margin (platformShareOf) — don't show it twice
+        if (!platformSold) x.platformVat += r.vatAmount;
       }
     }
   }
+  for (const [month] of travel) g(month); // a month with only agency bookings still gets a row
   for (const a of ads) {
     const x = g(a.month);
     x.adFees += a.amount;
@@ -552,7 +560,9 @@ export async function commerceSummary(db: Db, actor: Actor, q: unknown) {
         platformRevenue: moneyToApi(x.platformRevenue),
         platformVat: moneyToApi(x.platformVat),
         /** seller-item fees + platform-item margins (purchase cost deducted; legacy no-cost orders flagged) */
-        revenue: revenueView(x.rev, b.groupBy === "month" ? x.adFees : ZERO),
+        revenue: b.groupBy === "month"
+          ? revenueView(x.rev, x.adFees, travel.get(x.key)?.commission ?? ZERO, travel.get(x.key)?.count ?? 0)
+          : revenueView(x.rev),
         ...(b.groupBy === "month" ? { adFees: moneyToApi(x.adFees), adVat: moneyToApi(x.adVat) } : {}),
       };
     }),

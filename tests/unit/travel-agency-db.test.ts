@@ -278,4 +278,15 @@ d("travel agency collects — DB", () => {
     expect(r.travelCommission).toMatchObject({ link: "/admin/travel-bookings" });
     expect(r.travelCommission!.count).toBeGreaterThanOrEqual(5);
   });
+
+  it("platform revenue: agency-booking commission (VAT excluded) by service / cancellation month, final bookings only", async () => {
+    const m = await TB.travelCommissionByMonth(db, "2027-03", "2027-04");
+    // March: completed (ADMIN-corrected to 178,000) × 10% = 17,800 + no-show forfeit 267,000 × 50% = 133,500
+    expect(m.get("2027-03")).toEqual({ commission: BigInt(151_300), vat: BigInt(15_130), count: 2 });
+    // April: cancellations 67,000 × 50% = 33,500 and 267,000 × 50% = 133,500 (full refund → nothing, not counted)
+    expect(m.get("2027-04")).toEqual({ commission: BigInt(167_000), vat: BigInt(16_700), count: 2 });
+    const { commerceMonthOverview } = await import("@/server/commerce/settlement");
+    const ov = await commerceMonthOverview(db, { month: "2027-03" }, at("2027-04-25T10:00:00"));
+    expect(ov.revenue).toMatchObject({ travelCommission: 151_300, travelBookings: 2 });
+  });
 });

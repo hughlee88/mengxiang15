@@ -86,7 +86,8 @@ export function StatsView() {
             <div className="card"><span className="fine">월세 합계</span><b className="cm-num" style={{ fontSize: 20 }}>{won(t.contractAmounts.monthlyRent)}</b><span className="fine">계약별 월 임대료의 합</span></div>
             <div className="card"><span className="fine">연세 합계</span><b className="cm-num" style={{ fontSize: 20 }}>{won(t.contractAmounts.annualRent)}</b><span className="fine">계약별 연 임대료의 합</span></div>
             <div className="card"><span className="fine">중개보수 합계</span><b className="cm-num" style={{ fontSize: 20 }}>{won(t.contractAmounts.brokerageFee)}</b><span className="fine">부가세 제외</span></div>
-            <div className="card"><span className="fine">쇼핑·여행 결제</span><b className="cm-num" style={{ fontSize: 20 }}>{won(t.commerce.paidAmount)}</b><span className="fine">주문 {n(t.commerce.orders)} · 환불 {won(t.commerce.refunds)} (결제일 기준)</span></div>
+            <div className="card"><span className="fine">쇼핑 결제 (플랫폼 수납)</span><b className="cm-num" style={{ fontSize: 20 }}>{won(t.commerce.paidAmount)}</b><span className="fine">주문 {n(t.commerce.orders)} · 환불 {won(t.commerce.refunds)} (결제일 기준, 12월 9일 이전 여행 주문 포함)</span></div>
+            <div className="card"><span className="fine">여행 예약 (여행사 수납)</span><b className="cm-num" style={{ fontSize: 20 }}>{won(t.travelBookings.amount)}</b><span className="fine">예약 {n(t.travelBookings.count)} · 환불 {won(t.travelBookings.refunds)} (여행사 입금일 기준)</span></div>
           </div>
           {kinds.length > 0 && <p className="fine">문의 종류: {kinds.map(([k, v]) => `${INQ_KIND_KO[k] ?? k} ${v}`).join(" · ")}</p>}
 
@@ -128,7 +129,7 @@ function MonthTable({ buckets }: { buckets: Bucket[] }) {
       <thead>
         <tr>
           <th scope="col">월</th><th scope="col">방문자</th><th scope="col">방문자 추이</th><th scope="col">QR 스캔</th><th scope="col">문의</th><th scope="col">상담 진행</th><th scope="col">계약</th>
-          <th scope="col">보증금</th><th scope="col">월세(월)</th><th scope="col">연세(년)</th><th scope="col">매매가</th><th scope="col">중개보수</th><th scope="col">쇼핑·여행 결제</th>
+          <th scope="col">보증금</th><th scope="col">월세(월)</th><th scope="col">연세(년)</th><th scope="col">매매가</th><th scope="col">중개보수</th><th scope="col">쇼핑 결제</th><th scope="col">여행 예약</th>
         </tr>
       </thead>
       <tbody>
@@ -139,7 +140,7 @@ function MonthTable({ buckets }: { buckets: Bucket[] }) {
             <td className="money nw">{won(b.contractAmounts.deposit)}</td><td className="money nw">{won(b.contractAmounts.monthlyRent)}</td>
             <td className="money nw">{won(b.contractAmounts.annualRent)}</td>
             <td className="money nw">{won(b.contractAmounts.salePrice)}</td><td className="money nw">{won(b.contractAmounts.brokerageFee)}</td>
-            <td className="money nw">{won(b.commerce.paidAmount)}</td>
+            <td className="money nw">{won(b.commerce.paidAmount)}</td><td className="money nw">{won(b.travelBookings.amount)}</td>
           </tr>
         ))}
       </tbody>

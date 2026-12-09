@@ -43,6 +43,12 @@ export function checkContentMediaSlot(type: ContentType, category: string, kind:
   if (existing >= slot.max) throw new ApiError(409, "CATEGORY_FULL", `${slot.ko}: 최대 ${slot.max}개까지 올릴 수 있습니다.`, { category, max: slot.max });
 }
 
+/** Role + ownership check, run by the route BEFORE the (large) multipart body is read. */
+export async function assertContentMediaWritable(actor: Actor, type: ContentType, id: string, db: Db = getDb()) {
+  assertMediaWriter(actor, type);
+  await loadOwner(db, actor, type, id);
+}
+
 /** POST /api/content/:type/:id/media — multipart: file, category (photo|video|mapWide), [durationSec], [allowTrim=1] */
 export async function uploadContentMedia(actor: Actor, type: ContentType, id: string, form: FormData, ip: string, db: Db = getDb()) {
   assertMediaWriter(actor, type);

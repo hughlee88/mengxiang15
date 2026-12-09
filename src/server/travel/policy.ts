@@ -14,6 +14,7 @@
  *    (full refund) → commission 0, nothing due
  * The engine knows no party names: lines come from src/server/commerce/split.ts with the booking's snapshot.
  */
+import { ApiError } from "../errors";
 import { computeCommerceSplit, refundOf, type CommerceSnapshot, type SplitLine } from "../commerce/split";
 
 const ZERO = BigInt(0);
@@ -126,7 +127,7 @@ export interface CommissionResult {
 /** the platform party type of a snapshot (resolver PLATFORM; first by snapshot order) */
 export function platformPartyTypeId(snap: CommerceSnapshot): string {
   const id = Object.entries(snap.partyTypes).find(([, p]) => p.resolver === "PLATFORM")?.[0];
-  if (!id) throw new RangeError("snapshot has no PLATFORM party type");
+  if (!id) throw new ApiError(409, "NO_PLATFORM_PARTY", "이 상품의 수수료 분배에 '플랫폼' 몫이 없어 위약금 분배를 계산할 수 없습니다. 상품의 수수료 분배를 확인하세요.");
   return id;
 }
 

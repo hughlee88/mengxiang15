@@ -524,3 +524,41 @@ export async function runTravelCommissionOverdue(opts: { db?: Db; now?: Date; li
   }
   return { overdue: due.length, notified };
 }
+
+// ───────────────────────────── platform revenue (commerce settlement screen) ─────────────────────────────
+
+/**
+ * Platform's own commission from agency travel bookings, by month (YYYY-MM, KST), VAT excluded — the revenue figure next
+ * to the shop fees. Month = service date (COMPLETED / NO_SHOW) or cancellation date (CANCELLED), i.e. the month the
+ * commission arises (due date − 1). Only final bookings count (CONFIRMED = not yet decided). Platform part = lines not
+ * owed to/kept by the agency and not paid on to another account (QR store, interpreter …).
+ */
+export async function travelCommissionByMonth(db: Db, fromMonth: string, toMonth: string): Promise<Map<string, { commission: bigint; vat: bigint; count: number }>> {
+  const from = dateOf(`${fromMonth}-01`);
+  const [y, m] = toMonth.split("-").map(Number);
+  const end = new Date(Date.UTC(y, m, 1)); // first day after toMonth
+  const rows = await db.travelBooking.findMany({
+    where: {
+      OR: [
+        { status: { in: ["COMPLETED", "NO_SHOW"] }, serviceDate: { gte: from, lt: end } },
+        { status: "CANCELLED", cancelledOn: { gte: from, lt: end } },
+      ],
+    },
+    select: { status: true, serviceDate: true, cancelledOn: true, commissionLines: true },
+  });
+  const out = new Map<string, { commission: bigint; vat: bigint; count: number }>();
+  for (const b of rows) {
+    const lines = (b.commissionLines as unknown as StoredLines | null)?.lines ?? [];
+    const own = lines.filter((l) => !l.agency && !l.accountId);
+    if (!own.length) continue;
+    const month = ymdOf(b.status === "CANCELLED" && b.cancelledOn ? b.cancelledOn : b.serviceDate).slice(0, 7);
+    const x = out.get(month) ?? { commission: BigInt(0), vat: BigInt(0), count: 0 };
+    for (const l of own) {
+      x.commission += BigInt(l.amount);
+      x.vat += BigInt(l.vatAmount);
+    }
+    x.count += 1;
+    out.set(month, x);
+  }
+  return out;
+}

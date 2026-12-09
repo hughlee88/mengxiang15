@@ -156,11 +156,11 @@ export async function seedContent(db: PrismaClient, ctx: Ctx) {
   }
   const PRODUCTS: { id: string; tourId: string; price: number; capacity: number; minPeople: number; days: number; status: "approved"; photos: string[]; ko: Text; zh: Text }[] = [
     { id: "seed_travel_1", tourId: "seed_tour_1", price: 89_000, capacity: 10, minPeople: 2, days: 1, status: "approved" as const, photos: ["t1-2.jpg"],
-      ko: { title: "성산일출봉·우도 동부 일일투어", desc: "중국어 가이드와 함께하는 동부 핵심 코스 (예시).", extra: { schedule: "08:00 노형동 출발 → 성산일출봉 → 우도 → 18:00 복귀", inclusions: "차량, 중국어 가이드, 우도 왕복 배편", exclusions: "식사, 개인 경비", cancellation: "출발 3일 전까지 전액 환불, 이후 50% 환불 (예시)", meetingPoint: "드림타워 정문" } },
-      zh: { title: "城山日出峰·牛岛 东线一日游", desc: "中文导游陪同的东部经典路线（示例）。", extra: { schedule: "08:00 老衡洞出发 → 城山日出峰 → 牛岛 → 18:00 返回", inclusions: "包车、中文导游、牛岛往返船票", exclusions: "餐费、个人消费", cancellation: "出发前3天取消全额退款，之后退50%（示例）", meetingPoint: "梦想大厦正门" } } },
+      ko: { title: "성산일출봉·우도 동부 일일투어", desc: "중국어 가이드와 함께하는 동부 핵심 코스 (예시).", extra: { schedule: "08:00 노형동 출발 → 성산일출봉 → 우도 → 18:00 복귀", inclusions: "차량, 중국어 가이드, 우도 왕복 배편", exclusions: "식사, 개인 경비", meetingPoint: "드림타워 정문" } },
+      zh: { title: "城山日出峰·牛岛 东线一日游", desc: "中文导游陪同的东部经典路线（示例）。", extra: { schedule: "08:00 老衡洞出发 → 城山日出峰 → 牛岛 → 18:00 返回", inclusions: "包车、中文导游、牛岛往返船票", exclusions: "餐费、个人消费", meetingPoint: "梦想大厦正门" } } },
     { id: "seed_travel_2", tourId: "seed_tour_2", price: 250_000, capacity: 4, minPeople: 1, days: 1, status: "approved" as const, photos: ["t3-3.jpg"],
-      ko: { title: "우도 전용 차량 투어 (차량 1대)", desc: "4인까지 이용하는 전용 차량 투어 (예시).", extra: { schedule: "원하는 시간 출발, 8시간 이용", inclusions: "차량, 운전기사", exclusions: "배편, 입장료, 식사", cancellation: "출발 2일 전까지 전액 환불 (예시)" } },
-      zh: { title: "牛岛 包车游（每车）", desc: "最多4人的包车游（示例）。", extra: { schedule: "出发时间可选，用车8小时", inclusions: "车辆、司机", exclusions: "船票、门票、餐费", cancellation: "出发前2天取消全额退款（示例）" } } },
+      ko: { title: "우도 전용 차량 투어 (차량 1대)", desc: "4인까지 이용하는 전용 차량 투어 (예시).", extra: { schedule: "원하는 시간 출발, 8시간 이용", inclusions: "차량, 운전기사", exclusions: "배편, 입장료, 식사" } },
+      zh: { title: "牛岛 包车游（每车）", desc: "最多4人的包车游（示例）。", extra: { schedule: "出发时间可选，用车8小时", inclusions: "车辆、司机", exclusions: "船票、门票、餐费" } } },
   ];
   for (const [i, p] of PRODUCTS.entries()) {
     const data = { agencyId: AGENCY_ID, tourId: p.tourId, price: BigInt(p.price), unit: i === 1 ? "per_vehicle" : "per_person", capacity: p.capacity, minPeople: p.minPeople, days: p.days, status: p.status, sort: i, createdBy: agencyUser.id, updatedBy: agencyUser.id, ...approvedMeta(ctx.adminId, i) };

@@ -16,7 +16,6 @@ import { ApiError } from "../errors";
 import { can, type Role } from "../rbac/permissions";
 
 export type ContentAction = "submit" | "withdraw" | "approve" | "reject" | "hide" | "unhide";
-export const CONTENT_ACTIONS: readonly ContentAction[] = ["submit", "withdraw", "approve", "reject", "hide", "unhide"];
 
 interface Rule {
   from: readonly ContentStatus[];

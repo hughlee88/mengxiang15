@@ -4,7 +4,7 @@ import { getOfficeI18n, putOfficeI18n } from "@/server/offices";
 
 type P = { id: string; lang: string };
 
-/** GET /api/offices/:id/i18n/:lang (zh-CN | en) — ADMIN, INTERPRETER, BROKER (own office). Ownership checked in the service. */
+/** GET /api/offices/:id/i18n/:lang (zh-CN | ko) — ADMIN, INTERPRETER, BROKER (own office). Ownership checked in the service. */
 export const GET = authed<P>({}, async ({ params, user }) => {
   if (!isApiLang(params.lang)) throw notFound();
   return json(await getOfficeI18n(user, params.id, params.lang));

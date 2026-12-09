@@ -11,6 +11,7 @@ import { can } from "../rbac/permissions";
 import type { Actor } from "../rbac/ownership";
 import { serializeStoreStats, type StoreStatsFull } from "../rbac/serializers";
 import { ownSettlement } from "../settlement/reports";
+import { kstYmd } from "../travel/policy";
 
 /** inquiry kinds shown on the store dashboard (real estate + consult; never commerce) */
 export const STORE_INQUIRY_KINDS = ["RENT", "ESTATE", "ASK", "LAND_REPORT"] as const; // LAND_REPORT: 사업자 결정 2026-12-04 (부동산 관련 문의로 매장 실적에 표시)
@@ -74,6 +75,17 @@ export async function computeStoreStats(db: Db, storeId: string, p: Period, opts
       const c = commerce[COMMERCE_KEYS[o.category]];
       c.count += 1;
       c.amount += moneyToApi(net);
+    }
+    // agency travel bookings (2026-12-09: the agency collects the money — not orders) of customers attributed to the store,
+    // by the KST date the agency received the payment; amount = what the agency kept (paid − refunded), as for orders
+    const kd = (d: Date) => new Date(kstYmd(d) + "T00:00:00.000Z");
+    const bookings = await db.travelBooking.findMany({
+      where: { inquiry: { storeId }, paymentReceivedOn: { gte: kd(p.start), lt: kd(p.end) }, keptAmount: { gt: 0 } },
+      select: { keptAmount: true },
+    });
+    for (const b of bookings) {
+      commerce.travel.count += 1;
+      commerce.travel.amount += moneyToApi(b.keptAmount);
     }
     out.commerce = commerce;
   }

@@ -47,8 +47,6 @@ export const UPLOAD = {
   FFPROBE_TIMEOUT_MS: 15_000,
 } as const;
 
-export const isProd = () => process.env.NODE_ENV === "production";
-
 /** Abuse limits for public tracking / inquiry endpoints (security, not business values). In-memory per instance. */
 export const PUBLIC_LIMITS = {
   /** inquiry submissions per IP */
@@ -57,6 +55,8 @@ export const PUBLIC_LIMITS = {
   INQUIRY_PER_VISITOR: { windowMs: 10 * 60_000, max: 5 },
   /** page-view beacons per visitor (or IP when there is no cookie) */
   PAGE_VIEW: { windowMs: 60_000, max: 60 },
+  /** page views per IP (generous: hotel Wi-Fi and mobile carriers put many visitors behind one IP) */
+  PAGE_VIEW_IP: { windowMs: 60_000, max: 600 },
   /** QR scans recorded per IP (dedupe per visitor+store is a setting) */
   SCAN_PER_IP: { windowMs: 60_000, max: 30 },
   /** 我要卖 photo uploads per IP / per visitor cookie (each upload runs ffmpeg) */

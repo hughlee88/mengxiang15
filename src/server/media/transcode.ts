@@ -169,7 +169,6 @@ async function probeOrThrow(input: string): Promise<ProbeResult> {
 
 // ───────────── photo ─────────────
 
-export type PhotoMime = "image/jpeg" | "image/png" | "image/webp" | "image/heic" | "image/heif";
 export const WEB_PHOTO_MIMES: readonly string[] = ["image/jpeg", "image/png", "image/webp"];
 
 export interface PhotoResult {

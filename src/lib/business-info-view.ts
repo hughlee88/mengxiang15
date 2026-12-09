@@ -54,7 +54,7 @@ export function privacyOfficerText(info: Pick<PublicBusinessInfo, "privacyOffice
 }
 
 /**
- * Values for the {company} / {privacyOfficer} placeholders of inq.consent / inq.consentFull (identical in all three
+ * Values for the {company} / {privacyOfficer} placeholders of inq.consent / inq.consentFull (identical in both
  * dictionaries). Not configured → the dictionary fallbacks (inq.consentCompanyFallback / inq.consentOfficerFallback).
  */
 export function consentVars(info: PublicBusinessInfo | null, fallback: { company: string; privacyOfficer: string }): { company: string; privacyOfficer: string } {

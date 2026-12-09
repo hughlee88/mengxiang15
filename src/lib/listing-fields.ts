@@ -140,8 +140,6 @@ export const LEGAL_FIELDS: readonly LegalFieldDef[] = [
   { key: "parking", ko: "주차 대수", zh: "停车位数量", type: "t", buildingOnly: true },
 ];
 
-export const LEGAL_KEYS = LEGAL_FIELDS.map((f) => f.key);
-
 export type OfficeKey = "name" | "addr" | "tel" | "regNo" | "brokerName";
 
 /** 중개사무소 표시 5항목 — demo OFF (demo key `broker` = brokerName) */
@@ -163,7 +161,6 @@ export const TERMS_FIELDS: readonly { key: TermsKey; ko: string; type: FieldType
   { key: "extraFee", ko: "초과 1인당 추가 임대료(원/월)", type: "money" },
   { key: "penalty", ko: "위반 시 벌칙금(원)", type: "money" },
 ];
-export const TERMS_KEYS = TERMS_FIELDS.map((f) => f.key);
 
 export interface EstFieldDef {
   key: string;
@@ -211,8 +208,6 @@ export function defaultLegalFor(sec: ListingSec, ptype?: PropertyType | null): {
 export const UNIT_FIXED_LEGAL_KEYS: readonly LegalKey[] = ["addr", "areaM2", "objType", "floorsTotal", "floor", "approvalDate", "direction", "rooms", "baths", "parking", "mgmtItems"];
 /** legal items shared by units of one building (copied from ANOTHER unit of the same building); addr / floor / direction are not */
 export const BUILDING_FIXED_LEGAL_KEYS: readonly LegalKey[] = ["objType", "floorsTotal", "approvalDate", "parking", "mgmtItems", "rooms", "baths", "areaM2"];
-/** unit-specific items a building-scope import copies only on request (parts.legalExtra) */
-export const BUILDING_EXTRA_LEGAL_KEYS = ["floor", "direction"] as const satisfies readonly LegalKey[];
 /** deal terms — never copied (they change with every listing) */
 export const VARIABLE_LEGAL_KEYS: readonly LegalKey[] = ["dealType", "deposit", "rent", "sale", "mgmtFee", "moveIn"];
 /** est (부동산 추가 항목) keys copied by a building-scope import (location / zoning); unit scope copies all */

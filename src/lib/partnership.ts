@@ -7,7 +7,6 @@
  *  - contacts: phone, WeChat ID, e-mail — at least PARTNERSHIP_MIN_CONTACTS of the three, each one well-formed
  *  - optional photos: the 我要卖 / 帮我找 upload (same limits, ADMIN-only)
  */
-export { isContactPhone } from "./find-request";
 
 export const PARTNER_SECTORS = {
   real_estate: { ko: "부동산", zh: "房地产" },

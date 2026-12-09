@@ -19,5 +19,4 @@ export const unauthorized = () => new ApiError(401, "UNAUTHENTICATED", "로그�
 export const forbidden = (msg = "권한이 없습니다.", details?: unknown) => new ApiError(403, "FORBIDDEN", msg, details);
 export const notFound = (msg = "찾을 수 없습니다.") => new ApiError(404, "NOT_FOUND", msg);
 export const badRequest = (code: string, msg: string, details?: unknown) => new ApiError(400, code, msg, details);
-export const conflict = (code: string, msg: string, details?: unknown) => new ApiError(409, code, msg, details);
 
