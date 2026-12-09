@@ -109,7 +109,7 @@ export const CONTENT_EXTRA_FIELDS: Record<ContentType, readonly ExtraFieldDef[]>
     { key: "schedule", ko: "일정", zh: "行程", max: 2000 },
     { key: "inclusions", ko: "포함 사항", zh: "费用包含", max: 1000 },
     { key: "exclusions", ko: "불포함 사항", zh: "费用不含", max: 1000 },
-    { key: "cancellation", ko: "취소·환불 안내", zh: "取消与退款说明", max: 1000 },
+    // no per-product cancellation text: the system refund policy (setting travel.booking.policy) is shown instead
     { key: "meetingPoint", ko: "집합 장소", zh: "集合地点", max: 200 },
   ],
   PARTNER: [

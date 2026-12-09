@@ -22,7 +22,7 @@ export async function generateMetadata({ params }: PageProps<"/[locale]/travel/[
   return isLocale(locale) ? { title: t(locale, "travel.detailTitle") } : {};
 }
 
-/** 旅游产品 detail: price / unit, days, group size, itinerary, inclusions, cancellation, meeting point → 预约咨询 (TOUR inquiry). */
+/** 旅游产品 detail: price / unit, days, group size, itinerary, inclusions, meeting point, system cancellation policy → 预约咨询 (TOUR inquiry). */
 export default function TravelPage({ params }: PageProps<"/[locale]/travel/[id]">) {
   return (
     <Suspense fallback={<DetailSkeleton />}>
@@ -40,7 +40,7 @@ async function load(id: string, locale: Locale): Promise<TravelItem> {
   }
 }
 
-const SECTIONS = ["schedule", "inclusions", "exclusions", "cancellation", "meetingPoint"] as const;
+const SECTIONS = ["schedule", "inclusions", "exclusions", "meetingPoint"] as const;
 
 async function Detail({ params }: { params: PageProps<"/[locale]/travel/[id]">["params"] }) {
   const { locale, id } = await params;

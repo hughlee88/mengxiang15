@@ -340,8 +340,8 @@ export async function insertTrialDemo(db: Db, opts: { env?: Env; demoMediaDir: s
   if (!(await db.travelProduct.findUnique({ where: { id: ID.travel }, select: { id: true } }))) {
     await db.travelProduct.create({ data: { id: ID.travel, agencyId: ID.agency, tourId: ID.tour, price: BigInt(89_000), unit: "per_person", capacity: 10, minPeople: 2, days: 1, status: "approved", sort: 0, createdBy: agencyUser.id, updatedBy: agencyUser.id, ...approvedMeta() } });
     await upsertText("TRAVEL_PRODUCT", ID.travel,
-      { title: "[체험용] 동부 일일투어", desc: "시험 운영용 예시 여행상품입니다. 실제 예약되지 않습니다.", extra: { schedule: "08:00 출발 → 성산일출봉 → 18:00 복귀 (예시)", inclusions: "차량, 중국어 가이드 (예시)", exclusions: "식사", cancellation: "예시 규정", meetingPoint: "드림타워 정문 (예시)" } },
-      { title: "【演示】东线一日游", desc: "测试运行用的示例旅游产品，不会真实预订。", extra: { schedule: "08:00 出发 → 城山日出峰 → 18:00 返回（示例）", inclusions: "包车、中文导游（示例）", exclusions: "餐费", cancellation: "示例规定", meetingPoint: "梦想大厦正门（示例）" } });
+      { title: "[체험용] 동부 일일투어", desc: "시험 운영용 예시 여행상품입니다. 실제 예약되지 않습니다.", extra: { schedule: "08:00 출발 → 성산일출봉 → 18:00 복귀 (예시)", inclusions: "차량, 중국어 가이드 (예시)", exclusions: "식사", meetingPoint: "드림타워 정문 (예시)" } },
+      { title: "【演示】东线一日游", desc: "测试运行用的示例旅游产品，不会真实预订。", extra: { schedule: "08:00 出发 → 城山日出峰 → 18:00 返回（示例）", inclusions: "包车、中文导游（示例）", exclusions: "餐费", meetingPoint: "梦想大厦正门（示例）" } });
     await addContentMedia("TRAVEL_PRODUCT", ID.travel, [{ cat: "photo", file: "t1-3.jpg" }]);
     await db.$transaction((tx) => initProductFeeSplitFromTemplate(tx, "TRAVEL_PRODUCT", ID.travel, actor));
     res.created.push("여행상품 1개");
