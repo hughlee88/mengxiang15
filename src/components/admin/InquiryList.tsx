@@ -6,7 +6,8 @@ import type { listInquiries } from "@/server/inquiries/service";
 import { api } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import {
-  CONTRACT_SUB_BD, CONTRACT_SUB_KO, INQ_GROUPS, INQ_KIND_KO, TARGET_TYPE_KO, INQ_STATUS_BD, INQ_STATUS_KO, elapsedKo, fmtClockKst, fmtDateTime, minutesSince, stayKo,
+  BOOKING_STATUS_BD, BOOKING_STATUS_KO, CONTRACT_SUB_BD, CONTRACT_SUB_KO, INQ_GROUPS, INQ_KIND_KO, TARGET_TYPE_KO, INQ_STATUS_BD, INQ_STATUS_KO, TOUR_STATUS_KO,
+  elapsedKo, fmtClockKst, fmtDateTime, inqStatusKo, minutesSince, stayKo,
 } from "./labels";
 import { useMe } from "./StaffShell";
 
@@ -33,6 +34,9 @@ export function ResponseNote({ i, now }: { i: Pick<InquiryItem, "overdue" | "cre
 export function InquiryList() {
   const me = useMe();
   const isAdmin = me.role === "ADMIN";
+  const isAgency = me.role === "AGENCY";
+  const [resultMissing, setResultMissing] = useState(false);
+  const [missingDays, setMissingDays] = useState<number | null>(null);
   const [statuses, setStatuses] = useState<string[]>([]);
   const [overdue, setOverdue] = useState(false);
   const [group, setGroup] = useState<(typeof INQ_GROUPS)[number]["key"]>("");
@@ -67,6 +71,7 @@ export function InquiryList() {
       const qs = new URLSearchParams();
       if (statuses.length) qs.set("status", statuses.join(","));
       if (overdue) qs.set("overdue", "1");
+      if (resultMissing) qs.set("resultMissing", "1");
       if (group) qs.set("group", group);
       if (kind) qs.set("kind", kind);
       if (no.trim()) qs.set("listingNo", no.trim());
@@ -75,7 +80,7 @@ export function InquiryList() {
       if (cursor) qs.set("cursor", cursor);
       return qs;
     },
-    [statuses, overdue, group, kind, no, storeId, interp, isAdmin],
+    [statuses, overdue, resultMissing, group, kind, no, storeId, interp, isAdmin],
   );
 
   const load = useCallback(
@@ -85,6 +90,7 @@ export function InquiryList() {
         setItems((prev) => (cursor && prev ? [...prev, ...d.items] : d.items));
         setNext(d.nextCursor);
         setReminder(d.reminderMinutes);
+        setMissingDays(d.resultMissingDays);
         setErr(null);
         setNow(Date.now());
         if (!cursor) setUpdatedAt(Date.now());
@@ -107,7 +113,7 @@ export function InquiryList() {
 
   const toggleStatus = (s: string) => setStatuses((cur) => (cur.includes(s) ? cur.filter((x) => x !== s) : [...cur, s]));
   const overdueCount = items?.filter((i) => i.overdue).length ?? 0;
-  const showTabs = me.role !== "BROKER";
+  const showTabs = me.role !== "BROKER" && !isAgency;
   const tabKinds: readonly string[] = INQ_GROUPS.find((g) => g.key === group)?.kinds.length
     ? INQ_GROUPS.find((g) => g.key === group)!.kinds
     : INQ_GROUPS.flatMap((g) => g.kinds);
@@ -115,14 +121,17 @@ export function InquiryList() {
   return (
     <>
       <div className="row" style={{ marginBottom: 8 }}>
-        <h1 style={{ fontSize: 20, margin: 0 }}>상담 관리</h1>
+        <h1 style={{ fontSize: 20, margin: 0 }}>{isAgency ? "예약 문의" : "상담 관리"}</h1>
         <span className="fine" role="status" aria-live="polite">
           {updatedAt ? `${fmtClockKst(updatedAt)} 기준 · 1분마다 새로고침` : ""}
         </span>
       </div>
       <p className="fine" style={{ marginTop: 0 }}>
         {me.role === "INTERPRETER" ? "배정받은 문의만 보입니다. " : me.role === "BROKER" ? "우리 사무소 매물의 문의만 보입니다. " : ""}
-        접수 후 {reminder ?? 15}분이 지나도 첫 연락이 없으면 빨간색으로 표시하고 운영자에게 다시 알립니다.
+        {isAgency
+          ? `우리 여행사 여행 상품의 예약 문의만 보입니다. 고객에게 위챗·전화로 직접 연락하고, 예약이 확정되면 문의 화면에서 예약 실적을 입력하세요. 접수 후 ${reminder ?? 15}분이 지나도 첫 연락 기록이 없으면 빨간색으로 표시하고 여행사와 운영자에게 다시 알립니다.`
+          : `접수 후 ${reminder ?? 15}분이 지나도 첫 연락이 없으면 빨간색으로 표시하고 운영자에게 다시 알립니다.`}
+        {isAdmin && missingDays !== null ? ` 여행사 여행 문의가 접수일·여행일 중 늦은 날로부터 ${missingDays}일이 지나도 예약 실적·종료 기록이 없으면 '결과 미입력'으로 표시합니다.` : ""}
       </p>
 
       {showTabs && (
@@ -144,14 +153,19 @@ export function InquiryList() {
       <div className="chips2" role="group" aria-label="상태">
         <button type="button" className="pill" aria-pressed={statuses.length === 0} onClick={() => setStatuses([])}>전체</button>
         {STATUSES.map((s) => (
-          <button key={s} type="button" className="pill" aria-pressed={statuses.includes(s)} onClick={() => toggleStatus(s)}>{INQ_STATUS_KO[s]}</button>
+          <button key={s} type="button" className="pill" aria-pressed={statuses.includes(s)} onClick={() => toggleStatus(s)}>{(isAgency ? TOUR_STATUS_KO : INQ_STATUS_KO)[s]}</button>
         ))}
         <button type="button" className="pill od" aria-pressed={overdue} onClick={() => setOverdue((v) => !v)}>
           미응답만{overdue && items ? ` (${items.length})` : ""}
         </button>
+        {isAdmin && (
+          <button type="button" className="pill od" aria-pressed={resultMissing} onClick={() => setResultMissing((v) => !v)}>
+            여행 결과 미입력{resultMissing && items ? ` (${items.length})` : ""}
+          </button>
+        )}
       </div>
 
-      <form
+      {!isAgency && <form
         className="filters"
         role="search"
         onSubmit={(e) => {
@@ -191,7 +205,7 @@ export function InquiryList() {
             </label>
           </>
         )}
-      </form>
+      </form>}
 
       <ErrorBox error={err} />
       {items === null ? (
@@ -212,8 +226,8 @@ export function InquiryList() {
                   <th scope="col">상태</th>
                   <th scope="col">인원 / 기간</th>
                   {isAdmin && <th scope="col">매장</th>}
-                  <th scope="col">통역원</th>
-                  <th scope="col">계약 상태</th>
+                  {!isAgency && <th scope="col">통역원</th>}
+                  <th scope="col">{isAgency ? "예약 실적" : "계약·예약 실적"}</th>
                 </tr>
               </thead>
               <tbody>
@@ -243,7 +257,7 @@ export function InquiryList() {
                     </td>
                     <td className="nw">{INQ_KIND_KO[i.kind] ?? i.kind}</td>
                     <td className="nw">
-                      <span className={`bd ${INQ_STATUS_BD[i.status] ?? ""}`}>{INQ_STATUS_KO[i.status] ?? i.status}</span>
+                      <span className={`bd ${INQ_STATUS_BD[i.status] ?? ""}`}>{inqStatusKo(i, i.status)}</span>
                       {i.consultedAt && <span className="bd">상담 진행</span>}
                     </td>
                     <td>
@@ -252,9 +266,16 @@ export function InquiryList() {
                       <div className="fine">{i.kind === "TOUR" ? (i.moveIn ? `여행일 ${i.moveIn}` : "") : `${stayKo(i)}${i.moveIn ? ` · ${i.moveIn}~` : ""}`}</div>
                     </td>
                     {isAdmin && <td>{i.store ? <><span translate="no">{i.store.code}</span> <span className="fine">{i.store.name}</span></> : <span className="fine">없음</span>}</td>}
-                    <td>{i.interpreter ? i.interpreter.name || "통역원" : <span className="fine">미배정</span>}</td>
+                    {!isAgency && <td>{i.interpreter ? i.interpreter.name || "통역원" : <span className="fine">미배정</span>}</td>}
                     <td>
-                      {i.contractSubmission ? (
+                      {i.agency && isAdmin && <div className="fine">여행사 {i.agency.name}</div>}
+                      {i.booking ? (
+                        <span className={`bd ${BOOKING_STATUS_BD[i.booking.status] ?? ""}`}>
+                          {BOOKING_STATUS_KO[i.booking.status] ?? i.booking.status} · <span translate="no">{i.booking.bookingNo}</span>
+                        </span>
+                      ) : i.resultMissing ? (
+                        <span className="bd miss">결과 미입력</span>
+                      ) : i.contractSubmission ? (
                         <span className={`bd ${CONTRACT_SUB_BD[i.contractSubmission.status] ?? ""}`}>
                           {CONTRACT_SUB_KO[i.contractSubmission.status] ?? i.contractSubmission.status}
                           {i.contractSubmission.payable ? " · 지급 대상" : ""}

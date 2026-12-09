@@ -44,6 +44,18 @@ export function CommerceOwn() {
       <PeriodPicker value={p} onChange={setP} />
       <p className="fine" style={{ margin: "0 0 8px" }}>{p.from} ~ {p.to}</p>
       <ErrorBox error={err} />
+      {res && "travelCommission" in res && res.travelCommission && (
+        <section className="asec" aria-labelledby="own-travel">
+          <h2 id="own-travel">여행사 직접 수납 예약 · 플랫폼 수수료</h2>
+          <p className="fine" style={{ marginTop: 0 }}>2026-12-09부터 여행 상품은 여행사가 고객 대금을 직접 받고, 플랫폼 수수료를 이용일 다음 날까지 납부합니다. 아래 주문 목록은 그 전에 플랫폼이 받은 주문입니다.</p>
+          <div className="cards" style={{ marginBottom: 8 }}>
+            <div className="card"><span className="fine">예약 {res.travelCommission.count}건 · 수수료 합계</span><b className="cm-num">{won(res.travelCommission.commissionDue)}</b></div>
+            <div className="card"><span className="fine">미납</span><b className="cm-num">{won(res.travelCommission.unpaid)}</b></div>
+            <div className="card"><span className="fine">기한 지남 · {res.travelCommission.overdueCount}건</span><b className="cm-num">{won(res.travelCommission.overdue)}</b></div>
+          </div>
+          <a className="mini pri" href={res.travelCommission.link}>예약 실적·수수료 보기 →</a>
+        </section>
+      )}
       {!res ? !err && <p className="fine" role="status">불러오는 중…</p> : res.kind === "AD" ? <AdView r={res as AdRes} /> : <SupplierView r={res as SupplierRes} />}
       {res && <p className="note">{res.note}</p>}
     </>

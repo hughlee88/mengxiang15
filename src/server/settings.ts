@@ -79,6 +79,25 @@ export const SETTING_SCHEMAS = {
   "account.maxBrokersPerOffice": z.number().int().min(1).max(1000),
   /** 활성 통역원 계정 수 */
   "account.maxInterpreters": z.number().int().min(1).max(1000),
+  /**
+   * 여행사 직접 수납 예약 (사업자 결정 2026-12-09) — refund tiers by KST calendar days between the cancellation date and the
+   * service date (cancelled ≥ minDaysBefore days before → refundBp of the prepaid price; same-day / no-show → tier 0) and
+   * the platform's share (bp) of the amount the agency keeps because of a cancellation or no-show. Frozen per booking.
+   * Initial: ≥3 days 100%, 1–2 days 50%, same day 0%; forfeit platform 50%.
+   */
+  "travel.booking.policy": z
+    .object({
+      tiers: z
+        .array(refundTier)
+        .min(1)
+        .max(20)
+        .refine((t) => t.some((x) => x.minDaysBefore === 0), "minDaysBefore 0 (당일) 구간이 있어야 합니다")
+        .refine((t) => new Set(t.map((x) => x.minDaysBefore)).size === t.length, "minDaysBefore 값이 중복됩니다"),
+      forfeitPlatformBp: bp,
+    })
+    .strict(),
+  /** 여행 상품 문의 '결과 미입력' 표시: 접수일과 여행일 중 늦은 날로부터 N일이 지나도 예약 실적·종료 처리가 없으면 (initial 3) */
+  "travel.resultMissingDays": z.number().int().min(0).max(365),
   /** 쇼핑·여행 수수료·부가세 끝수 처리 (HANDOFF 3.6 C) — copied into each order snapshot */
   "commerce.rounding": z.object({ mode: z.enum(["FLOOR", "ROUND", "CEIL"]), unit: z.number().int().min(1).max(1000) }).strict(),
   /**

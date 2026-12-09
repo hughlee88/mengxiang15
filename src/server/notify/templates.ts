@@ -5,7 +5,7 @@
  * Variables are written `#{name}` (Kakao syntax) and the payload keys are the same Korean names.
  * Payloads never contain customer personal data (WeChat ID, name, phone) — staff open the link (logged) to see it.
  */
-export const TEMPLATE_CODES = ["INQ_NEW_V1", "INQ_ASSIGNED_V1", "INQ_REMIND_V1", "CONTRACT_SUBMITTED_V1", "CONTRACT_REJECTED_V1", "INQ_COMMERCE_V1", "LISTING_IMPORT_REVIEW_V1", "FIND_REQUEST_V1", "PARTNERSHIP_V1"] as const;
+export const TEMPLATE_CODES = ["INQ_NEW_V1", "INQ_ASSIGNED_V1", "INQ_REMIND_V1", "CONTRACT_SUBMITTED_V1", "CONTRACT_REJECTED_V1", "INQ_COMMERCE_V1", "LISTING_IMPORT_REVIEW_V1", "FIND_REQUEST_V1", "PARTNERSHIP_V1", "INQ_TOUR_V1", "TRAVEL_COMMISSION_OVERDUE_V1"] as const;
 export type TemplateCode = (typeof TEMPLATE_CODES)[number];
 
 export interface TemplateDef {
@@ -213,6 +213,64 @@ export const TEMPLATES: Record<TemplateCode, TemplateDef> = {
 
 접수 후 #{응답기한분}분 안에 확인해 주세요.
 문의 내용 확인: #{링크}
+
+이 메일은 발신 전용입니다.`,
+  },
+  INQ_TOUR_V1: {
+    vars: ["상품명", "여행사", "여행일", "인원", "접수시각", "응답기한분", "링크"],
+    kakao: `[梦想15分钟] 여행 상품 예약 문의 접수
+
+여행 상품에 예약 문의가 접수되었습니다.
+
+- 상품명: #{상품명}
+- 담당 여행사: #{여행사}
+- 여행 희망일: #{여행일}
+- 인원: #{인원}
+- 접수 시각: #{접수시각}
+
+담당 여행사가 접수 후 #{응답기한분}분 안에 고객에게 직접 연락하고, 예약이 확정되면 예약 실적을 입력해 주세요.
+문의 내용 확인: #{링크}`,
+    emailSubject: "[梦想15分钟] 여행 상품 예약 문의 (#{상품명})",
+    emailText: `여행 상품에 예약 문의가 접수되었습니다.
+
+상품명: #{상품명}
+담당 여행사: #{여행사}
+여행 희망일: #{여행일}
+인원: #{인원}
+접수 시각: #{접수시각}
+
+담당 여행사가 접수 후 #{응답기한분}분 안에 고객에게 직접 연락하고, 예약이 확정되면 예약 실적을 입력해 주세요.
+문의 내용 확인: #{링크}
+
+이 메일은 발신 전용입니다.`,
+  },
+  TRAVEL_COMMISSION_OVERDUE_V1: {
+    vars: ["예약번호", "여행사", "상품명", "이용일", "수수료", "납부기한", "링크"],
+    kakao: `[梦想15分钟] 여행 수수료 납부 기한 경과
+
+납부 기한이 지난 플랫폼 수수료가 있습니다.
+
+- 예약번호: #{예약번호}
+- 여행사: #{여행사}
+- 상품명: #{상품명}
+- 이용일: #{이용일}
+- 수수료: #{수수료}
+- 납부 기한: #{납부기한}
+
+플랫폼 계좌로 송금한 뒤 운영자가 확인하면 납부 완료로 바뀝니다.
+실적·수수료 확인: #{링크}`,
+    emailSubject: "[梦想15分钟] 여행 수수료 납부 기한 경과 (#{예약번호})",
+    emailText: `납부 기한이 지난 플랫폼 수수료가 있습니다.
+
+예약번호: #{예약번호}
+여행사: #{여행사}
+상품명: #{상품명}
+이용일: #{이용일}
+수수료: #{수수료}
+납부 기한: #{납부기한}
+
+플랫폼 계좌로 송금한 뒤 운영자가 확인하면 납부 완료로 바뀝니다.
+실적·수수료 확인: #{링크}
 
 이 메일은 발신 전용입니다.`,
   },

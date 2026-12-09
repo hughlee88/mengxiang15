@@ -9,9 +9,10 @@ import { ErrorBox } from "./ErrorBox";
 import { CopyNo } from "./CopyNo";
 import { ResponseNote } from "./InquiryList";
 import {
-  ATTR_METHOD_KO, CONTRACT_SUB_BD, CONTRACT_SUB_KO, INQ_KIND_KO, TARGET_ADMIN_URL, TARGET_TYPE_KO, INQ_STATUS_BD, INQ_STATUS_KO, INQ_TO_KO, LANG_KO, STORE_STATUS_KO,
-  fmtDateTime, stayKo,
+  ATTR_METHOD_KO, CONTRACT_SUB_BD, CONTRACT_SUB_KO, INQ_KIND_KO, TARGET_ADMIN_URL, TARGET_TYPE_KO, INQ_STATUS_BD, INQ_TO_KO, LANG_KO, STORE_STATUS_KO,
+  TOUR_TO_KO, fmtDateTime, inqStatusKo, stayKo,
 } from "./labels";
+import { TravelBookingPanel } from "./TravelBookingPanel";
 import { useMe } from "./StaffShell";
 import { FIND_PICKUP_KO } from "@/lib/find-request";
 import { PARTNER_SECTORS, type PartnerSector } from "@/lib/partnership";
@@ -225,7 +226,8 @@ export function InquiryDetail({ id }: { id: string }) {
 
   const setStatus = (to: string) => {
     if (to === "CLOSED" && !window.confirm("이 문의를 종료할까요?")) return;
-    return act(`상태를 '${INQ_STATUS_KO[to]}'${ro(INQ_STATUS_KO[to] ?? "")} 바꿨습니다.`, () => api(`/api/inquiries/${id}`, { method: "PATCH", json: { status: to, ...(statusNote.trim() ? { note: statusNote.trim() } : {}) } })).then((r) => {
+    const lbl = inqStatusKo(d, to);
+    return act(`상태를 '${lbl}'${ro(lbl)} 바꿨습니다.`, () => api(`/api/inquiries/${id}`, { method: "PATCH", json: { status: to, ...(statusNote.trim() ? { note: statusNote.trim() } : {}) } })).then((r) => {
       if (r) setStatusNote("");
     });
   };
@@ -233,14 +235,17 @@ export function InquiryDetail({ id }: { id: string }) {
   const interpValue = interpSel ?? d.interpreter?.id ?? "";
   const attrValue = attrSel ?? d.store?.id ?? "";
   const candidateIds = new Set((d.candidateStores ?? []).map((s) => s.id));
+  /** travel inquiry handled by the product's agency (owner decision 2026-12-09) */
+  const agencyTour = d.kind === "TOUR" && !!d.agency;
+  const toKo = agencyTour ? TOUR_TO_KO : INQ_TO_KO;
 
   return (
     <>
-      <p style={{ margin: "0 0 10px" }}><Link className="mini" href="/admin/inquiries">← 상담 목록</Link></p>
+      <p style={{ margin: "0 0 10px" }}><Link className="mini" href="/admin/inquiries">← {me.role === "AGENCY" ? "예약 문의 목록" : "상담 목록"}</Link></p>
       <div className="row" style={{ alignItems: "start", marginBottom: 10 }}>
         <div>
           <h1 style={{ fontSize: 20, margin: "0 0 6px" }}>
-            {INQ_KIND_KO[d.kind] ?? d.kind} 문의 <span className={`bd ${INQ_STATUS_BD[d.status] ?? ""}`}>{INQ_STATUS_KO[d.status]}</span>
+            {INQ_KIND_KO[d.kind] ?? d.kind} 문의 <span className={`bd ${INQ_STATUS_BD[d.status] ?? ""}`}>{inqStatusKo(d, d.status)}</span>
           </h1>
           {d.listing && (
             <div className="acts-row">
@@ -261,6 +266,7 @@ export function InquiryDetail({ id }: { id: string }) {
           <div className="fine" style={{ marginTop: 4 }}>
             접수 {fmtDateTime(d.createdAt)} · {d.member ? "회원" : "비회원"} · 고객 언어 {LANG_KO[d.lang] ?? d.lang}
             {d.office ? ` · ${d.office.name}` : ""}
+            {d.agency ? ` · 담당 여행사 ${d.agency.name}` : ""}
           </div>
           <div className="badges"><ResponseNote i={d} now={now} />{d.firstResponseAt && <span className="bd pub">첫 연락 {fmtDateTime(d.firstResponseAt)}{d.firstResponseBy?.name ? ` · ${d.firstResponseBy.name}` : ""}</span>}</div>
         </div>
@@ -273,6 +279,11 @@ export function InquiryDetail({ id }: { id: string }) {
         <section className="asec" aria-labelledby="s-cust">
           <h2 id="s-cust">고객 정보</h2>
           <p className="fine" style={{ marginTop: 0 }}>개인정보입니다. 이 화면을 열 때마다 열람 기록이 남습니다. 상담 외 목적으로 쓰지 마세요.</p>
+          {agencyTour && (
+            <p className="fine" style={{ marginTop: 0 }}>
+              고객은 담당 여행사({d.agency!.name})에 연락처를 제공하는 데 동의했습니다. {me.role === "AGENCY" ? "위챗 또는 전화로 직접 연락해 일정·요금을 안내하고 대금을 받으세요." : "여행사가 직접 연락·수납하고 예약 실적을 입력합니다."}
+            </p>
+          )}
           <dl className="kv">
             <dt>위챗 ID</dt>
             <dd>{d.wechatId ? <CopyText value={d.wechatId} label="위챗 ID" /> : <span className="fine">미입력{d.kind === "FIND_REQUEST" ? " (전화번호로 연락)" : ""}</span>}</dd>
@@ -352,7 +363,7 @@ export function InquiryDetail({ id }: { id: string }) {
               <div className="acts-row">
                 {d.allowedTransitions.map((to) => (
                   <button key={to} className={`mini ${to === "CLOSED" ? "" : "pri"}`} disabled={busy} onClick={() => setStatus(to)}>
-                    {d.status === "CLOSED" ? `다시 열기 · ${INQ_STATUS_KO[to]}` : INQ_TO_KO[to] ?? to}
+                    {d.status === "CLOSED" ? `다시 열기 · ${inqStatusKo(d, to)}` : toKo[to] ?? to}
                   </button>
                 ))}
               </div>
@@ -360,7 +371,8 @@ export function InquiryDetail({ id }: { id: string }) {
                 상태 변경 메모 (선택, 이력에 남음)
                 <input value={statusNote} onChange={(e) => setStatusNote(e.target.value)} maxLength={500} />
               </label>
-              {!isAdmin && <p className="fine">&lsquo;계약&rsquo; 상태는 계약 내용을 입력하고 운영자가 확인하면 자동으로 바뀝니다.</p>}
+              {!isAdmin && !agencyTour && <p className="fine">&lsquo;계약&rsquo; 상태는 계약 내용을 입력하고 운영자가 확인하면 자동으로 바뀝니다.</p>}
+              {agencyTour && <p className="fine">&lsquo;예약 확정&rsquo;은 아래에서 예약 실적을 입력하면 자동으로 바뀝니다.</p>}
             </>
           ) : (
             <p className="fine">이 계정이 바꿀 수 있는 상태가 없습니다.</p>
@@ -394,7 +406,18 @@ export function InquiryDetail({ id }: { id: string }) {
               </div>
             </>
           )}
-          {isAdmin && (d.kind === "SHOP" || d.kind === "TOUR") && (
+          {agencyTour && (
+            <TravelBookingPanel
+              inquiryId={id}
+              booking={d.booking}
+              canRecord={me.permissions.includes("travel_booking:record")}
+              closed={d.status === "CLOSED"}
+              defaults={{ serviceDate: d.moveIn ?? (typeof d.details?.date === "string" ? d.details.date : ""), people: d.people }}
+              onCreated={load}
+            />
+          )}
+          {isAdmin && agencyTour && <p className="fine">여행사 상품은 플랫폼 주문을 만들지 않습니다. 여행사가 대금을 직접 받고 예약 실적을 입력합니다 (수수료: 여행사 실적·수수료).</p>}
+          {isAdmin && (d.kind === "SHOP" || (d.kind === "TOUR" && !agencyTour)) && (
             <>
               <h3>주문 (쇼핑·여행)</h3>
               <div className="acts-row">
@@ -534,7 +557,7 @@ export function InquiryDetail({ id }: { id: string }) {
         <ol className="hist">
           {d.statusHistory.map((h, k) => (
             <li key={k}>
-              <span className="fine">{fmtDateTime(h.at)}</span> {h.from ? INQ_STATUS_KO[h.from] : "접수"} → <b>{INQ_STATUS_KO[h.to] ?? h.to}</b>{" "}
+              <span className="fine">{fmtDateTime(h.at)}</span> {h.from ? inqStatusKo(d, h.from) : "접수"} → <b>{inqStatusKo(d, h.to)}</b>{" "}
               <span className="fine">· {h.by?.name ?? "고객"}{h.note ? ` · ${h.note}` : ""}</span>
             </li>
           ))}

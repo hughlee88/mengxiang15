@@ -17,13 +17,19 @@ const STAFF_AREA_ROLES = ["ADMIN", "BROKER", "INTERPRETER", "STORE", "SELLER", "
 const STORE_HOME = "/admin/store";
 /** 판매자·여행사·광고주 only see their own content menus (no 매물·자료·상담) */
 const SUPPLIER_ROLES = ["SELLER", "AGENCY", "ADVERTISER"];
+/** pages a supplier role may open (2026-12-09: travel agencies also handle their own travel inquiries and booking results) */
+const SUPPLIER_PAGES: Record<string, readonly ShellPage[]> = {
+  SELLER: ["content", "commerceown"],
+  ADVERTISER: ["content", "commerceown"],
+  AGENCY: ["content", "commerceown", "inquiries", "travelbookings"],
+};
 
 /** first content page of a role ("/admin/content/shop-items" …) */
 export function contentHome(role: string) {
   return `/admin/content/${contentSlugsFor(role)[0] ?? "shop-items"}`;
 }
 
-export type ShellPage = "listings" | "properties" | "editor" | "upload" | "contract" | "inquiries" | "stores" | "store" | "content" | "approvals" | "agencies" | "settings" | "settlement" | "mysettlement" | "orders" | "commerce" | "ads" | "stats" | "commerceown" | "outbox" | "accounts" | "archive" | "password";
+export type ShellPage = "listings" | "properties" | "editor" | "upload" | "contract" | "inquiries" | "stores" | "store" | "content" | "approvals" | "agencies" | "settings" | "settlement" | "mysettlement" | "orders" | "commerce" | "ads" | "stats" | "commerceown" | "outbox" | "accounts" | "archive" | "password" | "travelbookings";
 
 /**
  * Staff area chrome: loads /api/auth/me, redirects to /admin/login when signed out, menus by permission.
@@ -39,7 +45,7 @@ export function StaffShell({ current, need, children }: { current: ShellPage; ne
         else if (d.user.mustChangePassword && current !== "password") window.location.replace(PASSWORD_PAGE);
         else if (current === "password") setMe(d.user);
         else if (d.user.role === "STORE" && current !== "store") window.location.replace(STORE_HOME);
-        else if (SUPPLIER_ROLES.includes(d.user.role) && current !== "content" && current !== "commerceown") window.location.replace(contentHome(d.user.role));
+        else if (SUPPLIER_ROLES.includes(d.user.role) && !SUPPLIER_PAGES[d.user.role]?.includes(current)) window.location.replace(contentHome(d.user.role));
         else setMe(d.user);
       })
       .catch(() => setMe(null));
@@ -96,7 +102,10 @@ export function StaffShell({ current, need, children }: { current: ShellPage; ne
             <Link href="/admin/approvals" aria-current={current === "approvals" ? "page" : undefined}>승인 대기</Link>
           )}
           {p.has("inquiry:read") && (
-            <Link href="/admin/inquiries" aria-current={current === "inquiries" || current === "contract" ? "page" : undefined}>상담 관리</Link>
+            <Link href="/admin/inquiries" aria-current={current === "inquiries" || current === "contract" ? "page" : undefined}>{me.role === "AGENCY" ? "예약 문의" : "상담 관리"}</Link>
+          )}
+          {p.has("travel_booking:read") && me.role === "AGENCY" && (
+            <Link href="/admin/travel-bookings" aria-current={current === "travelbookings" ? "page" : undefined}>예약 실적·수수료</Link>
           )}
           {p.has("store:manage") && (
             <Link href="/admin/stores" aria-current={current === "stores" ? "page" : undefined}>QR 매장</Link>
@@ -123,6 +132,9 @@ export function StaffShell({ current, need, children }: { current: ShellPage; ne
             <>
               <Link href="/admin/orders" aria-current={current === "orders" ? "page" : undefined}>주문</Link>
               <Link href="/admin/commerce" aria-current={current === "commerce" ? "page" : undefined}>쇼핑·여행 정산</Link>
+              {p.has("travel_booking:supervise") && (
+                <Link href="/admin/travel-bookings" aria-current={current === "travelbookings" ? "page" : undefined}>여행사 실적·수수료</Link>
+              )}
               <Link href="/admin/ads" aria-current={current === "ads" ? "page" : undefined}>광고비</Link>
             </>
           )}

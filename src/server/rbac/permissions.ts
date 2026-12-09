@@ -50,6 +50,16 @@ export const ACTIONS = [
   "inquiry:update",
   "inquiry:assign",
   "inquiry:attribution_override",
+  /**
+   * 여행사 직접 수납 (owner decision 2026-12-09): AGENCY users get inquiry:read / inquiry:update too, scoped to TOUR
+   * inquiries routed to their own agency (inquiryScope) — incl. the customer's contact data, PII-logged like staff reads.
+   */
+  /** 여행 예약 실적: list / detail (ADMIN all; AGENCY own agency — bookingScope) */
+  "travel_booking:read",
+  /** 여행 예약 실적: record a booking from an inquiry, edit it, complete / cancel / no-show (ADMIN; AGENCY own, unpaid only) */
+  "travel_booking:record",
+  /** 여행사 실적·수수료 supervision: all agencies, commission received, corrections after payment (reason), refund override — ADMIN */
+  "travel_booking:supervise",
   /** 我要卖 photos attached by the customer (2026-12-02: ADMIN only, PII-logged) */
   "inquiry:sell_photos",
   // contract records (broker submits, ADMIN confirms → fee rule snapshot)
@@ -122,7 +132,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Action[]> = {
   ],
   INTERPRETER: ["listing:read", "listing:i18n:translate", "office:i18n:translate", "inquiry:read", "inquiry:update", "content:read", "content:i18n:translate", "settlement:read_own"],
   STORE: ["store:read_own", "settlement:read_own"],
-  AGENCY: ["content:read", "tour:manage_own", "feesplit:read_own", "commerce:settlement_own"],
+  AGENCY: ["content:read", "tour:manage_own", "feesplit:read_own", "commerce:settlement_own", "inquiry:read", "inquiry:update", "travel_booking:read", "travel_booking:record"],
   ADVERTISER: ["content:read", "partner:manage_own", "feesplit:read_own", "commerce:settlement_own"],
   SELLER: ["content:read", "shop:manage_own", "feesplit:read_own", "commerce:settlement_own"],
   CUSTOMER: ["me:favorites", "me:history"],

@@ -19,7 +19,10 @@ import { can } from "../rbac/permissions";
 import { inquiryScope, type Actor } from "../rbac/ownership";
 import { getSetting } from "../settings";
 import { parseListingNo } from "../listings/number";
-import { notifyCommerceInquiryCreated, notifyFindRequestCreated, notifyPartnershipCreated, notifyInquiryAssigned, notifyInquiryCreated, overdueWhere, reminderCutoff } from "../notify/service";
+import {
+  notifyCommerceInquiryCreated, notifyFindRequestCreated, notifyPartnershipCreated, notifyInquiryAssigned, notifyInquiryCreated, notifyTourInquiryCreated,
+  overdueWhere, reminderCutoff,
+} from "../notify/service";
 import { CONTENT_TARGET_TYPE, TARGET_CONTENT_TYPE, loadCommerceTarget, supplierUserIds, type CommerceTarget } from "./targets";
 import { hashIp } from "../tracking/ip";
 import { linkSellPhotos, sellPhotoLimits, sellPhotoViews } from "./sell-photos";
@@ -310,6 +313,9 @@ export async function submitInquiry(body: unknown, ctx: SubmitCtx, db: Db = getD
   if (dupe) return { duplicate: true, inquiry: publicInquiryView(dupe, listing?.listingNo ?? null) };
   const targetType = listing ? "listing" : content ? CONTENT_TARGET_TYPE[content.type] : null;
 
+  // 2026-12-09: a travel product of a registered agency → the agency handles the inquiry (contact data shared, consent text says so)
+  const agency = b.kind === "TOUR" && content?.agencyId ? await db.agency.findFirst({ where: { id: content.agencyId, active: true }, select: { id: true, name: true } }) : null;
+
   const lang = isApiLang(b.lang) ? toDbLang(b.lang) : "zh_CN";
   const created = await db.$transaction(async (tx) => {
     const inq = await tx.inquiry.create({
@@ -320,7 +326,7 @@ export async function submitInquiry(body: unknown, ctx: SubmitCtx, db: Db = getD
         details: details ?? undefined,
         checkOut: b.moveIn && stayDays ? addDays(b.moveIn, stayDays) : null,
         stayDays, stayMonths: b.stayMonths ?? null, people: b.people ?? null, overPeople,
-        note: b.message?.trim() ?? "", lang, status: "NEW", officeId: listing?.officeId ?? null,
+        note: b.message?.trim() ?? "", lang, status: "NEW", officeId: listing?.officeId ?? null, agencyId: agency?.id ?? null,
         storeId: decision.storeId, attributionMethod: decision.method, candidateStoreIds: candidates.map((c) => c.id),
         consentAt: now, consentVersion: currentConsent, ipHash: hashIp(ctx.ip), createdAt: now,
       },
@@ -336,6 +342,9 @@ export async function submitInquiry(body: unknown, ctx: SubmitCtx, db: Db = getD
     else if (b.kind === "FIND_REQUEST")
       // ADMIN users only (never brokers / interpreters / suppliers)
       await notifyFindRequestCreated(tx, { id: inq.id, createdAt: inq.createdAt, details: details ?? {}, hasWechat: !!wechatId, hasPhone: !!inq.phone }, now);
+    else if (agency && content)
+      // agency's accounts (link: the inquiry itself — they contact the customer) + ADMIN users (oversight)
+      await notifyTourInquiryCreated(tx, { id: inq.id, createdAt: inq.createdAt, title: content.titleKo, agencyId: agency.id, agencyName: agency.name, date: b.date ?? null, people: b.people ?? null }, now);
     else if (content) await notifyCommerceInquiryCreated(tx, { id: inq.id, kind: inq.kind, createdAt: inq.createdAt, title: content.titleKo, supplierUserIds: await supplierUserIds(tx, content), targetId: content.id }, now);
     else await notifyInquiryCreated(tx, { id: inq.id, kind: inq.kind, createdAt: inq.createdAt, listingNo: listing?.listingNo ?? null, officeId: inq.officeId, interpreterId: null }, now);
     return inq;
@@ -372,6 +381,9 @@ type Related = {
   submissions: Map<string, { id: string; status: string; payable: boolean; updatedAt: Date }>;
   /** "<targetType>:<id>" → Korean title of the shop item / travel product / partner */
   contentTitles: Map<string, string>;
+  /** 여행 예약 실적 per inquiry id */
+  bookings: Map<string, { id: string; bookingNo: string; status: string; commissionPaid: boolean }>;
+  agencies: Map<string, { id: string; name: string }>;
 };
 
 async function loadRelated(db: DbLike, rows: Inquiry[], extraStoreIds: string[] = [], extraUserIds: string[] = []): Promise<Related> {
@@ -381,12 +393,16 @@ async function loadRelated(db: DbLike, rows: Inquiry[], extraStoreIds: string[] 
   const userIds = [...new Set([...rows.map((r) => r.interpreterId).filter((x): x is string => !!x), ...extraUserIds])];
   const contentRefs = rows.filter((r) => r.targetType && r.targetId && TARGET_CONTENT_TYPE[r.targetType]).map((r) => ({ ownerType: TARGET_CONTENT_TYPE[r.targetType!]!, ownerId: r.targetId! }));
   const contentRows = contentRefs.length ? await db.contentI18n.findMany({ where: { lang: "ko", OR: contentRefs }, select: { ownerType: true, ownerId: true, title: true } }) : [];
-  const [listings, offices, stores, users, subs] = await Promise.all([
+  const agencyIds = [...new Set(rows.map((r) => r.agencyId).filter((x): x is string => !!x))];
+  const tourIds = rows.filter((r) => r.agencyId).map((r) => r.id);
+  const [listings, offices, stores, users, subs, bookings, agencies] = await Promise.all([
     listingIds.length ? db.listing.findMany({ where: { id: { in: listingIds } }, select: { id: true, listingNo: true, sec: true, officeId: true, i18n: { where: { lang: "ko" }, select: { title: true } } } }) : [],
     officeIds.length ? db.brokerOffice.findMany({ where: { id: { in: officeIds } }, select: { id: true, name: true } }) : [],
     storeIds.length ? db.store.findMany({ where: { id: { in: storeIds } }, select: { id: true, code: true, name: true, status: true } }) : [],
     userIds.length ? db.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } }) : [],
     rows.length ? db.contractSubmission.findMany({ where: { inquiryId: { in: rows.map((r) => r.id) } }, select: { id: true, inquiryId: true, status: true, paymentCompletedAt: true, updatedAt: true } }) : [],
+    tourIds.length ? db.travelBooking.findMany({ where: { inquiryId: { in: tourIds } }, select: { id: true, inquiryId: true, bookingNo: true, status: true, commissionPaidAt: true } }) : [],
+    agencyIds.length ? db.agency.findMany({ where: { id: { in: agencyIds } }, select: { id: true, name: true } }) : [],
   ]);
   return {
     listings: new Map(listings.map((l) => [l.id, { id: l.id, listingNo: l.listingNo, sec: l.sec, title: l.i18n[0]?.title ?? "", officeId: l.officeId }])),
@@ -395,10 +411,31 @@ async function loadRelated(db: DbLike, rows: Inquiry[], extraStoreIds: string[] 
     users: new Map(users.map((u) => [u.id, u])),
     submissions: new Map(subs.map((s) => [s.inquiryId, { id: s.id, status: s.status, payable: s.status === "CONFIRMED" && s.paymentCompletedAt !== null, updatedAt: s.updatedAt }])),
     contentTitles: new Map(contentRows.map((c) => [`${CONTENT_TARGET_TYPE[c.ownerType as keyof typeof CONTENT_TARGET_TYPE]}:${c.ownerId}`, c.title])),
+    bookings: new Map(bookings.map((b) => [b.inquiryId, { id: b.id, bookingNo: b.bookingNo, status: b.status, commissionPaid: b.commissionPaidAt !== null }])),
+    agencies: new Map(agencies.map((a) => [a.id, a])),
   };
 }
 
-function itemView(actor: Actor, i: Inquiry, rel: Related, cutoff: Date) {
+/** 결과 미입력: agency travel inquiry, no booking, not closed, and the later of (KST) creation date / travel date + N days < today */
+export function resultMissingOf(i: Pick<Inquiry, "kind" | "agencyId" | "status" | "createdAt" | "checkIn">, hasBooking: boolean, days: number, today: string): boolean {
+  if (i.kind !== "TOUR" || !i.agencyId || hasBooking || i.status === "CLOSED") return false;
+  const created = todayKst(i.createdAt);
+  const travel = i.checkIn ? i.checkIn.toISOString().slice(0, 10) : created;
+  const later = travel > created ? travel : created;
+  return new Date(Date.parse(later + "T00:00:00Z") + days * 86_400_000).toISOString().slice(0, 10) < today;
+}
+
+function resultMissingWhere(days: number, today: string): Prisma.InquiryWhereInput {
+  const limit = new Date(Date.parse(today + "T00:00:00Z") - days * 86_400_000); // later date must be < limit
+  const limitYmd = limit.toISOString().slice(0, 10);
+  return {
+    kind: "TOUR", agencyId: { not: null }, status: { in: ["NEW", "CONTACTED", "CONTRACTED"] }, travelBooking: { is: null },
+    createdAt: { lt: new Date(limitYmd + "T00:00:00+09:00") },
+    OR: [{ checkIn: null }, { checkIn: { lt: limit } }],
+  };
+}
+
+function itemView(actor: Actor, i: Inquiry, rel: Related, cutoff: Date, missing: { days: number; today: string }) {
   const isAdmin = actor.role === "ADMIN";
   const l = i.targetType === "listing" && i.targetId ? rel.listings.get(i.targetId) : undefined;
   const store = i.storeId ? rel.stores.get(i.storeId) : undefined;
@@ -439,6 +476,12 @@ function itemView(actor: Actor, i: Inquiry, rel: Related, cutoff: Date) {
     /** contract submission summary (UI: link to /admin/inquiries/:id/contract) */
     contractSubmission: sub ? { id: sub.id, status: sub.status, payable: sub.payable, updatedAt: sub.updatedAt.toISOString() } : null,
     allowedTransitions: allowedTransitions(actor.role, i.status as InquiryStatusValue),
+    /** TOUR routed to a travel agency (2026-12-09): the agency handles contact, money and the booking record */
+    agency: i.agencyId ? { id: i.agencyId, name: rel.agencies.get(i.agencyId)?.name ?? "" } : null,
+    /** 여행 예약 실적 summary (UI: link to /admin/travel-bookings/:id) */
+    booking: rel.bookings.get(i.id) ?? null,
+    /** 결과 미입력 (setting travel.resultMissingDays) */
+    resultMissing: resultMissingOf(i, rel.bookings.has(i.id), missing.days, missing.today),
   };
 }
 
@@ -460,6 +503,10 @@ const listQuery = z.object({
   kind: z.enum(INQUIRY_KINDS_ALL).optional(),
   /** 상담 관리 tabs: estate (부동산) · shop (상품 구입 문의) · other (기타 문의) — see INQUIRY_GROUPS */
   group: z.enum(["estate", "shop", "other"]).optional(),
+  /** 결과 미입력 (agency travel inquiries without a booking record, setting travel.resultMissingDays) */
+  resultMissing: z.enum(["1", "true", "0", "false"]).optional(),
+  /** ADMIN: travel inquiries of one agency */
+  agencyId: z.string().max(40).optional(),
   overdue: z.enum(["1", "true", "0", "false"]).optional(),
   listingNo: z.string().max(20).optional(),
   storeId: z.string().max(40).optional(),
@@ -481,8 +528,9 @@ function assertStaff(actor: Actor) {
 export async function listInquiries(actor: Actor, q: ListQuery, db: Db = getDb(), now = new Date()) {
   assertStaff(actor);
   const isAdmin = actor.role === "ADMIN";
-  if (!isAdmin && (q.storeId || q.officeId || q.interpreterId)) throw forbidden("이 필터는 운영자만 쓸 수 있습니다.");
+  if (!isAdmin && (q.storeId || q.officeId || q.interpreterId || q.agencyId)) throw forbidden("이 필터는 운영자만 쓸 수 있습니다.");
   const { cutoff } = await reminderCutoff(db, now);
+  const missing = { days: await getSetting(db, "travel.resultMissingDays", now), today: todayKst(now) };
   const and: Prisma.InquiryWhereInput[] = [inquiryScope(actor) as Prisma.InquiryWhereInput];
   if (q.status) {
     const sts = q.status.split(",").map((s) => s.trim()).filter(Boolean);
@@ -492,6 +540,8 @@ export async function listInquiries(actor: Actor, q: ListQuery, db: Db = getDb()
   if (q.kind) and.push({ kind: q.kind });
   if (q.group) and.push({ kind: { in: [...INQUIRY_GROUPS[q.group]] } });
   if (q.overdue === "1" || q.overdue === "true") and.push(overdueWhere(cutoff));
+  if (q.resultMissing === "1" || q.resultMissing === "true") and.push(resultMissingWhere(missing.days, missing.today));
+  if (q.agencyId) and.push({ agencyId: q.agencyId });
   if (q.storeId) and.push({ storeId: q.storeId });
   if (q.officeId) and.push({ officeId: q.officeId });
   if (q.interpreterId) and.push({ interpreterId: q.interpreterId === "none" ? null : q.interpreterId });
@@ -514,9 +564,10 @@ export async function listInquiries(actor: Actor, q: ListQuery, db: Db = getDb()
   const page = rows.slice(0, take);
   const rel = await loadRelated(db, page);
   return {
-    items: page.map((i) => itemView(actor, i, rel, cutoff)),
+    items: page.map((i) => itemView(actor, i, rel, cutoff, missing)),
     nextCursor: rows.length > take ? page[page.length - 1]!.id : null,
     reminderMinutes: Math.round((now.getTime() - cutoff.getTime()) / 60_000),
+    resultMissingDays: missing.days,
   };
 }
 
@@ -533,6 +584,7 @@ export const INQUIRY_PII_FIELDS = ["wechatId", "name", "phone", "email"];
 async function detailView(db: DbLike, actor: Actor, i: Inquiry, now: Date) {
   const isAdmin = actor.role === "ADMIN";
   const { cutoff } = await reminderCutoff(db, now);
+  const missing = { days: await getSetting(db, "travel.resultMissingDays", now), today: todayKst(now) };
   const [history, attributions, assignments] = await Promise.all([
     db.inquiryStatusHistory.findMany({ where: { inquiryId: i.id }, orderBy: [{ at: "asc" }, { id: "asc" }] }),
     isAdmin ? db.inquiryAttributionChange.findMany({ where: { inquiryId: i.id }, orderBy: [{ at: "asc" }, { id: "asc" }] }) : Promise.resolve([]),
@@ -552,7 +604,7 @@ async function detailView(db: DbLike, actor: Actor, i: Inquiry, now: Date) {
     return s ? { id: s.id, code: s.code, name: s.name, status: s.status } : null;
   };
   return {
-    ...itemView(actor, i, rel, cutoff),
+    ...itemView(actor, i, rel, cutoff, missing),
     wechatId: i.wechatId,
     name: i.name,
     phone: i.phone,
@@ -612,6 +664,10 @@ async function hasConfirmedContract(db: DbLike, inquiryId: string) {
   return !!(await db.contractSubmission.findFirst({ where: { inquiryId, status: "CONFIRMED" }, select: { id: true } }));
 }
 
+async function hasTravelBooking(db: DbLike, inquiryId: string) {
+  return !!(await db.travelBooking.findUnique({ where: { inquiryId }, select: { id: true } }));
+}
+
 /** PATCH /api/inquiries/:id */
 export async function patchInquiry(actor: Actor, id: string, body: unknown, ip: string | null, db: Db = getDb()) {
   if (!can(actor.role, "inquiry:update")) throw forbidden();
@@ -629,6 +685,8 @@ export async function patchInquiry(actor: Actor, id: string, body: unknown, ip: 
           : forbidden("이 상태 변경 권한이 없습니다.", { from: cur.status, to: b.status });
       if ((b.status === "CONTACTED" || b.status === "NEW") && (cur.status === "CONTRACTED" || cur.status === "CLOSED") && (await hasConfirmedContract(tx, id)))
         throw new ApiError(409, "CONTRACT_CONFIRMED", "확인된 계약이 있는 문의입니다. 계약 또는 종료 상태만 쓸 수 있습니다.");
+      if ((b.status === "CONTACTED" || b.status === "NEW") && (cur.status === "CONTRACTED" || cur.status === "CLOSED") && (await hasTravelBooking(tx, id)))
+        throw new ApiError(409, "BOOKING_EXISTS", "예약 실적이 입력된 문의입니다. 예약 확정 또는 종료 상태만 쓸 수 있습니다 (취소는 예약 실적에서 처리).");
       data.status = b.status;
       if (b.status === "CLOSED") data.closedAt = now;
       if (cur.status === "CLOSED") data.closedAt = null;

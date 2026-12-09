@@ -7,6 +7,9 @@ import { formatWon } from "@/lib/money";
 import { isLocale, pick, t, translator, type Locale, type MsgKey } from "@/i18n";
 import { ApiError } from "@/server/errors";
 import { getPublicContent } from "@/server/content/public";
+import { getDb } from "@/server/db";
+import { getSetting } from "@/server/settings";
+import { policyLines } from "@/server/travel/policy";
 import { Carousel } from "@/components/customer/Carousel";
 import { DetailSkeleton } from "@/components/customer/ListingDetail";
 import { IntentButton } from "@/components/customer/IntentButton";
@@ -45,6 +48,8 @@ async function Detail({ params }: { params: PageProps<"/[locale]/travel/[id]">["
   await connection();
   const x = await load(id, locale);
   const tr = translator(locale);
+  // agency products (2026-12-09): the agency contacts the customer and collects the full price; fixed refund policy
+  const policy = x.agency ? policyLines(await getSetting(getDb(), "travel.booking.policy"), locale) : null;
   const back = x.tourId ? `/${locale}/tour/${x.tourId}` : `/${locale}/tour`;
   const people =
     x.minPeople && x.capacity ? tr("travel.peopleRange", { min: x.minPeople, max: x.capacity })
@@ -83,10 +88,18 @@ async function Detail({ params }: { params: PageProps<"/[locale]/travel/[id]">["
             </section>
           );
         })}
+        {policy && (
+          <section className="sec" id="cancel-policy">
+            <h2>{tr("travel.policyTitle")}</h2>
+            <ul className="policy">{policy.map((l) => <li key={l}>{l}</li>)}</ul>
+            <p className="fine" style={{ margin: "6px 0 0" }}>{tr("travel.policyNote")}</p>
+          </section>
+        )}
       </main>
       <IntentButton
-        kind="TOUR" targetId={x.id} locale={locale} backHref={back} tour={{ minPeople: x.minPeople, capacity: x.capacity }}
-        s={{ cta: tr("travel.book"), hint: tr("travel.bookHint"), title: tr("inq.title.TOUR"), close: tr("inq.close") }}
+        kind="TOUR" targetId={x.id} locale={locale} backHref={back}
+        tour={{ minPeople: x.minPeople, capacity: x.capacity, agencyName: x.agency?.name ?? null, policy }}
+        s={{ cta: tr("travel.book"), hint: tr(x.agency ? "travel.bookHintAgency" : "travel.bookHint"), title: tr("inq.title.TOUR"), close: tr("inq.close") }}
         form={pick(locale, INQUIRY_KEYS)}
       />
     </>

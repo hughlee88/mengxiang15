@@ -239,6 +239,18 @@ enum InquiryStatus {
   CLOSED
 }
 
+/// 여행 예약 실적 (2026-12-09 owner decision: the travel agency collects the customer's money and records the result)
+enum TravelBookingStatus {
+  /// 예약 확정 (amount may be filled later)
+  CONFIRMED
+  /// 이용 완료 / 실행 완료
+  COMPLETED
+  /// 취소 (amount = cancellation fee the agency kept, 0 when fully refunded)
+  CANCELLED
+  /// 노쇼 (customer did not show; amount kept as entered)
+  NO_SHOW
+}
+
 enum AttributionMethod {
   AUTO_SINGLE
   CUSTOMER_CHOICE
@@ -951,6 +963,10 @@ model Inquiry {
   contractAmount BigInt? @map("contract_amount") // 원 (매매가 등)
 
   officeId          String?           @map("office_id")
+  /// TOUR inquiries submitted since 2026-12-09 (consent 2026-12-v2): the travel product's agency at submission time.
+  /// That agency's AGENCY users handle the inquiry (contact data included, PII-logged). Older inquiries stay null
+  /// (their customers consented to the platform only) and remain ADMIN-handled.
+  agencyId          String?           @map("agency_id")
   interpreterId     String?           @map("interpreter_id")
   /// 귀속 매장
   storeId           String?           @map("store_id")
@@ -980,10 +996,13 @@ model Inquiry {
   /// 我要卖 photos (SELL_REQUEST only; ADMIN-only, never public)
   sellPhotos         SellRequestPhoto[]
   contractSubmission ContractSubmission?
+  /// 여행 예약 실적 (TOUR inquiries of an agency product)
+  travelBooking      TravelBooking?
 
   @@index([status, createdAt])
   @@index([interpreterId])
   @@index([officeId])
+  @@index([agencyId, kind])
   @@index([storeId])
   @@index([userId])
   @@index([targetType, targetId])
@@ -1320,8 +1339,9 @@ model ProductFeeSplitVersion {
   templateVersionId String?           @map("template_version_id")
   createdAt         DateTime          @default(now()) @map("created_at")
 
-  rows   ProductFeeSplitRow[]
-  orders Order[]
+  rows           ProductFeeSplitRow[]
+  orders         Order[]
+  travelBookings TravelBooking[]
 
   @@unique([ownerType, ownerId, version])
   @@index([ownerType, ownerId, effectiveFrom])
@@ -1885,6 +1905,7 @@ model Agency {
   users          User[]
   tours          Tour[]
   travelProducts TravelProduct[]
+  travelBookings TravelBooking[]
 
   @@map("agencies")
 }
@@ -1990,13 +2011,93 @@ model TravelProduct {
   createdAt    DateTime      @default(now()) @map("created_at")
   updatedAt    DateTime      @updatedAt @map("updated_at")
 
-  agency Agency? @relation(fields: [agencyId], references: [id])
-  tour   Tour?   @relation(fields: [tourId], references: [id])
+  agency   Agency?         @relation(fields: [agencyId], references: [id])
+  tour     Tour?           @relation(fields: [tourId], references: [id])
+  bookings TravelBooking[]
 
   @@index([status, submittedAt])
   @@index([agencyId])
   @@index([tourId])
   @@map("travel_products")
+}
+
+/// 여행 예약 실적 (owner decision 2026-12-09). The agency of the travel product talks to the customer, collects the
+/// money itself and records the result here; the platform only supervises and collects its commission.
+///  - one booking per TOUR inquiry; the product fee split version in force at confirmation is frozen in
+///    fee_split_snapshot (same shape as orders.fee_split_snapshot, src/server/commerce/split.ts) and the cancellation
+///    policy (setting travel.booking.policy) in policy_snapshot
+///  - the customer prepays the full price at confirmation (amount); a cancellation refunds by the policy snapshot
+///    (initial: D-3 or earlier 100%, D-2 / D-1 50%, same day 0%), a no-show refunds nothing
+///  - commission: completed trip → every non-agency line of the product fee split of the full price (platform fee + VAT
+///    + other parties such as the QR store); cancellation / no-show → platform share (policy forfeitPlatformBp) of the
+///    kept amount + VAT when the platform party type has vatOnFee. Due service date + 1 day (KST); cancellation →
+///    cancellation date + 1; full refund → nothing due (commission 0)
+///  - once the commission is recorded as paid the agency can no longer change anything; ADMIN corrections need a reason
+///  - money: integer KRW (BigInt); dates: KST calendar dates (@db.Date)
+model TravelBooking {
+  id                   String              @id @default(cuid())
+  /// TB-00001 (travel_booking_no_seq), immutable
+  bookingNo            String              @unique @default(dbgenerated("('TB-'::text || lpad((nextval('travel_booking_no_seq'::regclass))::text, 5, '0'::text))")) @map("booking_no")
+  inquiryId            String              @unique @map("inquiry_id")
+  travelProductId      String              @map("travel_product_id")
+  agencyId             String              @map("agency_id")
+  /// Korean product title at confirmation (staff reports)
+  itemTitle            String              @default("") @map("item_title")
+  status               TravelBookingStatus @default(CONFIRMED)
+  /// 실행일 (KST date)
+  serviceDate          DateTime            @map("service_date") @db.Date
+  people               Int
+  /// full trip price received from the customer at confirmation (owner rule: full prepayment), KRW
+  amount               BigInt
+  /// 입금일 (KST date the agency received the customer's money)
+  paymentReceivedOn    DateTime            @map("payment_received_on") @db.Date
+  /// policy in force at confirmation: {tiers: [{minDaysBefore, refundBp}], forfeitPlatformBp, settingId, effectiveFrom}
+  policySnapshot       Json                @map("policy_snapshot")
+  /// CANCELLED: refund to the customer (policy, or ADMIN override); otherwise 0
+  refundAmount         BigInt              @default(0) @map("refund_amount")
+  /// what the agency keeps = amount − refundAmount (commission base)
+  keptAmount           BigInt              @map("kept_amount")
+  /// ADMIN override of the computed refund (reason required, audited); null = policy applied
+  refundOverrideReason String?             @map("refund_override_reason")
+  memo                 String              @default("")
+  /// product fee split version + frozen snapshot (CommerceSnapshot) taken at confirmation
+  feeSplitVersionId    String              @map("fee_split_version_id")
+  feeSplitSnapshot     Json                @map("fee_split_snapshot")
+  /// commission owed to the platform (0 = nothing due) + per-line breakdown
+  commissionDue        BigInt              @map("commission_due")
+  commissionLines      Json                @map("commission_lines")
+  /// service date + 1; cancellation → cancellation date + 1 (KST)
+  dueDate              DateTime            @map("due_date") @db.Date
+  confirmedAt          DateTime            @default(now()) @map("confirmed_at")
+  confirmedBy          String              @map("confirmed_by")
+  completedAt          DateTime?           @map("completed_at")
+  completedBy          String?             @map("completed_by")
+  /// KST date of the cancellation (CANCELLED)
+  cancelledOn          DateTime?           @map("cancelled_on") @db.Date
+  cancelledBy          String?             @map("cancelled_by")
+  cancelReason         String?             @map("cancel_reason")
+  noShowAt             DateTime?           @map("no_show_at")
+  /// 수수료 수령 (ADMIN): one full payment record
+  commissionPaidOn     DateTime?           @map("commission_paid_on") @db.Date
+  commissionPaidAmount BigInt?             @map("commission_paid_amount")
+  commissionPaidMethod String?             @map("commission_paid_method")
+  commissionPaidRef    String?             @map("commission_paid_ref")
+  commissionPaidBy     String?             @map("commission_paid_by")
+  commissionPaidAt     DateTime?           @map("commission_paid_at")
+  /// last KST date an overdue notice was queued (daily job)
+  overdueNotifiedOn    DateTime?           @map("overdue_notified_on") @db.Date
+  createdAt            DateTime            @default(now()) @map("created_at")
+  updatedAt            DateTime            @updatedAt @map("updated_at")
+
+  inquiry         Inquiry                @relation(fields: [inquiryId], references: [id], onDelete: Restrict)
+  travelProduct   TravelProduct          @relation(fields: [travelProductId], references: [id], onDelete: Restrict)
+  agency          Agency                 @relation(fields: [agencyId], references: [id], onDelete: Restrict)
+  feeSplitVersion ProductFeeSplitVersion @relation(fields: [feeSplitVersionId], references: [id], onDelete: Restrict)
+
+  @@index([agencyId, serviceDate])
+  @@index([status, dueDate])
+  @@index([commissionPaidAt, dueDate])
+  @@map("travel_bookings")
 }
 
 /// 제휴 상점 (광고). ADMIN creates; the linked ADVERTISER account (users.partner_id) edits its own page (re-approval).

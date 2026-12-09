@@ -499,3 +499,4 @@ textarea{padding:10px 12px;resize:vertical}
 .empty2 p{margin:0;color:var(--ink);font-size:var(--fs-body)}
 .empty-acts{display:grid;gap:8px;justify-items:center;margin-top:16px}
 .empty .empty-acts .go{margin:0;width:100%;max-width:260px;min-height:48px;font-size:15px}
+.sec ul.policy{margin:0;padding-left:18px;line-height:1.7;font-size:14px}

@@ -68,6 +68,9 @@ export function listingScope(actor: Actor): Record<string, unknown> {
 
 export interface InquiryOwnership {
   officeId: string | null;
+  /** TOUR inquiries routed to a travel agency (2026-12-09) */
+  agencyId?: string | null;
+  kind?: string;
   interpreterId: string | null;
   storeId: string | null;
   userId: string | null;
@@ -83,6 +86,9 @@ export function canAccessInquiry(actor: Actor, inq: InquiryOwnership): boolean {
       return inq.interpreterId === actor.id;
     case "STORE":
       return !!actor.storeId && inq.storeId === actor.storeId;
+    case "AGENCY":
+      // own agency's travel-product inquiries only — never shop / real estate / another agency
+      return !!actor.agencyId && inq.agencyId === actor.agencyId && inq.kind === "TOUR";
     case "CUSTOMER":
       return !!inq.userId && inq.userId === actor.id;
     default:
@@ -100,11 +106,20 @@ export function inquiryScope(actor: Actor): Record<string, unknown> {
       return { interpreterId: actor.id };
     case "STORE":
       return { storeId: actor.storeId ?? "__none__" };
+    case "AGENCY":
+      return { agencyId: actor.agencyId ?? "__none__", kind: "TOUR", targetType: "travel_product" };
     case "CUSTOMER":
       return { userId: actor.id };
     default:
       return { id: "__none__" };
   }
+}
+
+/** 여행 예약 실적 (travel_bookings) visible to the actor: ADMIN all, AGENCY own agency, nobody else */
+export function bookingScope(actor: Actor): Record<string, unknown> {
+  if (actor.role === "ADMIN") return {};
+  if (actor.role === "AGENCY") return { agencyId: actor.agencyId ?? "__none__" };
+  return { id: "__none__" };
 }
 
 export function canAccessStore(actor: Actor, storeId: string): boolean {

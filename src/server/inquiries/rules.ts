@@ -61,20 +61,21 @@ export const INQUIRY_STATUSES: readonly InquiryStatusValue[] = ["NEW", "CONTACTE
 
 /**
  * Manual status changes (신규 → 연락 → 계약 → 종료). CONTRACTED is normally set by the contract confirmation
- * (contracts/submissions.ts); manually only by ADMIN. Ownership (BROKER own office, INTERPRETER assigned) is checked
+ * (contracts/submissions.ts) or, for agency travel inquiries, by recording the booking (travel/bookings.ts); manually
+ * only by ADMIN. AGENCY (own travel inquiries, 2026-12-09): 상담 중 (CONTACTED), 성사 안 됨 (CLOSED), reopen. Ownership (BROKER own office, INTERPRETER assigned) is checked
  * by the caller.
  */
 export const STATUS_TRANSITIONS: Record<string, readonly Role[]> = {
-  "NEW>CONTACTED": ["ADMIN", "BROKER", "INTERPRETER"],
+  "NEW>CONTACTED": ["ADMIN", "BROKER", "INTERPRETER", "AGENCY"],
   "NEW>CONTRACTED": ["ADMIN"],
   "CONTACTED>CONTRACTED": ["ADMIN"],
-  "NEW>CLOSED": ["ADMIN", "BROKER"],
-  "CONTACTED>CLOSED": ["ADMIN", "BROKER"],
-  "CONTRACTED>CLOSED": ["ADMIN", "BROKER"],
-  /** undo a manual CONTRACTED (refused when a contract was confirmed) */
+  "NEW>CLOSED": ["ADMIN", "BROKER", "AGENCY"],
+  "CONTACTED>CLOSED": ["ADMIN", "BROKER", "AGENCY"],
+  "CONTRACTED>CLOSED": ["ADMIN", "BROKER", "AGENCY"],
+  /** undo a manual CONTRACTED (refused when a contract was confirmed or a travel booking exists) */
   "CONTRACTED>CONTACTED": ["ADMIN"],
-  /** reopen (refused when a contract was confirmed → CLOSED>CONTRACTED instead) */
-  "CLOSED>CONTACTED": ["ADMIN"],
+  /** reopen (refused when a contract was confirmed / a travel booking exists → CLOSED>CONTRACTED instead) */
+  "CLOSED>CONTACTED": ["ADMIN", "AGENCY"],
   "CLOSED>CONTRACTED": ["ADMIN"],
 };
 

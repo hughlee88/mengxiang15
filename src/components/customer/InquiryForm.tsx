@@ -112,7 +112,9 @@ export function InquiryForm({
   const isPartner = kind === "PARTNERSHIP";
   const minP = tour?.minPeople ?? null;
   const capP = tour?.capacity ?? null;
-  const cvars = consentVars(biz, { company: s["inq.consentCompanyFallback"], privacyOfficer: s["inq.consentOfficerFallback"] });
+  /** travel product of an agency: consent names the agency as recipient; the agency contacts the customer (2026-12-09) */
+  const agencyName = isTour && tour?.agencyName ? tour.agencyName : null;
+  const cvars = { ...consentVars(biz, { company: s["inq.consentCompanyFallback"], privacyOfficer: s["inq.consentOfficerFallback"] }), agency: agencyName ?? "" };
 
   async function loadCfg() {
     const c = await getData<Cfg>(`/api/public/inquiries/store-candidates?lang=${locale}`);
@@ -418,7 +420,13 @@ export function InquiryForm({
       <div className="inq-done" role="status">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
         <h2>{s["inq.done.title"]}</h2>
-        <p>{isPartner ? s["inq.done.bodyPartner"] : done.wechat ? fill(s["inq.done.body"], { wechat: done.wechat }) : fill(s["inq.done.bodyPhone"], { phone: done.phone })}</p>
+        <p>{isPartner ? s["inq.done.bodyPartner"] : agencyName && done.wechat ? fill(s["inq.done.bodyTour"], { agency: agencyName, wechat: done.wechat }) : done.wechat ? fill(s["inq.done.body"], { wechat: done.wechat }) : fill(s["inq.done.bodyPhone"], { phone: done.phone })}</p>
+        {agencyName && tour?.policy?.length ? (
+          <div className="cfull" style={{ textAlign: "left" }}>
+            <b>{s["travel.policyTitle"]}</b>
+            <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>{tour.policy.map((l) => <li key={l}>{l}</li>)}</ul>
+          </div>
+        ) : null}
         {done.duplicate && <p className="fine">{s["inq.done.duplicate"]}</p>}
         {kind === "RENT" || kind === "ESTATE" || !backHref ? (
           <Link className="go alt" href={backHref ?? `/${locale}`}>{s["inq.done.more"]}</Link>
@@ -724,15 +732,23 @@ export function InquiryForm({
         </fieldset>
       )}
 
+      {agencyName && tour?.policy?.length ? (
+        <div className="cfull" aria-label={s["travel.policyTitle"]}>
+          <b>{s["travel.policyTitle"]}</b>
+          <ul style={{ margin: "4px 0", paddingLeft: 18 }}>{tour.policy.map((l) => <li key={l}>{l}</li>)}</ul>
+          <span className="fine">{s["travel.policyNote"]}</span>
+        </div>
+      ) : null}
+
       <div className="consent">
         <label className="chk">
           <input data-field="consent" type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} aria-invalid={inv("consent")} aria-describedby="inq-consent-ver" />
-          <span>{fill(s[isFind ? "inq.consentFind" : isPartner ? "inq.consentPartner" : "inq.consent"], cvars)} {req}</span>
+          <span>{fill(s[isFind ? "inq.consentFind" : isPartner ? "inq.consentPartner" : agencyName ? "inq.consentTour" : "inq.consent"], cvars)} {req}</span>
         </label>
         <button type="button" className="lnk" aria-expanded={consentOpen} aria-controls="inq-consent-full" onClick={() => setConsentOpen((v) => !v)}>
           {consentOpen ? s["inq.consentLess"] : s["inq.consentMore"]}
         </button>
-        {consentOpen && <div id="inq-consent-full" className="cfull">{fill(s[isFind ? "inq.consentFindFull" : isPartner ? "inq.consentPartnerFull" : "inq.consentFull"], cvars)}</div>}
+        {consentOpen && <div id="inq-consent-full" className="cfull">{fill(s[isFind ? "inq.consentFindFull" : isPartner ? "inq.consentPartnerFull" : agencyName ? "inq.consentTourFull" : "inq.consentFull"], cvars)}</div>}
         {cfg?.consentVersion ? <span id="inq-consent-ver" className="fine" translate="no">{fill(s["inq.consentVersion"], { v: cfg.consentVersion })}</span> : null}
       </div>
 

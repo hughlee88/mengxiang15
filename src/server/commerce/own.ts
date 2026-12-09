@@ -14,6 +14,7 @@ import { parsePeriod } from "../stores/stats";
 import { currentLines, orderInclude, retainedOf } from "./orders";
 import { serializeInvoice } from "./partner-invoices";
 import { ownQuery } from "./schemas";
+import { listBookings } from "../travel/bookings";
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 
@@ -75,9 +76,13 @@ export async function supplierOwnSettlement(db: Db, actor: Actor, q: unknown, no
       refunds: o.refunds.map((r) => ({ amount: moneyToApi(r.amount), refundedAt: iso(r.refundedAt), ruleCode: r.ruleCode })),
     };
   });
+  // AGENCY (2026-12-09): travel results are recorded by the agency itself → commission it owes the platform
+  const travel = actor.role === "AGENCY" ? (await listBookings(db, actor, {}, now)).totals : null;
   return {
     period: { from: p.from, to: p.to },
     kind: sup.sellerType,
+    /** AGENCY: 여행 예약 실적·수수료 summary (all periods) — details at /admin/travel-bookings */
+    travelCommission: travel ? { ...travel, link: "/admin/travel-bookings" } : null,
     orders: items,
     statements: statements.map((s) => ({
       month: s.month, seq: s.seq, gross: moneyToApi(s.grossAmount), refunds: moneyToApi(s.refundAmount),

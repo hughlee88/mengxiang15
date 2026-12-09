@@ -245,8 +245,58 @@ function lineCreate(l: SplitLine, extra: { kind: "ORIGINAL" | "ADJUSTMENT"; mont
   };
 }
 
-/** POST /api/admin/orders */
-export async function createOrder(db: Db, actor: Actor, body: unknown, ip?: string, now = new Date()) {
+/**
+ * Freezes the product fee split in force at `now` into a CommerceSnapshot (+ party types, VAT rate, rounding, payees
+ * resolved from the given QR store / interpreter / supplier, the platform-wide unresolved-share rule). Shared by orders
+ * and travel bookings (src/server/travel/bookings.ts). 409 FEE_SPLIT_MISSING when the product has no split.
+ */
+export async function freezeCommerceSnapshot(
+  tx: DbLike,
+  ownerType: "SHOP_ITEM" | "TRAVEL_PRODUCT",
+  itemId: string,
+  ctx: { storeId: string | null; interpreterId: string | null; supplier: PayeeRef },
+  now: Date,
+) {
+  const version = await getProductSplitAt(tx, ownerType, itemId, now);
+  if (!version) throw new ApiError(409, "FEE_SPLIT_MISSING", "상품의 수수료 배분이 없습니다. 운영자가 배분을 먼저 저장하세요.");
+  const vatBp = await getSetting(tx, "tax.vat.bp", now);
+  const rounding = await getSetting(tx, "commerce.rounding", now);
+  const parties = await tx.partyType.findMany({ orderBy: [{ sort: "asc" }, { code: "asc" }] });
+  const supplierPt = parties.find((p) => p.active && p.resolver === "PRODUCT_SUPPLIER");
+  if (!supplierPt) throw new ApiError(500, "SUPPLIER_PARTY_TYPE_MISSING", "판매자(공급자) 당사자 유형이 없습니다.");
+  const resolverOf = new Map(parties.map((p) => [p.id, p.resolver]));
+  const base = await buildProductFeeSplitSnapshot(tx, version, vatBp);
+  const payees: PayeeRef[] = version.rows.map((r) => {
+    if (r.accountKind && r.accountId) return { accountKind: r.accountKind, accountId: r.accountId };
+    switch (resolverOf.get(r.partyTypeId)) {
+      case "ATTRIBUTED_STORE":
+        return ctx.storeId ? { accountKind: AccountKind.STORE, accountId: ctx.storeId } : { accountKind: null, accountId: null };
+      case "ASSIGNED_INTERPRETER":
+        return ctx.interpreterId ? { accountKind: AccountKind.USER, accountId: ctx.interpreterId } : { accountKind: null, accountId: null };
+      case "PRODUCT_SUPPLIER":
+        return ctx.supplier;
+      default:
+        return { accountKind: null, accountId: null };
+    }
+  });
+  // owner decision 2026-12-05: the platform-wide rule for shares without a payee lives on the fee rule version
+  const unresolvedShareTo = (await getFeeRuleVersionAt(tx, now))?.unresolvedShareTo ?? "HOLD";
+  const snap: CommerceSnapshot = { ...(base as unknown as Omit<CommerceSnapshot, "rounding" | "supplierPartyTypeId" | "supplier" | "payees">), rounding, supplierPartyTypeId: supplierPt.id, supplier: ctx.supplier, payees, unresolvedShareTo };
+  return { version, snap };
+}
+
+/** Korean message of the 2026-12-09 rule (also shown by the admin UI) */
+export const TRAVEL_AGENCY_COLLECTS_MESSAGE =
+  "여행사 상품은 플랫폼 주문을 만들지 않습니다 (2026-12-09 사업자 결정: 여행사가 고객 대금을 직접 받습니다). 상담 관리의 문의 화면에서 '예약 실적'으로 기록하고, 수수료는 '여행사 실적·수수료'에서 관리하세요.";
+
+/**
+ * POST /api/admin/orders. Travel products of a registered agency are refused with 409 TRAVEL_AGENCY_COLLECTS (owner
+ * decision 2026-12-09: the agency collects the money; results are travel bookings, src/server/travel/bookings.ts).
+ * Platform-run travel products (no agency) and shop items keep this flow. Existing travel orders stay readable and keep
+ * every later step (payment, fulfilment, no-show, cancellation, closing).
+ * `opts.legacyTravel` skips the refusal — tests / data repair only (reproducing pre-2026-12-09 orders); no API route sets it.
+ */
+export async function createOrder(db: Db, actor: Actor, body: unknown, ip?: string, now = new Date(), opts: { legacyTravel?: boolean } = {}) {
   const b = orderCreateSchema.parse(body);
   let inq: { id: string; kind: string; targetType: string | null; targetId: string | null; userId: string | null; visitorId: string | null; storeId: string | null; interpreterId: string | null; checkIn: Date | null; details: unknown } | null = null;
   if (b.inquiryId) {
@@ -262,6 +312,8 @@ export async function createOrder(db: Db, actor: Actor, body: unknown, ip?: stri
   const itemId = b.itemId ?? (inq && inq.targetType === map?.targetType ? inq.targetId : null);
   if (!itemId) throw new ApiError(400, "ITEM_REQUIRED", "상품을 선택하세요.");
   const item = await loadItem(db, kind, itemId);
+  if (kind === "TRAVEL" && item.sellerType === "AGENCY" && !opts.legacyTravel)
+    throw new ApiError(409, "TRAVEL_AGENCY_COLLECTS", TRAVEL_AGENCY_COLLECTS_MESSAGE, { inquiryId: inq?.id ?? null, itemId });
 
   if (b.userId) {
     const u = await db.user.findUnique({ where: { id: b.userId }, select: { role: true } });
@@ -288,32 +340,7 @@ export async function createOrder(db: Db, actor: Actor, body: unknown, ip?: stri
 
   const { id, warnings } = await db.$transaction(
     async (tx) => {
-      const version = await getProductSplitAt(tx, item.ownerType, itemId, now);
-      if (!version) throw new ApiError(409, "FEE_SPLIT_MISSING", "상품의 수수료 배분이 없습니다. 운영자가 배분을 먼저 저장하세요.");
-      const vatBp = await getSetting(tx, "tax.vat.bp", now);
-      const rounding = await getSetting(tx, "commerce.rounding", now);
-      const parties = await tx.partyType.findMany({ orderBy: [{ sort: "asc" }, { code: "asc" }] });
-      const supplierPt = parties.find((p) => p.active && p.resolver === "PRODUCT_SUPPLIER");
-      if (!supplierPt) throw new ApiError(500, "SUPPLIER_PARTY_TYPE_MISSING", "판매자(공급자) 당사자 유형이 없습니다.");
-      const resolverOf = new Map(parties.map((p) => [p.id, p.resolver]));
-      const supplier = supplierPayee(item.sellerType, item.sellerId);
-      const base = await buildProductFeeSplitSnapshot(tx, version, vatBp);
-      const payees: PayeeRef[] = version.rows.map((r) => {
-        if (r.accountKind && r.accountId) return { accountKind: r.accountKind, accountId: r.accountId };
-        switch (resolverOf.get(r.partyTypeId)) {
-          case "ATTRIBUTED_STORE":
-            return storeId ? { accountKind: AccountKind.STORE, accountId: storeId } : { accountKind: null, accountId: null };
-          case "ASSIGNED_INTERPRETER":
-            return inq?.interpreterId ? { accountKind: AccountKind.USER, accountId: inq.interpreterId } : { accountKind: null, accountId: null };
-          case "PRODUCT_SUPPLIER":
-            return supplier;
-          default:
-            return { accountKind: null, accountId: null };
-        }
-      });
-      // owner decision 2026-12-05: the platform-wide rule for shares without a payee lives on the fee rule version
-      const unresolvedShareTo = (await getFeeRuleVersionAt(tx, now))?.unresolvedShareTo ?? "HOLD";
-      const snap: CommerceSnapshot = { ...(base as unknown as Omit<CommerceSnapshot, "rounding" | "supplierPartyTypeId" | "supplier" | "payees">), rounding, supplierPartyTypeId: supplierPt.id, supplier, payees, unresolvedShareTo };
+      const { version, snap } = await freezeCommerceSnapshot(tx, item.ownerType, itemId, { storeId, interpreterId: inq?.interpreterId ?? null, supplier: supplierPayee(item.sellerType, item.sellerId) }, now);
       const { lines, capped } = computeCommerceSplit(snap, amount, b.qty);
       const policy = await refundPolicyAt(tx, kind, now);
       const title = (await tx.contentI18n.findUnique({ where: { ownerType_ownerId_lang: { ownerType: item.ownerType, ownerId: itemId, lang: "ko" } }, select: { title: true } }))?.title ?? "";

@@ -29,6 +29,23 @@ export const INQ_STATUS_KO: Record<string, string> = { NEW: "신규", CONTACTED:
 export const INQ_STATUS_BD: Record<string, string> = { NEW: "pending", CONTACTED: "pub", CONTRACTED: "approved", CLOSED: "" };
 /** status button wording (target status) */
 export const INQ_TO_KO: Record<string, string> = { NEW: "신규로", CONTACTED: "연락 상태로", CONTRACTED: "계약으로", CLOSED: "종료" };
+/**
+ * 여행사가 직접 응대하는 여행 상품 문의 (2026-12-09): the same statuses with travel wording —
+ * 상담 중 (CONTACTED) / 예약 확정 (CONTRACTED, set by recording the booking) / 성사 안 됨 (CLOSED)
+ */
+export const TOUR_STATUS_KO: Record<string, string> = { NEW: "신규", CONTACTED: "상담 중", CONTRACTED: "예약 확정", CLOSED: "종료 (성사 안 됨)" };
+export const TOUR_TO_KO: Record<string, string> = { NEW: "신규로", CONTACTED: "상담 중으로", CONTRACTED: "예약 확정으로", CLOSED: "성사 안 됨 (종료)" };
+/** status label of an inquiry item (travel wording for agency-handled travel inquiries) */
+export const inqStatusKo = (i: { kind: string; agency?: unknown }, st: string) => (i.kind === "TOUR" && i.agency ? TOUR_STATUS_KO[st] : INQ_STATUS_KO[st]) ?? st;
+
+/* ───── 여행 예약 실적 · 수수료 ───── */
+export const BOOKING_STATUS_KO: Record<string, string> = { CONFIRMED: "예약 확정", COMPLETED: "이용 완료", CANCELLED: "취소", NO_SHOW: "노쇼" };
+export const BOOKING_STATUS_BD: Record<string, string> = { CONFIRMED: "pub", COMPLETED: "approved", CANCELLED: "", NO_SHOW: "pending" };
+export const COMMISSION_STATE_KO: Record<string, string> = { NONE: "납부할 수수료 없음", PAID: "납부 확인", OVERDUE: "기한 지남 · 미납", UNPAID: "미납 (기한 전)" };
+export const COMMISSION_STATE_BD: Record<string, string> = { NONE: "", PAID: "approved", OVERDUE: "miss", UNPAID: "pending" };
+export const COMMISSION_BASIS_KO: Record<string, string> = { FEE_SPLIT: "상품 수수료 배분 (이용 금액 전체)", FORFEIT: "위약금 배분 (취소·노쇼로 여행사가 가진 금액)", NONE: "없음 (전액 환불)" };
+export const COMMISSION_METHOD_KO: Record<string, string> = { TRANSFER: "계좌이체", CASH: "현금", OTHER: "기타" };
+
 export const INQ_KIND_KO: Record<string, string> = {
   RENT: "임대", ESTATE: "부동산", ASK: "자문", SHOP: "쇼핑", TOUR: "여행 상품", TRAVEL: "여행 상품", AD: "제휴 상점", REPORT: "토지 보고서",
   LAND_REPORT: "토지 보고서(유료)", SELL_REQUEST: "중고 판매 요청", FIND_REQUEST: "구해 주세요", PARTNERSHIP: "제휴 문의",

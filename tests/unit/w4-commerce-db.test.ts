@@ -31,6 +31,8 @@ async function code(p: Promise<unknown>): Promise<string | null> {
   }
 }
 let seq = 0;
+/** travel orders of agency products are refused since 2026-12-09 (agency collects); these tests cover legacy / repair data */
+const LEGACY = { legacyTravel: true };
 
 d("W4 commerce (DB)", () => {
   let db: Awaited<ReturnType<typeof import("@/server/db")["getDb"]>>;
@@ -200,8 +202,9 @@ d("W4 commerce (DB)", () => {
 
   it("travel: tiers by KST days before the service date; 50% refund re-split exactly; same day 0% (cancelled, all retained)", async () => {
     const inq = await inquiry("TOUR", "travel_product", "seed_travel_1", { details: { date: "2026-09-20" }, people: 2 });
-    expect(await code(O.createOrder(db, admin as never, { inquiryId: inq, qty: 1 }))).toBe("QTY_BELOW_MIN");
-    const t = (await O.createOrder(db, admin as never, { inquiryId: inq, qty: 2 })).order;
+    expect(await code(O.createOrder(db, admin as never, { inquiryId: inq, qty: 2 }))).toBe("TRAVEL_AGENCY_COLLECTS"); // owner decision 2026-12-09
+    expect(await code(O.createOrder(db, admin as never, { inquiryId: inq, qty: 1 }, undefined, undefined, LEGACY))).toBe("QTY_BELOW_MIN");
+    const t = (await O.createOrder(db, admin as never, { inquiryId: inq, qty: 2 }, undefined, undefined, LEGACY)).order;
     travel = t.id;
     expect(t).toMatchObject({ kind: "TRAVEL", category: "TRAVEL", serviceDate: "2026-09-20", amount: 178_000, sellerType: "AGENCY", sellerId: "seed_agency_1" });
     expect(t.refundPolicy).toMatchObject({ kind: "TRAVEL", settingId: "set_refund_travel_tiers_1" });
@@ -220,14 +223,14 @@ d("W4 commerce (DB)", () => {
     expect(c.order.splits.every((s) => s.month === "2026-09")).toBe(true);
 
     // same-day cancellation: allowed, nothing refunded → CANCELLED, full amount stays as sales
-    const t2 = (await O.createOrder(db, admin as never, { kind: "TRAVEL", itemId: "seed_travel_1", qty: 2, serviceDate: "2026-09-25" })).order.id;
+    const t2 = (await O.createOrder(db, admin as never, { kind: "TRAVEL", itemId: "seed_travel_1", qty: 2, serviceDate: "2026-09-25" }, undefined, undefined, LEGACY)).order.id;
     await pay(t2, "2026-09-02T10:00:00+09:00", 178_000);
     const c2 = await O.cancelOrder(db, admin as never, t2, { reason: "당일 취소", requestedAt: "2026-09-25T08:00:00+09:00" });
     expect(c2.order).toMatchObject({ status: "CANCELLED", refundAmount: 0, retainedAmount: 178_000 });
     expect(c2.order.splits.filter((s) => s.kind === "ADJUSTMENT")).toEqual([]);
     expect(c2.order.splits.every((s) => s.month === "2026-09")).toBe(true); // month of the cancellation request (nothing refunded)
     // after the service date: override only
-    const t3 = (await O.createOrder(db, admin as never, { kind: "TRAVEL", itemId: "seed_travel_1", qty: 2, serviceDate: "2026-09-26" })).order.id;
+    const t3 = (await O.createOrder(db, admin as never, { kind: "TRAVEL", itemId: "seed_travel_1", qty: 2, serviceDate: "2026-09-26" }, undefined, undefined, LEGACY)).order.id;
     await pay(t3, "2026-09-03T10:00:00+09:00", 178_000);
     expect(await code(O.cancelOrder(db, admin as never, t3, { reason: "노쇼", requestedAt: "2026-09-27T09:00:00+09:00" }))).toBe("NOT_CANCELLABLE");
     expect(await O.refundQuote(db, t3, { requestedAt: "2026-09-27T09:00:00+09:00" })).toMatchObject({ cancellable: false, refundAmount: 0 });
@@ -480,7 +483,7 @@ d("W4 commerce (DB)", () => {
   });
   it("travel no-show: service date passed only; settles in the service date's month (closed → next open); override refund after → refund month; cancel+override after service → service month", async () => {
     const travelOrder = async (serviceDate: string) => {
-      const id = (await O.createOrder(db, admin as never, { kind: "TRAVEL", itemId: "seed_travel_1", qty: 2, serviceDate, userId: customer.id })).order.id;
+      const id = (await O.createOrder(db, admin as never, { kind: "TRAVEL", itemId: "seed_travel_1", qty: 2, serviceDate, userId: customer.id }, undefined, undefined, LEGACY)).order.id;
       await pay(id, "2026-11-25T10:00:00+09:00", 178_000);
       return id;
     };
@@ -516,7 +519,7 @@ d("W4 commerce (DB)", () => {
     expect(nb).toMatchObject({ fulfilmentType: "NO_SHOW", settleMonth: "2027-01" });
 
     // shop orders / unpaid orders cannot be no-shows
-    const unpaid = (await O.createOrder(db, admin as never, { kind: "TRAVEL", itemId: "seed_travel_1", qty: 2, serviceDate: "2027-01-05" })).order.id;
+    const unpaid = (await O.createOrder(db, admin as never, { kind: "TRAVEL", itemId: "seed_travel_1", qty: 2, serviceDate: "2027-01-05" }, undefined, undefined, LEGACY)).order.id;
     expect(await code(O.noShowOrder(db, admin as never, unpaid, {}, undefined, febNow))).toBe("ORDER_NOT_PAID");
     const shop = (await O.createOrder(db, admin as never, { kind: "SHOP", itemId: BASIS_ITEM })).order.id;
     expect(await code(O.noShowOrder(db, admin as never, shop, {}, undefined, febNow))).toBe("NO_SHOW_TRAVEL_ONLY");

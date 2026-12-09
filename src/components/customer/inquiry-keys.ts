@@ -10,7 +10,8 @@ export const INQUIRY_KEYS = [
   "inq.peopleValue", "inq.peopleMax", "inq.peopleOverOk", "inq.message", "inq.messageAsk", "inq.messageAskPh",
   "inq.store.title", "inq.store.hint", "inq.store.code", "inq.store.photo",
   "inq.consent", "inq.consentMore", "inq.consentLess", "inq.consentVersion", "inq.consentFull",
-  "inq.consentFind", "inq.consentFindFull", "inq.consentPartner", "inq.consentPartnerFull",
+  "inq.consentFind", "inq.consentFindFull", "inq.consentPartner", "inq.consentPartnerFull", "inq.consentTour", "inq.consentTourFull",
+  "inq.done.bodyTour", "travel.policyTitle", "travel.policyNote",
   "inq.consentCompanyFallback", "inq.consentOfficerFallback",
   "inq.submit", "inq.submitAsk", "inq.submitShop", "inq.submitTour", "inq.submitAd", "inq.submitReport", "inq.submitSell", "inq.submitFind",
   "inq.submitting", "inq.done.title", "inq.done.body", "inq.done.duplicate", "inq.done.more", "inq.done.back",
@@ -55,4 +56,8 @@ export interface InquiryTerms {
 export interface TourLimits {
   minPeople: number | null;
   capacity: number | null;
+  /** travel product of a registered agency (2026-12-09): the agency contacts the customer and gets the contact data */
+  agencyName?: string | null;
+  /** cancellation / refund policy lines in the page language (setting travel.booking.policy) */
+  policy?: string[] | null;
 }

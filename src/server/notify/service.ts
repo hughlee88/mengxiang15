@@ -44,6 +44,12 @@ export async function officeBrokerRecipients(db: DbLike, officeId: string | null
   return (await db.user.findMany({ where: { role: "BROKER", status: "ACTIVE", officeId }, select: userSelect, orderBy: { createdAt: "asc" } })).map(toRecipient);
 }
 
+/** active AGENCY accounts of a travel agency */
+export async function agencyRecipients(db: DbLike, agencyId: string | null | undefined): Promise<Recipient[]> {
+  if (!agencyId) return [];
+  return (await db.user.findMany({ where: { role: "AGENCY", status: "ACTIVE", agencyId }, select: userSelect, orderBy: { createdAt: "asc" } })).map(toRecipient);
+}
+
 export async function userRecipient(db: DbLike, userId: string | null | undefined): Promise<Recipient[]> {
   if (!userId) return [];
   const u = await db.user.findFirst({ where: { id: userId, status: "ACTIVE" }, select: userSelect });
@@ -164,6 +170,52 @@ export async function notifyCommerceInquiryCreated(
       eventKey: "supplier",
     });
   return n;
+}
+
+/**
+ * New TOUR inquiry of an agency's travel product (owner decision 2026-12-09) → that agency's accounts (they contact
+ * the customer directly and record the booking) + ADMIN users (oversight). Everyone gets the inquiry link; the agency
+ * can open only its own agency's travel inquiries (inquiryScope). No customer personal data in the message.
+ */
+export async function notifyTourInquiryCreated(
+  db: DbLike,
+  inq: { id: string; createdAt: Date; title: string; agencyId: string; agencyName: string; date: string | null; people: number | null },
+  now = new Date(),
+) {
+  return enqueue(db, {
+    template: "INQ_TOUR_V1",
+    recipients: [...(await agencyRecipients(db, inq.agencyId)), ...(await adminRecipients(db))],
+    payload: {
+      상품명: inq.title || "-",
+      여행사: inq.agencyName || "-",
+      여행일: inq.date ?? "-",
+      인원: inq.people ? `${inq.people}명` : "-",
+      접수시각: formatKst(inq.createdAt),
+      응답기한분: await getSetting(db, "inquiry.reminder.minutes", now),
+      링크: staffLink(`/admin/inquiries/${inq.id}`),
+    },
+    related: { type: "inquiry", id: inq.id },
+  });
+}
+
+/**
+ * 여행 수수료 납부 기한 경과 → the booking's agency accounts + ADMIN users. One notice per booking per KST day
+ * (eventKey = that day; the caller claims overdue_notified_on first).
+ */
+export async function notifyTravelCommissionOverdue(
+  db: DbLike,
+  b: { id: string; bookingNo: string; agencyId: string; agencyName: string; title: string; serviceDate: string; due: number; dueDate: string; day: string },
+) {
+  return enqueue(db, {
+    template: "TRAVEL_COMMISSION_OVERDUE_V1",
+    recipients: [...(await agencyRecipients(db, b.agencyId)), ...(await adminRecipients(db))],
+    payload: {
+      예약번호: b.bookingNo, 여행사: b.agencyName || "-", 상품명: b.title || "-", 이용일: b.serviceDate,
+      수수료: `${b.due.toLocaleString("ko-KR")}원`, 납부기한: b.dueDate, 링크: staffLink(`/admin/travel-bookings/${b.id}`),
+    },
+    related: { type: "travel_booking", id: b.id },
+    eventKey: b.day,
+  });
 }
 
 const FIND_CAT_KO: Record<string, string> = { luxury: "명품", living: "생활용품", beauty: "화장품·건강보조식품" };
@@ -357,7 +409,8 @@ export async function reminderCutoff(db: DbLike, now = new Date()): Promise<{ mi
 }
 
 /**
- * Re-notifies ADMIN users (INQ_REMIND_V1) once per inquiry that is overdue. reminderSentAt is claimed atomically, so
+ * Re-notifies ADMIN users (INQ_REMIND_V1) once per inquiry that is overdue — for a TOUR inquiry routed to a travel agency
+ * also that agency's accounts (they handle it; ADMIN gets the same notice as escalation). reminderSentAt is claimed atomically, so
  * parallel runners never send twice.
  */
 export async function runInquiryReminders(opts: { db?: Db; now?: Date; limit?: number } = {}): Promise<{ due: number; reminded: number }> {
@@ -368,7 +421,7 @@ export async function runInquiryReminders(opts: { db?: Db; now?: Date; limit?: n
     where: { ...overdueWhere(cutoff), reminderSentAt: null },
     orderBy: { createdAt: "asc" },
     take: Math.min(Math.max(opts.limit ?? 100, 1), 1000),
-    select: { id: true, kind: true, createdAt: true, officeId: true, interpreterId: true, targetType: true, targetId: true },
+    select: { id: true, kind: true, createdAt: true, officeId: true, interpreterId: true, targetType: true, targetId: true, agencyId: true },
   });
   let reminded = 0;
   for (const inq of due) {
@@ -379,7 +432,8 @@ export async function runInquiryReminders(opts: { db?: Db; now?: Date; limit?: n
       const elapsed = Math.max(minutes, Math.floor((now.getTime() - inq.createdAt.getTime()) / 60_000));
       await enqueue(tx, {
         template: "INQ_REMIND_V1",
-        recipients: await adminRecipients(tx),
+        // travel inquiries routed to an agency (2026-12-09): the agency that must respond + ADMIN users (escalation)
+        recipients: [...(await agencyRecipients(tx, inq.kind === "TOUR" ? inq.agencyId : null)), ...(await adminRecipients(tx))],
         payload: { 물건번호: listingNo ?? "없음", 문의종류: INQUIRY_KIND_KO[inq.kind] ?? inq.kind, 접수시각: formatKst(inq.createdAt), 경과분: elapsed, 링크: staffLink(`/admin/inquiries/${inq.id}`) },
         related: { type: "inquiry", id: inq.id },
       });
