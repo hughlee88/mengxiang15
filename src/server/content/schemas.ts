@@ -85,8 +85,8 @@ const travelFields = () => ({
 
 const partnerFields = () => ({
   name: z.string().trim().min(1).max(80),
-  area: z.enum(keys(PARTNER_AREAS)).or(z.literal("")),
-  category: z.enum(keys(PARTNER_CATEGORIES)),
+  area: z.enum(keys(PARTNER_AREAS), { message: "지역을 선택하세요." }),
+  category: z.enum(keys(PARTNER_CATEGORIES), { message: "업종을 선택하세요." }),
   phone,
   wechatId: wechat,
   couponCode: z.string().trim().max(40),

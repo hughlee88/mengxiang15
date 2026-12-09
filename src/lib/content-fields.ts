@@ -57,21 +57,33 @@ export const TOUR_AREAS: Record<string, Label> = {
   island: { ko: "부속 섬", zh: "附属岛屿" },
 };
 
-/** region codes for partner shops (same as rental areas, demo AREAS) */
+/** region codes for partner shops (all of Jeju). Required when a partner is saved. */
 export const PARTNER_AREAS: Record<string, Label> = {
-  nohyeong: { ko: "노형동", zh: "老衡洞" },
-  yeon: { ko: "연동", zh: "莲洞" },
-  other: { ko: "기타", zh: "其他" },
+  new_jeju: { ko: "신제주", zh: "新济州" },
+  old_jeju: { ko: "구제주", zh: "老济州" },
+  seogwipo: { ko: "서귀포시", zh: "西归浦市" },
+  east: { ko: "동부", zh: "东部" },
+  west: { ko: "서부", zh: "西部" },
+  island: { ko: "부속섬", zh: "附属岛屿" },
 };
 
+/** partner business types (order = chip order on the customer screen) */
 export const PARTNER_CATEGORIES: Record<string, Label> = {
   food: { ko: "음식점", zh: "餐饮" },
   exchange: { ko: "환전", zh: "外币兑换" },
-  beauty: { ko: "미용", zh: "美容" },
+  medical: { ko: "의료", zh: "医疗" },
+  beauty: { ko: "미용", zh: "美容美发" },
   shopping: { ko: "쇼핑", zh: "购物" },
+  lodging: { ko: "숙박", zh: "住宿" },
   service: { ko: "생활 서비스", zh: "生活服务" },
   other: { ko: "기타", zh: "其他" },
 };
+
+/** customer label of a partner region code ("" for an unknown / empty code) */
+export function partnerAreaLabel(code: string | null | undefined, locale: string): string {
+  const l = code ? PARTNER_AREAS[code] : undefined;
+  return l ? (locale === "ko" ? l.ko : l.zh) : "";
+}
 
 export const TRAVEL_UNITS: Record<string, Label> = {
   per_person: { ko: "1인", zh: "每人" },

@@ -75,8 +75,8 @@ const FIELDS: Record<ContentType, FieldDef[]> = {
   ],
   PARTNER: [
     { key: "name", label: "상점 이름 (한국어)", kind: "text", admin: true, required: true, max: 80 },
-    { key: "category", label: "업종", kind: "select", options: opts(PARTNER_CATEGORIES) },
-    { key: "area", label: "지역", kind: "select", options: [["", "선택 안 함"], ...opts(PARTNER_AREAS)] },
+    { key: "category", label: "업종 (필수)", kind: "select", options: opts(PARTNER_CATEGORIES) },
+    { key: "area", label: "지역 (필수)", kind: "select", options: [["", "선택하세요"], ...opts(PARTNER_AREAS)] },
     { key: "phone", label: "전화", kind: "text", max: 30 },
     { key: "wechatId", label: "위챗 ID", kind: "text", max: 40 },
     { key: "couponCode", label: "쿠폰 코드", kind: "text", max: 40 },

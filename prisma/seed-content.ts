@@ -172,11 +172,11 @@ export async function seedContent(db: PrismaClient, ctx: Ctx) {
 
   // ── partners (demo a1 / a2), each with its own advertiser account
   const PARTNERS = [
-    { id: "seed_partner_1", email: "advertiser1@m15.local", name: "제주 흑돼지 식당 (예시)", area: "nohyeong", category: "food", phone: "064-000-2222", couponCode: "M15PORK",
+    { id: "seed_partner_1", email: "advertiser1@m15.local", name: "제주 흑돼지 식당 (예시)", area: "new_jeju", category: "food", phone: "064-000-2222", couponCode: "M15PORK",
       media: [{ cat: "video" as const, file: "a1.mp4" }, { cat: "photo" as const, file: "a1-1.jpg" }, { cat: "photo" as const, file: "a1-2.jpg" }],
       ko: { title: "제주 흑돼지 식당 (예시)", desc: "제주 흑돼지 구이 전문점입니다.\n중국어 메뉴가 있고 위챗페이·알리페이 결제가 됩니다 (예시).", extra: { address: "제주시 노형동 (예시)", openHours: "11:00~23:00", benefit: "이 페이지를 보여 주시면 테이블당 음료 1병 무료 (예시).", benefitShort: "테이블당 음료 무료 (예시)" } },
       zh: { title: "济州黑猪肉餐厅（示例）", desc: "济州特色黑猪肉烤肉店。\n提供中文菜单，可以刷微信和支付宝（示例）。", extra: { address: "济州市 老衡洞（示例）", openHours: "11:00~23:00", benefit: "出示本页面：每桌赠送饮料一瓶（示例）。", benefitShort: "平台用户每桌赠饮料（示例）" } } },
-    { id: "seed_partner_2", email: "advertiser2@m15.local", name: "드림 환전소 (예시)", area: "yeon", category: "exchange", phone: "064-000-3333", couponCode: "",
+    { id: "seed_partner_2", email: "advertiser2@m15.local", name: "드림 환전소 (예시)", area: "new_jeju", category: "exchange", phone: "064-000-3333", couponCode: "",
       media: [{ cat: "video" as const, file: "a2.mp4" }, { cat: "photo" as const, file: "a2-1.jpg" }, { cat: "photo" as const, file: "a2-2.jpg" }],
       ko: { title: "드림 환전소 (예시)", desc: "위안화·달러·엔화를 원화로 환전합니다.\n중국어 상담 가능 (예시).", extra: { address: "제주시 연동 (예시)", openHours: "09:00~21:00", benefit: "플랫폼 고객은 우대 환율 적용 (예시).\n자세한 환율은 매장 공지를 따릅니다.", benefitShort: "플랫폼 고객 우대 환율 (예시)" } },
       zh: { title: "梦想换钱所（示例）", desc: "人民币、美元、日元兑换韩元。\n中文服务（示例）。", extra: { address: "济州市 莲洞（示例）", openHours: "09:00~21:00", benefit: "平台用户兑换享受汇率优惠（示例）。\n具体汇率以店内公告为准。", benefitShort: "平台用户换钱汇率优惠（示例）" } } },

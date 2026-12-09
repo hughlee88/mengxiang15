@@ -3,7 +3,7 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
-import { PARTNER_AREAS, PARTNER_CATEGORIES } from "@/lib/content-fields";
+import { PARTNER_AREAS, PARTNER_CATEGORIES, partnerAreaLabel } from "@/lib/content-fields";
 import { isLocale, t, translator, type Locale, type MsgKey } from "@/i18n";
 import { Footer, Header } from "@/components/customer/Header";
 import { EmptyState, FeedFallback } from "@/components/customer/Feed";
@@ -54,7 +54,7 @@ async function AdBody({ locale, searchParams }: { locale: Locale; searchParams: 
   };
   return (
     <>
-      <LinkChips label={tr("ad.areaFilter")} current={area} allLabel={tr("area.all")} href={(k) => href(k, category)} items={AREAS.map((a) => ({ key: a, label: tr(`area.${a === "nohyeong" || a === "yeon" ? a : "other"}`) }))} />
+      <LinkChips label={tr("ad.areaFilter")} current={area} allLabel={tr("area.all")} href={(k) => href(k, category)} items={AREAS.map((a) => ({ key: a, label: partnerAreaLabel(a, locale) }))} />
       <LinkChips label={tr("ad.catFilter")} current={category} allLabel={tr("ad.allCats")} href={(k) => href(area, k)} items={CATS.map((c) => ({ key: c, label: tr(`ad.cat.${c}` as MsgKey) }))} />
       <div className="note">{tr("ad.note")}</div>
       {items.length ? (
@@ -69,7 +69,7 @@ async function AdBody({ locale, searchParams }: { locale: Locale; searchParams: 
                   <b lang={x.text.lang}>{x.text.title}</b>
                   <small>
                     {tr(`ad.cat.${x.category}` as MsgKey)}
-                    {x.area ? ` · ${tr(`area.${x.area === "nohyeong" || x.area === "yeon" ? x.area : "other"}`)}` : ""}
+                    {partnerAreaLabel(x.area, locale) ? ` · ${partnerAreaLabel(x.area, locale)}` : ""}
                   </small>
                 </div>
               </header>

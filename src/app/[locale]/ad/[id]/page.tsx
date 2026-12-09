@@ -12,6 +12,7 @@ import { DetailSkeleton } from "@/components/customer/ListingDetail";
 import { IntentButton } from "@/components/customer/IntentButton";
 import { INQUIRY_KEYS } from "@/components/customer/inquiry-keys";
 import { ContentHeader, Kv, MapLink, Tags, extraText, slidesOf, type PartnerItem } from "@/components/customer/content";
+import { partnerAreaLabel } from "@/lib/content-fields";
 
 export async function generateMetadata({ params }: PageProps<"/[locale]/ad/[id]">): Promise<Metadata> {
   const { locale } = await params;
@@ -44,14 +45,14 @@ async function Detail({ params }: { params: PageProps<"/[locale]/ad/[id]">["para
   const tr = translator(locale);
   const benefit = extraText(x, "benefit", tr);
   const benefitShort = x.extra.benefitShort ?? "";
-  const areaKey = x.area ? (x.area === "nohyeong" || x.area === "yeon" ? x.area : "other") : null;
+  const areaLabel = partnerAreaLabel(x.area, locale);
   return (
     <>
       <ContentHeader locale={locale} back={`/${locale}/ad`} titleKey="ad.detailTitle" fav={{ type: "partner", id: x.id }} />
       <main id="main">
         <Carousel items={slidesOf(x.media, x.text.title)} slideLabel={tr("detail.slide", { n: "{n}", total: "{total}" })} />
         <section className="sec">
-          <div className="fine">{tr(`ad.cat.${x.category}` as MsgKey)}{areaKey ? ` · ${tr(`area.${areaKey}`)}` : ""}</div>
+          <div className="fine">{tr(`ad.cat.${x.category}` as MsgKey)}{areaLabel ? ` · ${areaLabel}` : ""}</div>
           <h1 lang={x.text.lang} style={{ fontSize: 19, lineHeight: 1.3, margin: "4px 0 8px" }}>{x.text.title}</h1>
           <Tags tags={x.text.tags} lang={x.text.lang} />
           {x.text.desc && <p lang={x.text.lang} className="pre">{x.text.desc}</p>}

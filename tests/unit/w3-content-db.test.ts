@@ -237,7 +237,7 @@ d("W3 content — DB", () => {
     expect((await svc.content.listContent(adv1, "PARTNER", {})).items.map((x) => x.id)).toEqual(["seed_partner_1"]);
     expect(await code(svc.content.transitionContent(adv1, "PARTNER", "seed_partner_1", "approve", undefined, "ip"))).toBe("FORBIDDEN");
     await svc.content.transitionContent(admin, "PARTNER", "seed_partner_1", "approve", undefined, "ip");
-    const np = await svc.content.createContent(admin, "PARTNER", { name: "새 카페", category: "food", area: "yeon" }, "ip");
+    const np = await svc.content.createContent(admin, "PARTNER", { name: "새 카페", category: "food", area: "new_jeju" }, "ip");
     expect(np.item.i18n.ko?.title).toBe("새 카페");
     const split = await svc.fees.productSplitOverview(db, admin, "PARTNER", np.item.id);
     expect(split.current?.rows).toEqual([]);

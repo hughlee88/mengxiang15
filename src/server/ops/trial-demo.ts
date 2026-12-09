@@ -243,7 +243,7 @@ export async function insertTrialDemo(db: Db, opts: { env?: Env; demoMediaDir: s
   };
 
   if (!(await db.partner.findUnique({ where: { id: ID.partner }, select: { id: true } }))) {
-    await db.partner.create({ data: { id: ID.partner, name: "[체험용] 흑돼지 식당", area: "nohyeong", category: "food", phone: "064-000-2222", wechatId: "", couponCode: "DEMO", mapUrl: "", status: "approved", sort: 0, createdBy: admin.id, updatedBy: admin.id, ...approvedMeta() } });
+    await db.partner.create({ data: { id: ID.partner, name: "[체험용] 흑돼지 식당", area: "new_jeju", category: "food", phone: "064-000-2222", wechatId: "", couponCode: "DEMO", mapUrl: "", status: "approved", sort: 0, createdBy: admin.id, updatedBy: admin.id, ...approvedMeta() } });
     await upsertText("PARTNER", ID.partner,
       { title: "[체험용] 흑돼지 식당", desc: "시험 운영용 예시 상점입니다.", extra: { address: "제주시 노형동 (예시)", openHours: "11:00~23:00", benefit: "예시 혜택: 음료 1병 무료 (실제 아님)", benefitShort: "예시 혜택 (실제 아님)" } },
       { title: "【演示】黑猪肉餐厅", desc: "测试运行用的示例商家。", extra: { address: "济州市 老衡洞（示例）", openHours: "11:00~23:00", benefit: "示例优惠：赠饮料一瓶（非真实）", benefitShort: "示例优惠（非真实）" } });
