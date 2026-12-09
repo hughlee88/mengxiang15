@@ -72,7 +72,7 @@ async function ShopBody({ locale, searchParams }: { locale: Locale; searchParams
             const img = x.cover?.kind === "photo" ? (x.cover.thumbUrl ?? x.cover.url) : x.posterUrl;
             return (
               <Link key={x.id} className={`item${x.soldOut ? " sold" : ""}`} href={`/${locale}/shop/${x.id}`} prefetch={false}>
-                <div className="im">
+                <div className={img ? "im fit" : "im"} style={img ? ({ "--im": `url("${img}")` } as React.CSSProperties) : undefined}>
                   {img ? (
                     // eslint-disable-next-line @next/next/no-img-element -- own /api/media thumbnail
                     <img src={img} alt="" loading={i < 4 ? "eager" : "lazy"} decoding="async" />

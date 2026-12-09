@@ -48,7 +48,9 @@ async function Detail({ params }: { params: PageProps<"/[locale]/shop/[id]">["pa
     <>
       <ContentHeader locale={locale} back={back} titleKey="shop.detailTitle" fav={{ type: "shop", id: x.id }} />
       <main id="main">
-        <Carousel items={slidesOf(x.media, x.text.title)} slideLabel={tr("detail.slide", { n: "{n}", total: "{total}" })} />
+        <div className="fitwhole">
+          <Carousel items={slidesOf(x.media, x.text.title)} slideLabel={tr("detail.slide", { n: "{n}", total: "{total}" })} />
+        </div>
         <section className="sec">
           <span className="cond">
             {tr(`shop.cat.${x.cat}`)} · {tr(`shop.cond.${x.cond}`)} · {x.seller === "PLATFORM" ? tr("shop.platform") : tr("shop.user")}

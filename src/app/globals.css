@@ -299,6 +299,10 @@ textarea{padding:10px 12px;resize:vertical}
 .item .im img{width:100%;height:100%;object-fit:cover;display:block}
 .item .t{padding:6px 10px 12px;font-size:14px;display:grid;gap:2px}.item .t b{font-weight:600;overflow-wrap:anywhere}
 .item.sold .im img{opacity:.55}
+/* shop photos: show the whole product (no crop) over a soft blurred copy of the same photo */
+.item .im.fit::before{content:"";position:absolute;inset:-12px;background:var(--im) center/cover no-repeat;filter:blur(14px) saturate(1.1);opacity:.55}
+.item .im.fit img{position:absolute;inset:0;object-fit:contain}
+.fitwhole .carousel>*,.fitwhole .carousel figure img{object-fit:contain}
 .badge{position:absolute;top:8px;background:var(--accent);color:#fff;font-size:11px;padding:2px 7px;border-radius:10px;pointer-events:none}
 .badge.r{right:8px}.badge.l{left:8px;background:var(--brand)}.badge.so{right:8px;top:auto;bottom:8px;background:#444}
 .cond{font-size:12px;color:var(--brand)}
