@@ -30,6 +30,10 @@ export interface ContentRow {
   official?: boolean;
   authCertified?: boolean;
   stock?: number;
+  /** ADMIN only (never serialized for other roles) */
+  purchaseSource?: string | null;
+  shopSupplierId?: string | null;
+  unitCost?: bigint | null;
   // tour / travel / partner
   agencyId?: string | null;
   tourId?: string | null;

@@ -367,6 +367,15 @@ enum SellerType {
   AGENCY
 }
 
+/// How a platform-listed (sellerType PLATFORM) shop item is sourced (owner decision 2026-12-09):
+/// SUPPLIER = bought from a registered 상품 공급자 (shop_suppliers) → the supplier is owed 매입가 × qty at fulfilment;
+/// OWN_STOCK = 플랫폼 자체 재고 (no supplier, nothing payable; the cost still counts for the margin).
+/// null on an item = legacy / not entered (매입가 미입력 — orders record cost null and are flagged in settlement).
+enum PurchaseSource {
+  SUPPLIER
+  OWN_STOCK
+}
+
 /// Commerce order lifecycle (phase 1: no PG — the operator records payments manually).
 /// PENDING_PAYMENT → PAID (결제 확인) → FULFILLED (shop: received / travel: service done) → CLOSED.
 /// Cancellation: CANCELLED (nothing refunded: unpaid, or 100% forfeited), REFUNDED (all paid money returned),
@@ -1437,6 +1446,12 @@ model Order {
   feeSplitSnapshot     Json            @map("fee_split_snapshot")
   /// refund / cancellation rule in force at order creation (settings row id + value)
   refundPolicySnapshot Json?           @map("refund_policy_snapshot")
+  /// 플랫폼 매입 상품 snapshot (frozen at creation, DB trigger): PLATFORM shop items only; null otherwise / legacy item
+  purchaseSource       PurchaseSource? @map("purchase_source")
+  /// shop_suppliers.id frozen at creation (purchaseSource SUPPLIER)
+  shopSupplierId       String?         @map("shop_supplier_id")
+  /// 매입가 per unit frozen at creation (ADMIN only). PLATFORM shop order with null = 매입가 미입력 (flagged)
+  unitCost             BigInt?         @map("unit_cost")
   status               OrderStatus     @default(PENDING_PAYMENT)
   createdBy            String?         @map("created_by")
   // 결제 확인 (manual)
@@ -1473,8 +1488,10 @@ model Order {
 
   feeSplitVersion ProductFeeSplitVersion @relation(fields: [feeSplitVersionId], references: [id], onDelete: Restrict)
   settlement      SellerSettlement?      @relation(fields: [settlementId], references: [id])
+  shopSupplier    ShopSupplier?          @relation(fields: [shopSupplierId], references: [id], onDelete: Restrict)
   splits          OrderSplit[]
   refunds         OrderRefund[]
+  purchaseCosts   OrderPurchaseCost[]
 
   @@index([sellerType, sellerId, settleMonth])
   @@index([storeId, paidAt])
@@ -1512,8 +1529,9 @@ model OrderRefund {
   createdBy      String         @map("created_by")
   createdAt      DateTime       @default(now()) @map("created_at")
 
-  order  Order        @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  splits OrderSplit[]
+  order         Order               @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  splits        OrderSplit[]
+  purchaseCosts OrderPurchaseCost[]
 
   @@index([orderId, createdAt])
   @@map("order_refunds")
@@ -1620,10 +1638,116 @@ model CommerceClosing {
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
 
-  payouts    Payout[]
-  statements SellerSettlement[]
+  payouts            Payout[]
+  statements         SellerSettlement[]
+  supplierStatements ShopSupplierStatement[]
 
   @@map("commerce_closings")
+}
+
+/// 상품 공급자 (owner decision 2026-12-09): a business the platform BUYS platform-listed shop items from and resells.
+/// No login account. ADMIN only; contact / business number / settlement account memo are sensitive (full reads are
+/// PII-logged, create / update audited). Never deleted (orders reference it) — deactivate instead.
+model ShopSupplier {
+  id          String   @id @default(cuid())
+  /// 업체명
+  name        String
+  /// 사업자등록번호 (optional)
+  bizRegNo    String   @default("") @map("biz_reg_no")
+  /// 담당자
+  contactName String   @default("") @map("contact_name")
+  phone       String   @default("")
+  email       String   @default("")
+  /// 정산 계좌 메모 (free text, staff-only)
+  bankMemo    String   @default("") @map("bank_memo")
+  memo        String   @default("")
+  active      Boolean  @default(true)
+  createdBy   String   @map("created_by")
+  updatedBy   String?  @map("updated_by")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  items      ShopItem[]
+  orders     Order[]
+  costs      OrderPurchaseCost[]
+  statements ShopSupplierStatement[]
+
+  @@index([active, name])
+  @@map("shop_suppliers")
+}
+
+/// Purchase cost ledger of 플랫폼 매입 상품 orders (append-only except the statement link — DB trigger).
+/// ORIGINAL: written at fulfilment (customer receipt) = unit cost (order snapshot) × qty, month = the order's settlement
+/// month. ADJUSTMENT: the item came back after receipt (same-day unopened return, or an operator refund with the item
+/// returned) = −ORIGINAL in the refund's settlement month (same month rule as order_splits ADJUSTMENT rows).
+/// Rows with shopSupplierId = supplier payable (shop supplier statements); null = 플랫폼 자체 재고 (cost only, nothing
+/// payable). Orders without a unit cost (legacy items) have no rows and are flagged.
+model OrderPurchaseCost {
+  id             String         @id @default(cuid())
+  orderId        String         @map("order_id")
+  kind           OrderSplitKind
+  refundId       String?        @map("refund_id")
+  shopSupplierId String?        @map("shop_supplier_id")
+  /// signed (negative on ADJUSTMENT)
+  qty            Int
+  unitCost       BigInt         @map("unit_cost")
+  /// signed = unitCost × qty
+  amount         BigInt
+  /// YYYY-MM settlement month (set at creation, never changes)
+  month          String
+  statementId    String?        @map("statement_id")
+  createdBy      String         @map("created_by")
+  createdAt      DateTime       @default(now()) @map("created_at")
+
+  order        Order                  @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  refund       OrderRefund?           @relation(fields: [refundId], references: [id], onDelete: Restrict)
+  shopSupplier ShopSupplier?          @relation(fields: [shopSupplierId], references: [id], onDelete: Restrict)
+  statement    ShopSupplierStatement? @relation(fields: [statementId], references: [id])
+
+  @@index([orderId])
+  @@index([shopSupplierId, month])
+  @@index([month])
+  @@index([statementId])
+  @@map("order_purchase_costs")
+}
+
+/// Monthly 상품 공급자 statement (commerce closing, next to the seller statements): Σ purchase cost rows with month ≤ M
+/// not yet in a statement. gross = Σ ORIGINAL (매입 대금), returns = −Σ ADJUSTMENT, net = gross − returns,
+/// payable = net + carryIn (negative balances of earlier CARRIED statements). payable > 0 → CONFIRMED (지급 대기, ADMIN
+/// marks it paid with date / reference — final, DB trigger); ≤ 0 → CARRIED.
+model ShopSupplierStatement {
+  id                String           @id @default(cuid())
+  shopSupplierId    String           @map("shop_supplier_id")
+  month             String
+  seq               Int              @default(1)
+  grossAmount       BigInt           @map("gross_amount")
+  returnAmount      BigInt           @map("return_amount")
+  netAmount         BigInt           @map("net_amount")
+  carryIn           BigInt           @default(0) @map("carry_in")
+  payableAmount     BigInt           @map("payable_amount")
+  orderCount        Int              @default(0) @map("order_count")
+  returnCount       Int              @default(0) @map("return_count")
+  status            SettlementStatus
+  dueDate           DateTime         @map("due_date") @db.Date
+  paidAt            DateTime?        @map("paid_at")
+  paidBy            String?          @map("paid_by")
+  bankRef           String?          @map("bank_ref")
+  payMemo           String?          @map("pay_memo")
+  commerceClosingId String           @map("commerce_closing_id")
+  carriedIntoId     String?          @map("carried_into_id")
+  createdAt         DateTime         @default(now()) @map("created_at")
+  updatedAt         DateTime         @updatedAt @map("updated_at")
+
+  shopSupplier    ShopSupplier            @relation(fields: [shopSupplierId], references: [id], onDelete: Restrict)
+  commerceClosing CommerceClosing         @relation(fields: [commerceClosingId], references: [id], onDelete: Restrict)
+  carriedInto     ShopSupplierStatement?  @relation("SupplierStatementCarry", fields: [carriedIntoId], references: [id])
+  carriedFrom     ShopSupplierStatement[] @relation("SupplierStatementCarry")
+  costs           OrderPurchaseCost[]
+
+  @@unique([shopSupplierId, month, seq])
+  @@index([commerceClosingId])
+  @@index([month])
+  @@map("shop_supplier_statements")
 }
 
 /// Monthly fixed ad fee of a partner (제휴 상점 광고비), recorded by ADMIN. Platform revenue. amount = 공급가액,
@@ -1914,37 +2038,46 @@ model Agency {
 /// Owner edits of approved/hidden content send it back to pending. ADMIN may approve straight from draft.
 /// Customer-visible text lives in content_i18n (ko original + reviewed zh-CN / en), media in `media` (owner_type).
 model ShopItem {
-  id            String        @id @default(cuid())
-  cat           ShopCategory
-  cond          ItemCondition
-  price         BigInt
-  sellerType    SellerType    @map("seller_type")
+  id             String          @id @default(cuid())
+  cat            ShopCategory
+  cond           ItemCondition
+  price          BigInt
+  sellerType     SellerType      @map("seller_type")
   /// SELLER → users.id of the 중고 판매자; PLATFORM → null
-  sellerId      String?       @map("seller_id")
+  sellerId       String?         @map("seller_id")
   /// 플랫폼 직접 판매 상품 (set by ADMIN)
-  official      Boolean       @default(false)
+  official       Boolean         @default(false)
   /// 명품 정품 감정서 확인 (ADMIN only). Luxury items cannot be approved without it.
-  authCertified Boolean       @default(false) @map("auth_certified")
+  authCertified  Boolean         @default(false) @map("auth_certified")
   /// remaining quantity; 0 = sold out (still listed, badge). Used items default to 1.
-  stock         Int           @default(1)
+  stock          Int             @default(1)
+  /// PLATFORM items only (null for SELLER items): 플랫폼 매입 상품 source (supplier / own stock); null = not entered
+  purchaseSource PurchaseSource? @map("purchase_source")
+  /// shop_suppliers.id when purchaseSource = SUPPLIER
+  shopSupplierId String?         @map("shop_supplier_id")
+  /// 매입가 (unit cost price, 원) — ADMIN only: never in customer / supplier / interpreter views. null = 매입가 미입력
+  unitCost       BigInt?         @map("unit_cost")
   /// optional external link (homepage / landing page made by the business itself): http(s) only, normalized by
   /// src/lib/external-link.ts, not translated. Customers open it in a new tab (never embedded or fetched server-side).
-  linkUrl       String?       @map("link_url")
-  status        ContentStatus @default(draft)
-  sort          Int           @default(0)
-  createdBy     String        @map("created_by")
-  updatedBy     String?       @map("updated_by")
-  submittedAt   DateTime?     @map("submitted_at")
-  approvedBy    String?       @map("approved_by")
-  approvedAt    DateTime?     @map("approved_at")
-  rejectReason  String?       @map("reject_reason")
-  hiddenAt      DateTime?     @map("hidden_at")
-  createdAt     DateTime      @default(now()) @map("created_at")
-  updatedAt     DateTime      @updatedAt @map("updated_at")
+  linkUrl        String?         @map("link_url")
+  status         ContentStatus   @default(draft)
+  sort           Int             @default(0)
+  createdBy      String          @map("created_by")
+  updatedBy      String?         @map("updated_by")
+  submittedAt    DateTime?       @map("submitted_at")
+  approvedBy     String?         @map("approved_by")
+  approvedAt     DateTime?       @map("approved_at")
+  rejectReason   String?         @map("reject_reason")
+  hiddenAt       DateTime?       @map("hidden_at")
+  createdAt      DateTime        @default(now()) @map("created_at")
+  updatedAt      DateTime        @updatedAt @map("updated_at")
+
+  shopSupplier ShopSupplier? @relation(fields: [shopSupplierId], references: [id], onDelete: Restrict)
 
   @@index([cat, status])
   @@index([sellerType, sellerId])
   @@index([status, submittedAt])
+  @@index([shopSupplierId])
   @@map("shop_items")
 }
 

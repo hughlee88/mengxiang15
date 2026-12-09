@@ -63,7 +63,7 @@ a{color:inherit}
 .chips{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 20px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 20px),transparent)}
 .chips+.chips{padding-top:0}
 .pill{flex:none;display:inline-grid;place-items:center;border:1px solid var(--line);background:var(--bg);min-height:44px;padding:0 16px;border-radius:22px;font-size:14px;text-decoration:none;color:inherit;white-space:nowrap}
-.pill[aria-current=true],.pill[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.pill[aria-current=true],.pill[aria-pressed=true],.pill[aria-selected=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .chips .pill{position:relative;isolation:isolate;border:0;background:none;padding:0 13px;font-size:var(--fs-body);font-weight:500;color:light-dark(#1f6b52,#9fe0c4)}
 /* filter blocks (area / type chips): Jeju-leaf green that sits between the gold logo and the tangerine office
    avatars — soft green tint + green-tinted drop shadow; the selected one is a filled green gradient that lifts more */
@@ -145,7 +145,7 @@ form.f{display:grid;gap:12px}
 .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 label{display:grid;gap:4px;font-size:13px;color:var(--soft)}
 input,select,textarea{min-height:46px;border:1px solid var(--line);border-radius:10px;padding:0 12px;background:var(--bg);font-size:16px;width:100%;color:var(--ink)}
-input[type=checkbox]{width:22px;height:22px;min-height:0}
+input[type=checkbox],.chkrow input[type=radio]{width:22px;height:22px;min-height:0}
 input:disabled,select:disabled,textarea:disabled{background:var(--card);color:var(--soft)}
 textarea{padding:10px 12px;resize:vertical}
 .go{min-height:52px;border:0;border-radius:12px;background:var(--accent);color:#fff;font-weight:700;font-size:16px;width:100%;display:grid;place-items:center;text-decoration:none}
@@ -196,6 +196,19 @@ textarea{padding:10px 12px;resize:vertical}
 .anav a,.anav span{display:inline-grid;place-items:center;min-height:44px;padding:0 12px;border-radius:8px;text-decoration:none;font-size:14px}
 .anav a[aria-current=page]{background:var(--card);font-weight:700}
 .anav span{color:var(--soft)}
+/* grouped staff menu (ADMIN, src/components/admin/nav.ts): row of group buttons + the open group's links */
+.anav2{order:10;flex:1 1 100%;display:grid;gap:4px;min-width:0}
+.anav2 ul{list-style:none;margin:0;padding:0;display:flex;gap:4px}
+.ngroups{flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:4px!important}
+.ngroups li{flex:none}
+.ngroups button{position:relative;min-height:44px;padding:0 14px;border-radius:8px;border:1px solid transparent;background:none;color:var(--ink);font:inherit;font-size:14px;font-weight:600;white-space:nowrap;cursor:pointer}
+.ngroups button.cur::after{content:"";position:absolute;top:8px;right:5px;width:6px;height:6px;border-radius:50%;background:var(--accent)}
+.ngroups button[aria-expanded=true]{background:var(--brand);color:#fff}
+@media(max-width:600px){.ngroups button{padding:0 10px}}
+@media(hover:hover){.ngroups button:hover{border-color:var(--line)}.nitems a:hover{background:var(--card)}}
+.nitems{flex-wrap:wrap}
+.nitems a{display:inline-grid;place-items:center;min-height:44px;padding:0 12px;border-radius:8px;text-decoration:none;font-size:14px;color:inherit}
+.nitems a[aria-current=page]{background:var(--card);font-weight:700;box-shadow:inset 0 -3px 0 var(--brand)}
 .who{font-size:13px;color:var(--soft)}
 .amain{padding:14px}
 .mini{min-height:44px;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);font-size:14px;display:inline-grid;place-items:center;text-decoration:none;color:inherit}

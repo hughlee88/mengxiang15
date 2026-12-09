@@ -92,7 +92,7 @@ export async function listContent(actor: Actor, type: ContentType, q: z.infer<ty
     ...(q.cursor ? { cursor: { id: q.cursor }, skip: 1 } : {}),
   });
   const page = rows.slice(0, take);
-  return { items: (await loadMany(db, type, page)).map(toStaffContentRow), nextCursor: rows.length > take ? page[page.length - 1]!.id : null };
+  return { items: (await loadMany(db, type, page)).map((c) => toStaffContentRow(c, actor.role)), nextCursor: rows.length > take ? page[page.length - 1]!.id : null };
 }
 
 /** GET /api/content/:type/:id */
@@ -137,6 +137,48 @@ async function assertSellerUser(db: DbLike, userId: string | null | undefined) {
   if (!u || u.role !== "SELLER") throw new ApiError(400, "NOT_SELLER", "중고 판매자 계정이 아닙니다.");
 }
 
+/**
+ * 플랫폼 매입 상품 fields (ADMIN; owner decision 2026-12-09). Returns the columns to write + warnings.
+ *  - SELLER items never carry a source / supplier / cost (400 PURCHASE_NOT_FOR_SELLER if sent; cleared when an item is
+ *    switched to SELLER).
+ *  - PLATFORM: SUPPLIER needs an existing supplier (a newly chosen one must be active); OWN_STOCK has no supplier; a
+ *    cost needs a source; cost ≥ 0 (schema); with a cost the sale price must be > 0.
+ *  - Saving without source or cost is allowed (legacy items) → warning PURCHASE_INFO_MISSING (badge in the editor /
+ *    list; orders of such items record cost null and are flagged in settlement). Cost above the price → NEGATIVE_MARGIN.
+ */
+async function resolvePurchase(
+  db: DbLike,
+  sellerType: string,
+  input: { purchaseSource?: string | null; shopSupplierId?: string | null; unitCost?: bigint | null },
+  cur: { purchaseSource: string | null; shopSupplierId: string | null; unitCost: bigint | null } | null,
+  price: bigint | null,
+) {
+  const sent = input.purchaseSource !== undefined || input.shopSupplierId !== undefined || input.unitCost !== undefined;
+  if (sellerType !== "PLATFORM") {
+    if (sent && (input.purchaseSource != null || input.shopSupplierId != null || input.unitCost != null))
+      throw new ApiError(400, "PURCHASE_NOT_FOR_SELLER", "직접 판매자 상품에는 공급자·매입가를 넣지 않습니다. 판매자 몫은 수수료 배분으로 정해집니다.");
+    return { data: { purchaseSource: null, shopSupplierId: null, unitCost: null }, warnings: [] as string[] };
+  }
+  const source = (input.purchaseSource !== undefined ? input.purchaseSource : (cur?.purchaseSource ?? null)) as "SUPPLIER" | "OWN_STOCK" | null;
+  let supplierId = input.shopSupplierId !== undefined ? input.shopSupplierId : (cur?.shopSupplierId ?? null);
+  const unitCost = input.unitCost !== undefined ? input.unitCost : (cur?.unitCost ?? null);
+  if (source !== "SUPPLIER") {
+    if (input.shopSupplierId) throw new ApiError(400, "SUPPLIER_NOT_ALLOWED", "공급자는 '상품 공급자에게 매입'을 고른 경우에만 지정합니다.");
+    supplierId = null;
+  } else {
+    if (!supplierId) throw new ApiError(400, "SUPPLIER_REQUIRED", "상품 공급자를 선택하세요 (공급자가 없으면 '플랫폼 자체 재고').");
+    const sup = await db.shopSupplier.findUnique({ where: { id: supplierId }, select: { active: true } });
+    if (!sup) throw new ApiError(400, "SUPPLIER_NOT_FOUND", "상품 공급자를 찾을 수 없습니다.");
+    if (!sup.active && supplierId !== cur?.shopSupplierId) throw new ApiError(400, "SUPPLIER_INACTIVE", "거래 중지된 공급자는 새로 지정할 수 없습니다.");
+  }
+  if (unitCost !== null && !source) throw new ApiError(400, "PURCHASE_SOURCE_REQUIRED", "매입가를 넣으려면 매입처(공급자 또는 자체 재고)를 고르세요.");
+  if (unitCost !== null && (price === null || price <= BigInt(0))) throw new ApiError(400, "PRICE_REQUIRED_FOR_COST", "매입가를 넣은 상품은 판매가(0원보다 큼)가 있어야 합니다.");
+  const warnings: string[] = [];
+  if (!source || unitCost === null) warnings.push("PURCHASE_INFO_MISSING");
+  else if (price !== null && unitCost > price) warnings.push("NEGATIVE_MARGIN");
+  return { data: { purchaseSource: source, shopSupplierId: supplierId, unitCost }, warnings };
+}
+
 async function assertAgency(db: DbLike, agencyId: string | null | undefined, required: boolean) {
   if (!agencyId) {
     if (required) throw new ApiError(400, "AGENCY_REQUIRED", "여행사를 지정하세요.");
@@ -179,6 +221,7 @@ export async function createContent(actor: Actor, type: ContentType, body: unkno
   const ko = mergeKo(type, null, koIn).next;
   const data: Record<string, unknown> = { ...fields };
   const manager = isManager(actor);
+  let purchaseWarnings: string[] = [];
 
   if (type === "SHOP_ITEM") {
     if (fields.price == null) throw new ApiError(400, "PRICE_REQUIRED", "가격을 입력하세요.");
@@ -188,6 +231,9 @@ export async function createContent(actor: Actor, type: ContentType, body: unkno
       if (st === "SELLER") await assertSellerUser(db, fields.sellerId as string | null);
       else data.sellerId = null;
       data.official = (fields.official as boolean | undefined) ?? st === "PLATFORM";
+      const pr = await resolvePurchase(db, st, fields as never, null, fields.price as bigint);
+      Object.assign(data, pr.data);
+      purchaseWarnings = pr.warnings;
     } else {
       Object.assign(data, { sellerType: "SELLER", sellerId: actor.id, official: false, authCertified: false });
     }
@@ -213,7 +259,7 @@ export async function createContent(actor: Actor, type: ContentType, body: unkno
     const split = feeOwner ? await initProductFeeSplitFromTemplate(tx, feeOwner, row.id, actor) : null;
     await writeAudit(tx, { actor, action: `content.create`, targetType: type, targetId: row.id, after: { ...row, ko }, ip });
     const queued = hasText(ko) ? await enqueueTranslation(tx, "content", contentTargetId(type, row.id)) : 0;
-    return { id: row.id, warnings: split?.warnings ?? [], queued };
+    return { id: row.id, warnings: [...(split?.warnings ?? []), ...purchaseWarnings], queued };
   });
   if (res.queued) scheduleTranslationRun({ targetType: "content", targetId: contentTargetId(type, res.id) });
   return { item: await view(db, actor, type, res.id), warnings: res.warnings };
@@ -235,12 +281,26 @@ export async function updateContent(actor: Actor, type: ContentType, id: string,
   const data: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(fields)) if (v !== undefined && JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x)) !== JSON.stringify((cur as unknown as Record<string, unknown>)[k], (_k, x) => (typeof x === "bigint" ? x.toString() : x))) data[k] = v;
 
+  let purchaseWarnings: string[] = [];
   if (type === "SHOP_ITEM") {
     if ("price" in data && data.price == null) throw new ApiError(400, "PRICE_REQUIRED", "가격을 입력하세요.");
     const st = (data.sellerType as string | undefined) ?? cur.sellerType;
     if (data.sellerType !== undefined || data.sellerId !== undefined) {
       if (st === "SELLER") await assertSellerUser(db, (data.sellerId as string | null | undefined) ?? cur.sellerId);
       else data.sellerId = null;
+    }
+    // 플랫폼 매입 상품: validated whenever the item is PLATFORM-sold (or becomes SELLER: cleared); only changes are written
+    if (isManager(actor)) {
+      const pr = await resolvePurchase(
+        db, st!, { purchaseSource: fields.purchaseSource as never, shopSupplierId: fields.shopSupplierId as never, unitCost: fields.unitCost as never },
+        { purchaseSource: cur.purchaseSource ?? null, shopSupplierId: cur.shopSupplierId ?? null, unitCost: cur.unitCost ?? null },
+        (data.price as bigint | undefined) ?? cur.price ?? null,
+      );
+      for (const k of ["purchaseSource", "shopSupplierId", "unitCost"] as const) {
+        if (pr.data[k] !== ((cur as unknown as Record<string, unknown>)[k] ?? null)) data[k] = pr.data[k];
+        else delete data[k];
+      }
+      purchaseWarnings = pr.warnings;
     }
     assertCondForCat(type, (data.cat as string | undefined) ?? cur.cat, (data.cond as string | undefined) ?? cur.cond);
     assertDefect(type, (data.cond as string | undefined) ?? cur.cond, ko);
@@ -255,7 +315,7 @@ export async function updateContent(actor: Actor, type: ContentType, id: string,
     const cap = (data.capacity as number | null | undefined) === undefined ? cur.capacity : (data.capacity as number | null);
     if (minP != null && cap != null && minP > cap) throw new ApiError(400, "PEOPLE_RANGE", "최소 인원이 최대 인원보다 큽니다.");
   }
-  if (!Object.keys(data).length && !koChanged) return { item: toStaffContent(c!, actor.role), warnings: [] as string[] };
+  if (!Object.keys(data).length && !koChanged) return { item: toStaffContent(c!, actor.role), warnings: purchaseWarnings };
 
   let nextStatus = contentStatusAfterEdit(actor.role, cur.status);
   // 명품은 정품 확인이 있어야만 공개된다(사업자 결정). 공개 중인 명품에서 정품 확인을 끄거나,
@@ -289,7 +349,7 @@ export async function updateContent(actor: Actor, type: ContentType, id: string,
     return q;
   });
   if (queued) scheduleTranslationRun({ targetType: "content", targetId: contentTargetId(type, id) });
-  return { item: await view(db, actor, type, id), warnings: priceWarnings };
+  return { item: await view(db, actor, type, id), warnings: [...priceWarnings, ...purchaseWarnings] };
 }
 
 /** DELETE /api/content/:type/:id — drafts only (published content is hidden / withdrawn instead). */

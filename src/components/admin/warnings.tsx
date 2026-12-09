@@ -5,7 +5,7 @@
  * Codes: PAYEE_UNRESOLVED:<party code | side>, UNRESOLVED_TO_PLATFORM:<side>:<party code>, SALE_RULES_MISSING,
  * LEASE_RULES_MISSING, RULES_MISSING:<side>, FEE_BRACKET_MISSING:<side>, BRACKET_MISSING:<side>,
  * OVERRIDE_FEE_ABOVE_MAX:<side>, LEGACY_OVERRIDE_NOT_CARRIED, FEE_SPLIT_EXCEEDS_PRICE, TEMPLATE_FIXED_EXCEEDS_PRICE,
- * PARTY_TYPE_IN_CURRENT_RULES. Party types are shown by their Korean name (never the raw code); unknown codes get a
+ * PARTY_TYPE_IN_CURRENT_RULES, PURCHASE_INFO_MISSING, NEGATIVE_MARGIN, PURCHASE_COST_MISSING. Party types are shown by their Korean name (never the raw code); unknown codes get a
  * generic Korean sentence with the code in small text.
  */
 import { SIDE_KO } from "./SettlementCommon";
@@ -63,6 +63,12 @@ export function warnMsg(w: string, ctx: WarnCtx = {}): WarnMsg {
       return { text: short ? "배분 합계가 판매가 초과" : "현재 판매가 기준으로 배분 합계(비율 적용액 + 정액)가 판매가를 넘습니다. 배분 표를 고치거나 가격을 확인하세요." };
     case "TEMPLATE_FIXED_EXCEEDS_PRICE":
       return { text: short ? "템플릿 정액이 판매가 초과" : "기본 템플릿의 정액 배분이 판매가를 넘습니다. 배분 표를 확인하세요." };
+    case "PURCHASE_INFO_MISSING":
+      return { text: short ? "매입가 미입력" : "플랫폼 매입 상품의 공급자(또는 자체 재고)와 매입가가 아직 없습니다. 저장은 되었지만, 이대로 주문되면 매입가 없이 기록되어 정산에서 '매입가 미입력'으로 표시됩니다." };
+    case "NEGATIVE_MARGIN":
+      return { text: short ? "역마진" : "매입가가 판매가보다 높습니다 (매출이익이 마이너스). 금액을 다시 확인하세요 (저장은 되었습니다)." };
+    case "PURCHASE_COST_MISSING":
+      return { text: short ? "매입가 미입력" : "이 상품은 매입가가 입력되지 않아 주문에 매입가 없이 기록되었습니다. 정산에서 '매입가 미입력'으로 표시되며 매출이익에 들어가지 않습니다." };
     case "PARTY_TYPE_IN_CURRENT_RULES":
       return { text: short ? "현재 규칙에서 사용 중" : "이 유형은 지금 적용 중인 배분 규칙에 들어 있습니다. 새 계약에 쓰지 않으려면 '배분 규칙'에서 이 행을 빼고 새 버전을 만드세요." };
     default:

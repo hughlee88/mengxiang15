@@ -58,6 +58,11 @@ export const cancelSchema = z
     override: z.object({ refundAmount: won, reason: z.string().trim().min(1).max(500) }).strict().optional(),
     /** shop: put the quantity back into stock (default: yes before receipt or for a same-day unopened return) */
     restock: z.boolean().optional(),
+    /**
+     * shop, after receipt: did the item come back to the platform? Drives the reversal of a 플랫폼 매입 상품's purchase
+     * cost (supplier payable). Default: yes for a same-day unopened return or when the quantity is restocked.
+     */
+    itemReturned: z.boolean().optional(),
   })
   .strict();
 

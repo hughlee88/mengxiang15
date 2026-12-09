@@ -157,6 +157,8 @@ export function OrderDetail({ id }: { id: string }) {
         </section>
       </div>
 
+      {o.purchase && <PurchaseSection p={o.purchase} />}
+
       <section className="asec" aria-labelledby="o-spl">
         <h2 id="o-spl">배분 기록 (최초 · 환불 조정)</h2>
         <p className="fine" style={{ marginTop: 0 }}>최초 배분은 이행(수령·이용 완료) 때 정산 월이 정해집니다. 이행 후 환불은 환불한 달(이미 결산한 달이면 다음 달)에 음수로 조정합니다.</p>
@@ -383,6 +385,8 @@ function CancelForm({ o, policy, onDone }: { o: OrderView; policy: RefundPolicyV
   const [ovAmount, setOvAmount] = useState("");
   const [ovReason, setOvReason] = useState("");
   const [restock, setRestock] = useState<"" | "yes" | "no">("");
+  const [returned, setReturned] = useState<"" | "yes" | "no">("");
+  const supplierCost = !!o.purchase && o.purchase.unitCost !== null && !!o.fulfilledAt;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
 
@@ -416,6 +420,7 @@ function CancelForm({ o, policy, onDone }: { o: OrderView; policy: RefundPolicyV
     if (needMethod) body.refund = { method, refundedAt: kstLocalToIso(refundedAt), ...(reference.trim() ? { reference: reference.trim() } : {}) };
     if (override) body.override = { refundAmount: ov, reason: ovReason.trim() };
     if (restock) body.restock = restock === "yes";
+    if (supplierCost && returned) body.itemReturned = returned === "yes";
     setBusy(true);
     setErr(null);
     try {
@@ -515,10 +520,64 @@ function CancelForm({ o, policy, onDone }: { o: OrderView; policy: RefundPolicyV
           </select>
         </label>
       )}
+      {supplierCost && (
+        <label>
+          상품이 돌아왔나요? (매입가 정산)
+          <select value={returned} onChange={(e) => setReturned(e.target.value as "" | "yes" | "no")}>
+            <option value="">기본 (당일 미개봉 반품이거나 재고를 되돌리면 돌아온 것으로 봄)</option>
+            <option value="yes">돌아옴 — 공급자 매입 대금을 이번 달에 차감</option>
+            <option value="no">안 돌아옴 — 공급자 매입 대금은 그대로</option>
+          </select>
+        </label>
+      )}
       <ErrorBox error={err} />
       <button className="mini acc" type="submit" disabled={busy || blocked || !reason.trim() || (override && (ov === null || !ovReason.trim()))}>
         {busy ? "처리 중…" : paid ? `취소하고 ${won(refund ?? 0)} 환불 기록` : "주문 취소"}
       </button>
     </form>
+  );
+}
+
+const SOURCE_KO: Record<string, string> = { SUPPLIER: "상품 공급자에게 매입", OWN_STOCK: "플랫폼 자체 재고" };
+
+/** 플랫폼 매입 상품 (ADMIN): frozen cost / supplier, recognised cost rows, margin */
+function PurchaseSection({ p }: { p: NonNullable<OrderView["purchase"]> }) {
+  return (
+    <section className="asec" aria-labelledby="o-pur">
+      <h2 id="o-pur">매입 · 매출이익 <span className="lock">운영자 전용</span></h2>
+      {p.flag ? (
+        <p className="missing" role="note"><span className="bd pending">매입가 미입력</span> 주문할 때 상품에 매입가가 없어 매입가 없이 기록되었습니다. 정산에서 따로 표시되고 매출이익에 들어가지 않습니다.</p>
+      ) : (
+        <p style={{ margin: "0 0 8px" }}>
+          {SOURCE_KO[p.source ?? ""] ?? p.source}{p.supplierName ? ` · ${p.supplierName}` : ""} · 매입가 {won(p.unitCost)} (주문 때 고정) · 합계 {won(p.costTotal)}
+        </p>
+      )}
+      {p.margin && (
+        <p style={{ margin: "0 0 8px" }}>
+          매출이익{p.margin.estimate ? " (이행 전 예상)" : ""}: <b style={p.margin.amount < 0 ? { color: "var(--errInk)" } : undefined}>{won(p.margin.amount)}</b>
+          {p.margin.bp !== null && <span className="fine"> ({(p.margin.bp / 100).toFixed(1)}%)</span>}
+          <span className="fine"> = 플랫폼 몫 {won(p.platformShare)} − 매입가 {won(p.margin.estimate ? p.costTotal : p.costRecognised)}</span>
+        </p>
+      )}
+      {p.costRows.length > 0 && (
+        <div className="tblwrap">
+          <table className="tbl">
+            <thead><tr><th scope="col">구분</th><th scope="col">정산 월</th><th scope="col">수량</th><th scope="col">매입가</th><th scope="col">금액</th><th scope="col">공급자 정산서</th></tr></thead>
+            <tbody>
+              {p.costRows.map((c) => (
+                <tr key={c.id}>
+                  <td className="nw">{c.kind === "ORIGINAL" ? "수령 (매입 대금)" : "반품 차감"}</td>
+                  <td className="nw">{c.month}</td>
+                  <td className="nw">{c.qty}</td>
+                  <td className="money nw">{won(c.unitCost)}</td>
+                  <td className="money nw">{won(c.amount)}</td>
+                  <td className="fine nw">{!c.shopSupplierId ? "자체 재고 (지급 없음)" : c.statementId ? "정산서 포함" : "미정산"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }

@@ -83,6 +83,11 @@ export const ACTIONS = [
   "content:i18n:translate",
   /** travel agencies (여행사) master data — ADMIN */
   "agency:manage",
+  /**
+   * 상품 공급자 (shop_suppliers) master data, 매입가 (unit cost) of platform-listed shop items, supplier statements /
+   * payment marking — ADMIN only (owner decision 2026-12-09). Cost prices never reach any other role.
+   */
+  "supplier:manage",
   /** suppliers: create / edit / submit their OWN content (never approve) */
   "shop:manage_own",
   "tour:manage_own",

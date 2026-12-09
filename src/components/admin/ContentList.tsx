@@ -140,6 +140,8 @@ export function ContentList({ slug }: { slug: ContentSlug }) {
                   <div className="badges">
                     <span className={`bd ${r.status}`}>{STATUS_KO[r.status]}</span>
                     {r.missingCount > 0 && <span className="bd miss">공개 전 필요 {r.missingCount}</span>}
+                    {"purchase" in r && r.purchase?.flag && <span className="bd pending" title="플랫폼 매입 상품의 공급자·매입가가 없습니다 (운영자 전용 정보)">매입가 미입력</span>}
+                    {"purchase" in r && r.purchase?.marginEstimate && r.purchase.marginEstimate.amount < 0 && <span className="bd miss">역마진</span>}
                     <span className={`bd ${r.zhReviewStatus === "published" ? "pub" : ""}`}>중국어 {r.zhReviewStatus ? REVIEW_KO[r.zhReviewStatus] : "없음"}</span>
                     {r.zhStale && <span className="bd pending">원문 변경됨 · 재검수 필요</span>}
                     {r.rejectReason && r.status === "draft" && <span className="bd miss">반려됨</span>}

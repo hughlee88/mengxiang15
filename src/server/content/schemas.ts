@@ -57,6 +57,11 @@ const shopFields = (type: ContentType = "SHOP_ITEM") => ({
   authCertified: z.boolean(),
   sellerType: z.enum(["PLATFORM", "SELLER"]),
   sellerId: z.string().max(40).nullable(),
+  /** 플랫폼 매입 상품 (PLATFORM items, ADMIN only): SUPPLIER (shopSupplierId required) / OWN_STOCK / null = not entered */
+  purchaseSource: z.enum(["SUPPLIER", "OWN_STOCK"]).nullable(),
+  shopSupplierId: z.string().max(40).nullable(),
+  /** 매입가 (unit cost, 원, ≥ 0; ADMIN only, never shown to other roles); null = 매입가 미입력 */
+  unitCost: zMoney,
   ko: koTextSchema(type),
   ...common,
 });
@@ -104,7 +109,7 @@ export const FIELDS = {
 
 /** ADMIN-only body keys per type (suppliers: 403 with the list) */
 export const ADMIN_ONLY_FIELDS: Record<ContentType, readonly string[]> = {
-  SHOP_ITEM: ["official", "authCertified", "sellerType", "sellerId", "sort"],
+  SHOP_ITEM: ["official", "authCertified", "sellerType", "sellerId", "sort", "purchaseSource", "shopSupplierId", "unitCost"],
   TOUR: ["agencyId", "sort"],
   TRAVEL_PRODUCT: ["agencyId", "sort"],
   PARTNER: ["name", "sort"],

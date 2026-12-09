@@ -23,6 +23,14 @@
  *    remainders are retained (no payout; counted as platform revenue).
  * Reopen: only while no later month is closed; deletes the month's PENDING payouts and unpaid statements and rebuilds.
  * Payment: POST /api/admin/payouts/:id/pay (shared with real estate) — marks the statement PAID.
+ *
+ * 상품 공급자 (owner decision 2026-12-09): the same closing builds one shop_supplier_statements row per supplier from
+ * the order_purchase_costs rows with month ≤ M not yet in a statement (fulfilment cost − returns; carry-in of earlier
+ * negative CARRIED statements). payable > 0 → CONFIRMED (지급 대기; ADMIN marks it paid: POST
+ * /api/admin/commerce/supplier-statements/:id/pay {paidAt, bankRef, memo?}, final); ≤ 0 → CARRIED. Reopen deletes the
+ * unpaid ones like seller statements. 플랫폼 자체 재고 cost rows (no supplier) are in no statement (margin only).
+ * Platform revenue = seller-item fees (platform rows of seller / agency orders, VAT separate) + platform-item margins
+ * (platform share of PLATFORM orders − purchase cost; legacy orders without cost are flagged, not counted) (+ ad fees).
  */
 import { moneyToApi } from "@/lib/money";
 import { writeAudit } from "../audit";
@@ -33,16 +41,18 @@ import { getSetting } from "../settings";
 import { accountNames } from "../settlement/contract-settlement";
 import { assertMonth, kstMonthRange, payoutDueDate } from "../settlement/months";
 import { can } from "../rbac/permissions";
+import { z } from "zod";
 import { closeSchema, monthQuery, summaryQuery } from "./schemas";
 import { supplierPayee } from "./orders";
 import { UNRESOLVED_TO_PLATFORM } from "./split";
+import { platformShareOf, supplierStatementTotals } from "./purchase";
 
 type Actor = { id: string; role: Role };
 const ZERO = BigInt(0);
 
 const rowInclude = {
   partyType: { select: { code: true, nameKo: true, resolver: true, sort: true } },
-  order: { select: { id: true, sellerType: true, sellerId: true, paidAmount: true, fulfilledAt: true } },
+  order: { select: { id: true, kind: true, sellerType: true, sellerId: true, paidAmount: true, fulfilledAt: true, unitCost: true } },
 } satisfies Prisma.OrderSplitInclude;
 type Row = Prisma.OrderSplitGetPayload<{ include: typeof rowInclude }>;
 
@@ -101,6 +111,140 @@ async function carriedFor(db: Db | Tx, sellerType: SellerType, sellerId: string)
   return db.sellerSettlement.findMany({ where: { sellerType, sellerId, status: "CARRIED", payableAmount: { lt: 0 }, carriedIntoId: null }, select: { id: true, payableAmount: true, month: true } });
 }
 
+// ───────────────────────────── 상품 공급자 statements ─────────────────────────────
+
+const costRowInclude = { order: { select: { id: true, orderNo: true } } } satisfies Prisma.OrderPurchaseCostInclude;
+
+/** supplier cost rows of month ≤ M not yet in a statement, grouped per supplier */
+async function openSupplierRows(db: Db | Tx, month: string) {
+  const rows = await db.orderPurchaseCost.findMany({ where: { month: { lte: month }, statementId: null, shopSupplierId: { not: null } }, include: costRowInclude, orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
+  const by = new Map<string, typeof rows>();
+  for (const r of rows) by.set(r.shopSupplierId!, [...(by.get(r.shopSupplierId!) ?? []), r]);
+  return by;
+}
+
+async function supplierCarried(db: Db | Tx, shopSupplierId: string) {
+  return db.shopSupplierStatement.findMany({ where: { shopSupplierId, status: "CARRIED", payableAmount: { lt: 0 }, carriedIntoId: null }, select: { id: true, payableAmount: true } });
+}
+
+async function buildSupplierStatements(tx: Tx, closingId: string, month: string, dueDate: Date) {
+  const ids: string[] = [];
+  for (const [shopSupplierId, list] of await openSupplierRows(tx, month)) {
+    const t = supplierStatementTotals(list);
+    const carried = await supplierCarried(tx, shopSupplierId);
+    const carryIn = carried.reduce((a, x) => a + x.payableAmount, ZERO);
+    const payable = t.net + carryIn;
+    const seq = ((await tx.shopSupplierStatement.aggregate({ where: { shopSupplierId, month }, _max: { seq: true } }))._max.seq ?? 0) + 1;
+    const st = await tx.shopSupplierStatement.create({
+      data: {
+        shopSupplierId, month, seq, grossAmount: t.gross, returnAmount: t.returns, netAmount: t.net, carryIn, payableAmount: payable,
+        orderCount: t.orderIds.length, returnCount: t.returnCount, status: payable > ZERO ? "CONFIRMED" : "CARRIED", dueDate, commerceClosingId: closingId,
+      },
+    });
+    await tx.orderPurchaseCost.updateMany({ where: { id: { in: list.map((r) => r.id) } }, data: { statementId: st.id } });
+    if (carried.length) await tx.shopSupplierStatement.updateMany({ where: { id: { in: carried.map((x) => x.id) } }, data: { carriedIntoId: st.id } });
+    ids.push(st.id);
+  }
+  return ids;
+}
+
+type SupplierStatementRow = Prisma.ShopSupplierStatementGetPayload<{ include: { shopSupplier: { select: { name: true } } } }>;
+function supplierStatementView(s: SupplierStatementRow) {
+  return {
+    id: s.id, shopSupplierId: s.shopSupplierId, supplierName: s.shopSupplier.name, month: s.month, seq: s.seq,
+    gross: moneyToApi(s.grossAmount), returns: moneyToApi(s.returnAmount), net: moneyToApi(s.netAmount), carryIn: moneyToApi(s.carryIn), payable: moneyToApi(s.payableAmount),
+    orderCount: s.orderCount, returnCount: s.returnCount, status: s.status, dueDate: s.dueDate.toISOString().slice(0, 10),
+    paidAt: s.paidAt?.toISOString() ?? null, paidBy: s.paidBy, bankRef: s.bankRef, memo: s.payMemo, carriedIntoId: s.carriedIntoId,
+  };
+}
+
+/** stored supplier statements of a closed month, or a PREVIEW of the open rows */
+async function supplierStatementsOf(db: Db, month: string, closed: boolean) {
+  if (closed)
+    return (await db.shopSupplierStatement.findMany({ where: { month }, include: { shopSupplier: { select: { name: true } } }, orderBy: [{ shopSupplierId: "asc" }, { seq: "asc" }] })).map(supplierStatementView);
+  const by = await openSupplierRows(db, month);
+  const names = new Map((await db.shopSupplier.findMany({ where: { id: { in: [...by.keys()] } }, select: { id: true, name: true } })).map((x) => [x.id, x.name]));
+  const out = [];
+  for (const [shopSupplierId, list] of by) {
+    const t = supplierStatementTotals(list);
+    const carryIn = (await supplierCarried(db, shopSupplierId)).reduce((a, x) => a + x.payableAmount, ZERO);
+    out.push({
+      id: null, shopSupplierId, supplierName: names.get(shopSupplierId) ?? null, month, seq: null, gross: moneyToApi(t.gross), returns: moneyToApi(t.returns), net: moneyToApi(t.net),
+      carryIn: moneyToApi(carryIn), payable: moneyToApi(t.net + carryIn), orderCount: t.orderIds.length, returnCount: t.returnCount, status: "PREVIEW", dueDate: null,
+      paidAt: null, paidBy: null, bankRef: null, memo: null, carriedIntoId: null, lateRows: list.filter((r) => r.month !== month).length,
+    });
+  }
+  return out.sort((a, b) => (a.supplierName ?? "").localeCompare(b.supplierName ?? ""));
+}
+
+const supplierPaySchema = z
+  .object({ paidAt: z.iso.datetime({ offset: true }), bankRef: z.string().trim().min(1).max(100), memo: z.string().trim().max(500).optional() })
+  .strict();
+
+/**
+ * POST /api/admin/commerce/supplier-statements/:id/pay {paidAt, bankRef, memo?} — ADMIN: 상품 공급자 statement
+ * CONFIRMED → PAID (final; DB trigger). Mirrors POST /api/admin/payouts/:id/pay.
+ */
+export async function paySupplierStatement(db: Db, actor: Actor, id: string, body: unknown, ip?: string, now = new Date()) {
+  if (!can(actor.role, "supplier:manage") || !can(actor.role, "orders:manage")) throw forbidden();
+  const b = supplierPaySchema.parse(body);
+  const paidAt = new Date(b.paidAt);
+  if (paidAt.getTime() > now.getTime() + 5 * 60 * 1000) throw new ApiError(400, "PAID_AT_IN_FUTURE", "지급 시각은 미래일 수 없습니다.");
+  await db.$transaction(async (tx) => {
+    const st = await tx.shopSupplierStatement.findUnique({ where: { id } });
+    if (!st) throw new ApiError(404, "NOT_FOUND", "정산서를 찾을 수 없습니다.");
+    if (st.status === "PAID") throw new ApiError(409, "PAYOUT_ALREADY_PAID", "이미 지급 처리된 정산서입니다.", { paidAt: st.paidAt?.toISOString() ?? null });
+    if (st.status !== "CONFIRMED") throw new ApiError(409, "STATEMENT_NOT_PAYABLE", "지급할 금액이 없는 정산서입니다 (다음 달로 이월).", { status: st.status });
+    const u = await tx.shopSupplierStatement.updateMany({ where: { id, status: "CONFIRMED" }, data: { status: "PAID", paidAt, paidBy: actor.id, bankRef: b.bankRef, payMemo: b.memo ?? null } });
+    if (u.count !== 1) throw new ApiError(409, "STATUS_CHANGED", "다른 사용자가 먼저 처리했습니다. 새로고침 후 다시 시도하세요.");
+    await writeAudit(tx, { actor, action: "shop_supplier_statement.pay", targetType: "shop_supplier_statement", targetId: id, before: { status: st.status }, after: { status: "PAID", paidAt, bankRef: b.bankRef, memo: b.memo ?? null, payable: st.payableAmount }, ip });
+  });
+  return supplierStatementView(await db.shopSupplierStatement.findUniqueOrThrow({ where: { id }, include: { shopSupplier: { select: { name: true } } } }));
+}
+
+// ───────────────────────────── platform revenue ─────────────────────────────
+
+export interface RevenueAcc {
+  /** platform fee rows of seller / agency orders (VAT excluded — see platformVat) */
+  sellerItemFees: bigint;
+  /** platform share of PLATFORM orders with a known cost (or no cost concept: platform travel) */
+  platformItemShare: bigint;
+  /** Σ purchase cost rows (fulfilment − returns) */
+  purchaseCost: bigint;
+  /** PLATFORM shop orders without unit cost (legacy): platform share not counted as margin */
+  costMissingShare: bigint;
+  costMissingOrders: Set<string>;
+}
+export const newRevenueAcc = (): RevenueAcc => ({ sellerItemFees: ZERO, platformItemShare: ZERO, purchaseCost: ZERO, costMissingShare: ZERO, costMissingOrders: new Set() });
+
+/** add one order_splits row to the revenue figures (pure) */
+export function addRevenueRow(acc: RevenueAcc, r: Pick<Row, "accountId" | "isSupplierRemainder" | "amount" | "vatAmount" | "note" | "orderId"> & { resolver: string; order: Pick<Row["order"], "sellerType" | "kind" | "unitCost"> }) {
+  if (r.order.sellerType !== "PLATFORM") {
+    if (!r.isSupplierRemainder && !r.accountId && (r.resolver === "PLATFORM" || r.note === UNRESOLVED_TO_PLATFORM)) acc.sellerItemFees += r.amount;
+    return;
+  }
+  const share = platformShareOf([{ accountId: r.accountId, isSupplierRemainder: r.isSupplierRemainder, amount: r.amount, vatAmount: r.vatAmount, note: r.note, resolver: r.resolver }]);
+  if (r.order.kind === "SHOP" && r.order.unitCost === null) {
+    acc.costMissingShare += share;
+    acc.costMissingOrders.add(r.orderId);
+  } else acc.platformItemShare += share;
+}
+
+export function revenueView(acc: RevenueAcc, adFees = ZERO) {
+  const margin = acc.platformItemShare - acc.purchaseCost;
+  return {
+    sellerItemFees: moneyToApi(acc.sellerItemFees),
+    platformItemShare: moneyToApi(acc.platformItemShare),
+    purchaseCost: moneyToApi(acc.purchaseCost),
+    /** 매입 상품 매출이익 (may be negative) */
+    platformItemMargin: moneyToApi(margin),
+    /** 플랫폼 수익 = seller-item fees + platform-item margins (+ ad fees when given) */
+    total: moneyToApi(acc.sellerItemFees + margin + adFees),
+    adFees: moneyToApi(adFees),
+    costMissing: { orders: acc.costMissingOrders.size, platformShare: moneyToApi(acc.costMissingShare) },
+  };
+}
+
 /** POST /api/admin/commerce/settlement/close {month, reopen?} */
 export async function closeCommerceMonth(db: Db, actor: Actor, body: unknown, ip?: string, now = new Date()) {
   const b = closeSchema.parse(body);
@@ -118,6 +262,7 @@ export async function closeCommerceMonth(db: Db, actor: Actor, body: unknown, ip
       if (b.reopen && !closing) throw new ApiError(409, "MONTH_NOT_CLOSED", "결산하지 않은 달입니다.");
       let removedPayouts = 0;
       let removedStatements = 0;
+      let removedSupplierStatements = 0;
       if (closing) {
         const later = await tx.commerceClosing.findFirst({ where: { month: { gt: month } }, select: { month: true } });
         if (later) throw new ApiError(409, "LATER_MONTH_CLOSED", "이후 달이 이미 결산되어 다시 결산할 수 없습니다. 차액은 다음 결산에 반영됩니다.", { laterMonth: later.month });
@@ -131,6 +276,13 @@ export async function closeCommerceMonth(db: Db, actor: Actor, body: unknown, ip
           removedStatements = (await tx.sellerSettlement.deleteMany({ where: { id: { in: stmts } } })).count;
         }
         if (pending.length) removedPayouts = (await tx.payout.deleteMany({ where: { id: { in: pending } } })).count;
+        // 상품 공급자 statements not yet paid are rebuilt too
+        const sup = (await tx.shopSupplierStatement.findMany({ where: { commerceClosingId: closing.id, status: { not: "PAID" } }, select: { id: true } })).map((x) => x.id);
+        if (sup.length) {
+          await tx.orderPurchaseCost.updateMany({ where: { statementId: { in: sup } }, data: { statementId: null } });
+          await tx.shopSupplierStatement.updateMany({ where: { carriedIntoId: { in: sup } }, data: { carriedIntoId: null } });
+          removedSupplierStatements = (await tx.shopSupplierStatement.deleteMany({ where: { id: { in: sup } } })).count;
+        }
       }
       const c = closing
         ? await tx.commerceClosing.update({ where: { id: closing.id }, data: { reopenCount: { increment: 1 }, lastReopenAt: now, closedAt: now, closedBy: actor.id } })
@@ -201,9 +353,11 @@ export async function closeCommerceMonth(db: Db, actor: Actor, body: unknown, ip
         await tx.orderSplit.updateMany({ where: { id: { in: list.map((r) => r.id) }, payoutId: null }, data: { payoutId: p.id } });
         otherPayouts.push(p.id);
       }
+      // 상품 공급자 statements (purchase cost rows month ≤ M, not yet in a statement)
+      const supplierStatements = await buildSupplierStatements(tx, c.id, month, dueDate);
       await writeAudit(tx, {
         actor, action: closing ? "commerce.month.reopen" : "commerce.month.close", targetType: "commerce_closing", targetId: c.id,
-        after: { month, statements: statements.length, otherPayouts: otherPayouts.length, removedPayouts, removedStatements, dueDate: due.date }, ip,
+        after: { month, statements: statements.length, supplierStatements: supplierStatements.length, otherPayouts: otherPayouts.length, removedPayouts, removedStatements, removedSupplierStatements, dueDate: due.date }, ip,
       });
       return { removedPayouts, removedStatements };
     },
@@ -306,12 +460,26 @@ export async function commerceMonthOverview(db: Db, q: unknown, now = new Date()
   }
   const names = await accountNames(db, [...payouts, ...stmts.map((s) => supplierPayee(s.sellerType, s.sellerId))]);
   const sum = (st?: string) => payouts.filter((p) => !st || p.status === st).reduce((a, p) => a + p.total, ZERO);
+  const supplierStatements = await supplierStatementsOf(db, month, !!closing);
+  // platform revenue of the month (settlement month basis): seller-item fees + platform-item margins + PAID ad fees
+  const acc = newRevenueAcc();
+  const monthRows = await db.orderSplit.findMany({ where: { month }, include: rowInclude });
+  for (const r of monthRows) addRevenueRow(acc, { ...r, resolver: r.partyType.resolver });
+  acc.purchaseCost = (await db.orderPurchaseCost.aggregate({ where: { month }, _sum: { amount: true } }))._sum.amount ?? ZERO;
+  const ads = await db.partnerAdInvoice.aggregate({ where: { month, status: "PAID" }, _sum: { amount: true } });
   return {
     month,
     closing: closing ? { id: closing.id, month: closing.month, closedAt: closing.closedAt.toISOString(), closedBy: closing.closedBy, reopenCount: closing.reopenCount, lastReopenAt: closing.lastReopenAt?.toISOString() ?? null } : null,
     statements: closing ? stmts.map((s) => statementView(s, names)) : preview,
     payouts: payouts.map((p) => payoutView(p, names)),
     totals: { all: moneyToApi(sum()), pending: moneyToApi(sum("PENDING")), paid: moneyToApi(sum("PAID")) },
+    /** 상품 공급자 statements (stored once closed, else PREVIEW) */
+    supplierStatements,
+    supplierTotals: {
+      payable: moneyToApi(supplierStatements.reduce((a, x) => a + BigInt(x.payable > 0 ? x.payable : 0), ZERO)),
+      paid: moneyToApi(supplierStatements.filter((x) => x.status === "PAID").reduce((a, x) => a + BigInt(x.payable), ZERO)),
+    },
+    revenue: revenueView(acc, ads._sum.amount ?? ZERO),
     awaitingFulfilment: await awaitingFulfilment(db, month, now),
   };
 }
@@ -328,16 +496,17 @@ export async function commerceSummary(db: Db, actor: Actor, q: unknown) {
   if (b.from > b.to) throw new ApiError(400, "BAD_PERIOD", "기간이 올바르지 않습니다.");
   const rows = await db.orderSplit.findMany({ where: { month: { gte: b.from, lte: b.to } }, include: rowInclude });
   const ads = b.groupBy === "month" ? await db.partnerAdInvoice.findMany({ where: { month: { gte: b.from, lte: b.to }, status: "PAID" }, select: { month: true, amount: true, vatAmount: true } }) : [];
-  type G = { key: string; sellerType?: string; sellerId?: string | null; gross: bigint; refunds: bigint; fees: Record<string, { code: string; nameKo: string; amount: bigint; vatAmount: bigint }>; supplierNet: bigint; platformRevenue: bigint; platformVat: bigint; adFees: bigint; adVat: bigint; orders: Set<string> };
+  type G = { key: string; sellerType?: string; sellerId?: string | null; gross: bigint; refunds: bigint; fees: Record<string, { code: string; nameKo: string; amount: bigint; vatAmount: bigint }>; supplierNet: bigint; platformRevenue: bigint; platformVat: bigint; adFees: bigint; adVat: bigint; orders: Set<string>; rev: RevenueAcc };
   const groups = new Map<string, G>();
   const g = (key: string, extra: Partial<G> = {}) => {
-    const x = groups.get(key) ?? { key, gross: ZERO, refunds: ZERO, fees: {}, supplierNet: ZERO, platformRevenue: ZERO, platformVat: ZERO, adFees: ZERO, adVat: ZERO, orders: new Set<string>(), ...extra };
+    const x = groups.get(key) ?? { key, gross: ZERO, refunds: ZERO, fees: {}, supplierNet: ZERO, platformRevenue: ZERO, platformVat: ZERO, adFees: ZERO, adVat: ZERO, orders: new Set<string>(), rev: newRevenueAcc(), ...extra };
     groups.set(key, x);
     return x;
   };
   for (const r of rows) {
     const x = b.groupBy === "month" ? g(r.month!) : g(supplierKey(r.order.sellerType, r.order.sellerId), { sellerType: r.order.sellerType, sellerId: r.order.sellerId });
     x.orders.add(r.orderId);
+    addRevenueRow(x.rev, { ...r, resolver: r.partyType.resolver });
     if (r.kind === "ORIGINAL" && r.isSupplierRemainder) x.gross += r.base;
     if (preFulfilmentAdj(r)) x.gross += r.amount + r.vatAmount;
     else if (r.kind === "ADJUSTMENT") x.refunds -= r.amount + r.vatAmount;
@@ -361,6 +530,9 @@ export async function commerceSummary(db: Db, actor: Actor, q: unknown) {
     x.adFees += a.amount;
     x.adVat += a.vatAmount;
   }
+  // purchase cost rows (플랫폼 매입 상품) of the period: by month, or by supplier = the PLATFORM group
+  const costs = await db.orderPurchaseCost.findMany({ where: { month: { gte: b.from, lte: b.to } }, select: { month: true, amount: true } });
+  for (const c of costs) g(b.groupBy === "month" ? c.month : supplierKey("PLATFORM", null), b.groupBy === "month" ? {} : { sellerType: "PLATFORM", sellerId: null }).rev.purchaseCost += c.amount;
   const names = b.groupBy === "supplier" ? await accountNames(db, [...groups.values()].map((x) => supplierPayee(x.sellerType as SellerType, x.sellerId ?? null))) : new Map<string, string>();
   const list = [...groups.values()].sort((a, c) => a.key.localeCompare(c.key));
   return {
@@ -379,6 +551,8 @@ export async function commerceSummary(db: Db, actor: Actor, q: unknown) {
         supplierNet: moneyToApi(x.supplierNet),
         platformRevenue: moneyToApi(x.platformRevenue),
         platformVat: moneyToApi(x.platformVat),
+        /** seller-item fees + platform-item margins (purchase cost deducted; legacy no-cost orders flagged) */
+        revenue: revenueView(x.rev, b.groupBy === "month" ? x.adFees : ZERO),
         ...(b.groupBy === "month" ? { adFees: moneyToApi(x.adFees), adVat: moneyToApi(x.adVat) } : {}),
       };
     }),

@@ -1,9 +1,10 @@
 "use client";
 
-import { createContext, use, useEffect, useState, type ReactNode } from "react";
+import { createContext, use, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { api, type Me } from "./api";
-import { CONTENT_TYPE_KO, PASSWORD_PAGE, ROLE_KO, contentSlugsFor } from "./labels";
+import { PASSWORD_PAGE, ROLE_KO } from "./labels";
+import { STORE_HOME, SUPPLIER_ROLES, contentHome, isCurrent, navModel, type NavGroupKey, type NavItem, type ShellPage } from "./nav";
 
 const MeContext = createContext<Me | null>(null);
 export function useMe(): Me {
@@ -13,10 +14,6 @@ export function useMe(): Me {
 }
 
 const STAFF_AREA_ROLES = ["ADMIN", "BROKER", "INTERPRETER", "STORE", "SELLER", "AGENCY", "ADVERTISER"];
-/** QR 매장 사장님 accounts only ever see their own store page */
-const STORE_HOME = "/admin/store";
-/** 판매자·여행사·광고주 only see their own content menus (no 매물·자료·상담) */
-const SUPPLIER_ROLES = ["SELLER", "AGENCY", "ADVERTISER"];
 /** pages a supplier role may open (2026-12-09: travel agencies also handle their own travel inquiries and booking results) */
 const SUPPLIER_PAGES: Record<string, readonly ShellPage[]> = {
   SELLER: ["content", "commerceown"],
@@ -24,12 +21,7 @@ const SUPPLIER_PAGES: Record<string, readonly ShellPage[]> = {
   AGENCY: ["content", "commerceown", "inquiries", "travelbookings"],
 };
 
-/** first content page of a role ("/admin/content/shop-items" …) */
-export function contentHome(role: string) {
-  return `/admin/content/${contentSlugsFor(role)[0] ?? "shop-items"}`;
-}
-
-export type ShellPage = "listings" | "properties" | "editor" | "upload" | "contract" | "inquiries" | "stores" | "store" | "content" | "approvals" | "agencies" | "settings" | "settlement" | "mysettlement" | "orders" | "commerce" | "ads" | "stats" | "commerceown" | "outbox" | "accounts" | "archive" | "password" | "travelbookings";
+export { contentHome, type ShellPage };
 
 /**
  * Staff area chrome: loads /api/auth/me, redirects to /admin/login when signed out, menus by permission.
@@ -80,71 +72,12 @@ export function StaffShell({ current, need, children }: { current: ShellPage; ne
       </MeContext>
     );
   }
-  const p = new Set(me.permissions);
-  const allowed = !need || p.has(need);
+  const allowed = !need || me.permissions.includes(need);
   return (
     <MeContext value={me}>
       <header className="abar">
         <b>梦想15分钟 관리</b>
-        <nav className="anav" aria-label="관리 메뉴">
-          {p.has("listing:read") && (
-            <Link href="/admin" aria-current={current === "listings" || current === "properties" ? "page" : undefined}>매물 관리</Link>
-          )}
-          {p.has("listing:raw") && (
-            <Link href="/admin/upload" aria-current={current === "upload" ? "page" : undefined}>자료 올리기</Link>
-          )}
-          {p.has("content:read") && (
-            <Link href={contentHome(me.role)} aria-current={current === "content" ? "page" : undefined}>
-              {SUPPLIER_ROLES.includes(me.role) ? contentSlugsFor(me.role).map((x) => CONTENT_TYPE_KO[x]).join("·") : "콘텐츠"}
-            </Link>
-          )}
-          {p.has("content:approve") && (
-            <Link href="/admin/approvals" aria-current={current === "approvals" ? "page" : undefined}>승인 대기</Link>
-          )}
-          {p.has("inquiry:read") && (
-            <Link href="/admin/inquiries" aria-current={current === "inquiries" || current === "contract" ? "page" : undefined}>{me.role === "AGENCY" ? "예약 문의" : "상담 관리"}</Link>
-          )}
-          {p.has("travel_booking:read") && me.role === "AGENCY" && (
-            <Link href="/admin/travel-bookings" aria-current={current === "travelbookings" ? "page" : undefined}>예약 실적·수수료</Link>
-          )}
-          {p.has("store:manage") && (
-            <Link href="/admin/stores" aria-current={current === "stores" ? "page" : undefined}>QR 매장</Link>
-          )}
-          {p.has("agency:manage") && (
-            <Link href="/admin/agencies" aria-current={current === "agencies" ? "page" : undefined}>여행사</Link>
-          )}
-          {p.has("store:read_own") && (
-            <Link href={STORE_HOME} aria-current={current === "store" ? "page" : undefined}>내 매장</Link>
-          )}
-          {p.has("settlement:manage") && (
-            <Link href="/admin/settlement" aria-current={current === "settlement" ? "page" : undefined}>부동산 정산</Link>
-          )}
-          {p.has("settlement:read_own") && (me.role === "BROKER" || me.role === "INTERPRETER") && (
-            <Link href="/admin/settlement/mine" aria-current={current === "mysettlement" ? "page" : undefined}>내 정산</Link>
-          )}
-          {p.has("user:manage") && (
-            <Link href="/admin/accounts" aria-current={current === "accounts" ? "page" : undefined}>사무소·직원 계정</Link>
-          )}
-          {p.has("feerules:write") && (
-            <Link href="/admin/settings" aria-current={current === "settings" ? "page" : undefined}>설정</Link>
-          )}
-          {p.has("orders:manage") && (
-            <>
-              <Link href="/admin/orders" aria-current={current === "orders" ? "page" : undefined}>주문</Link>
-              <Link href="/admin/commerce" aria-current={current === "commerce" ? "page" : undefined}>쇼핑·여행 정산</Link>
-              {p.has("travel_booking:supervise") && (
-                <Link href="/admin/travel-bookings" aria-current={current === "travelbookings" ? "page" : undefined}>여행사 실적·수수료</Link>
-              )}
-              <Link href="/admin/ads" aria-current={current === "ads" ? "page" : undefined}>광고비</Link>
-            </>
-          )}
-          {p.has("stats:read") && <Link href="/admin/stats" aria-current={current === "stats" ? "page" : undefined}>통계</Link>}
-          {p.has("outbox:read") && <Link href="/admin/outbox" aria-current={current === "outbox" ? "page" : undefined}>알림 발송함</Link>}
-          {p.has("archive:manage") && <Link href="/admin/archive" aria-current={current === "archive" ? "page" : undefined}>원본 보관</Link>}
-          {p.has("commerce:settlement_own") && (
-            <Link href="/admin/commerce/own" aria-current={current === "commerceown" ? "page" : undefined}>내 정산</Link>
-          )}
-        </nav>
+        <StaffNav me={me} current={current} />
         <span className="sp" style={{ flex: 1 }} />
         <span className="who">{me.name ?? me.email} · {ROLE_KO[me.role]}</span>
         <Link className="mini" href={PASSWORD_PAGE} aria-current={current === "password" ? "page" : undefined}>비밀번호 변경</Link>
@@ -154,5 +87,69 @@ export function StaffShell({ current, need, children }: { current: ShellPage; ne
         {allowed ? children : <div className="empty" role="alert">이 계정은 이 화면을 쓸 수 없습니다. <Link href={me.role === "STORE" ? STORE_HOME : SUPPLIER_ROLES.includes(me.role) ? contentHome(me.role) : "/admin"}>처음 화면으로</Link></div>}
       </main>
     </MeContext>
+  );
+}
+
+function NavLink({ item, current }: { item: NavItem; current: ShellPage }) {
+  return (
+    <Link href={item.href} aria-current={isCurrent(item, current) ? "page" : undefined} title={item.title}>
+      {item.label}
+    </Link>
+  );
+}
+
+/**
+ * Staff menu (src/components/admin/nav.ts). Small menus: one flat row. ADMIN: two levels — group buttons (disclosure
+ * pattern: aria-expanded / aria-controls; ←/→/Home/End move between groups) and the open group's links. The group of
+ * the current page is open on load and marked "현재"; the current link has aria-current="page".
+ */
+function StaffNav({ me, current }: { me: Me; current: ShellPage }) {
+  const model = navModel(me, current);
+  const [open, setOpen] = useState<NavGroupKey | null>(null);
+  const btns = useRef<(HTMLButtonElement | null)[]>([]);
+  if (model.mode === "flat")
+    return (
+      <nav className="anav" aria-label="관리 메뉴">
+        {model.items.map((i) => <NavLink key={i.key} item={i} current={current} />)}
+      </nav>
+    );
+  const openKey = open ?? model.openKey;
+  const g = model.groups.find((x) => x.key === openKey) ?? model.groups[0]!;
+  const onKey = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    const n = model.groups.length;
+    const to = e.key === "ArrowRight" ? (idx + 1) % n : e.key === "ArrowLeft" ? (idx - 1 + n) % n : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : -1;
+    if (to < 0) return;
+    e.preventDefault();
+    btns.current[to]?.focus();
+  };
+  return (
+    <nav className="anav2" aria-label="관리 메뉴">
+      <ul className="ngroups" role="list">
+        {model.groups.map((x, idx) => (
+          <li key={x.key}>
+            <button
+              type="button"
+              ref={(el) => {
+                btns.current[idx] = el;
+              }}
+              className={x.current ? "cur" : undefined}
+              aria-expanded={x.key === g.key}
+              aria-controls="anav-items"
+              title={x.hint}
+              onClick={() => setOpen(x.key)}
+              onKeyDown={(e) => onKey(e, idx)}
+            >
+              {x.label}
+              {x.current && <span className="sr-only"> (현재 위치)</span>}
+            </button>
+          </li>
+        ))}
+      </ul>
+      <ul className="nitems" id="anav-items" role="list" aria-label={`${g.label} 메뉴`}>
+        {g.items.map((i) => (
+          <li key={i.key}><NavLink item={i} current={current} /></li>
+        ))}
+      </ul>
+    </nav>
   );
 }

@@ -87,7 +87,7 @@ const FIELDS: Record<ContentType, FieldDef[]> = {
 };
 
 const DEFAULTS: Record<ContentType, Record<string, string>> = {
-  SHOP_ITEM: { cat: "living", cond: "USED", price: "", stock: "1", linkUrl: "", official: "false", authCertified: "false", sellerType: "PLATFORM", sellerId: "", sort: "0" },
+  SHOP_ITEM: { cat: "living", cond: "USED", price: "", stock: "1", linkUrl: "", official: "false", authCertified: "false", sellerType: "PLATFORM", sellerId: "", sort: "0", purchase: "", unitCost: "" },
   TOUR: { area: "", mapUrl: "", staffName: "", wechatId: "", linkUrl: "", agencyId: "", sort: "0" },
   TRAVEL_PRODUCT: { tourId: "", price: "", unit: "per_person", days: "", minPeople: "", capacity: "", linkUrl: "", agencyId: "", sort: "0" },
   PARTNER: { name: "", category: "food", area: "", phone: "", wechatId: "", couponCode: "", mapUrl: "", linkUrl: "", sort: "0" },
@@ -95,15 +95,37 @@ const DEFAULTS: Record<ContentType, Record<string, string>> = {
 
 class FormErr extends Error {}
 
+/** 판매 방식 select value: "" = 매입처 미입력, OWN_STOCK_KEY = 플랫폼 자체 재고, otherwise a shop supplier id */
+const OWN_STOCK_KEY = "__own_stock__";
+
 function valsOf(type: ContentType, c: StaffContent | null): Record<string, string> {
   const out = { ...DEFAULTS[type] };
-  if (!c) return out;
+  if (!c) {
+    // "대신 상품 등록" from 상품공급자·판매자: /admin/content/shop-items/new?seller=<user id>
+    const seller = type === "SHOP_ITEM" && typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("seller") : null;
+    if (seller) Object.assign(out, { sellerType: "SELLER", sellerId: seller, official: "false" });
+    return out;
+  }
   const r = c as unknown as Record<string, unknown>;
   for (const f of FIELDS[type]) {
     const v = r[f.key];
     out[f.key] = v === null || v === undefined ? "" : String(v);
   }
+  // 플랫폼 매입 상품 (ADMIN only — the server sends `purchase` to ADMIN only)
+  const p = (r.purchase ?? null) as { source: string | null; shopSupplierId: string | null; unitCost: number | null } | null;
+  if (p) {
+    out.purchase = p.source === "OWN_STOCK" ? OWN_STOCK_KEY : (p.shopSupplierId ?? "");
+    out.unitCost = p.unitCost === null ? "" : String(p.unitCost);
+  }
   return out;
+}
+
+/** money input → number | null (FormErr on bad input) */
+function moneyVal(label: string, v: string): number | null {
+  const d = v.replace(/[,\s]/g, "");
+  if (!d) return null;
+  if (!/^\d{1,15}$/.test(d)) throw new FormErr(`${label}: 숫자(원)만 입력하세요.`);
+  return Number(d);
 }
 
 function toApi(f: FieldDef, v: string): unknown {
@@ -178,13 +200,22 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
   const [agencies, setAgencies] = useState<{ id: string; name: string }[]>([]);
   const [tours, setTours] = useState<{ id: string; titleKo: string | null; agencyId: string | null }[]>([]);
   const [sellers, setSellers] = useState<{ id: string; name: string | null; email: string | null }[]>([]);
+  const [suppliers, setSuppliers] = useState<{ id: string; name: string; active: boolean }[]>([]);
   const extraDefs = CONTENT_EXTRA_FIELDS[type];
-  const fields = FIELDS[type].filter((f) => !(f.admin && !admin && !item)).filter((f) => !(f.key === "sellerId" && vals.sellerType !== "SELLER"));
+  /** ADMIN shop items: 판매 주체 / 판매자 / 매입 are edited in the '판매 방식' section instead of the field grid */
+  const salesMode = admin && type === "SHOP_ITEM";
+  const fields = FIELDS[type]
+    .filter((f) => !(f.admin && !admin && !item))
+    .filter((f) => !(f.key === "sellerId" && vals.sellerType !== "SELLER"))
+    .filter((f) => !(salesMode && (f.key === "sellerType" || f.key === "sellerId")));
 
   useEffect(() => {
     if (admin && (type === "TOUR" || type === "TRAVEL_PRODUCT")) api<{ items: { id: string; name: string }[] }>("/api/admin/agencies").then((d) => setAgencies(d.items), () => {});
     if (type === "TRAVEL_PRODUCT") api<{ items: { id: string; titleKo: string | null; agencyId: string | null }[] }>("/api/content/tours?take=100").then((d) => setTours(d.items), () => {});
   }, [admin, type]);
+  useEffect(() => {
+    if (salesMode) api<{ items: { id: string; name: string; active: boolean }[] }>("/api/admin/shop-suppliers").then((d) => setSuppliers(d.items), () => {});
+  }, [salesMode]);
   useEffect(() => {
     if (admin && type === "SHOP_ITEM" && vals.sellerType === "SELLER" && !sellers.length)
       api<{ items: { id: string; name: string | null; email: string | null }[] }>("/api/admin/users?role=SELLER").then((d) => setSellers(d.items), () => {});
@@ -213,6 +244,27 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
     return [];
   };
 
+  /** 판매 방식 changes (ADMIN shop items): sellerType / sellerId, or the purchase source / supplier / cost */
+  function salesModeBody(): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    const platform = vals.sellerType === "PLATFORM";
+    if (!platform && !vals.sellerId) throw new FormErr("직접 판매자 상품은 판매자 계정을 선택하세요.");
+    if (!item || vals.sellerType !== init.sellerType) out.sellerType = vals.sellerType;
+    if (!platform && (!item || vals.sellerId !== init.sellerId)) out.sellerId = vals.sellerId;
+    if (!platform) return out;
+    const cost = moneyVal("매입가", vals.unitCost ?? "");
+    if (cost !== null && !vals.purchase) throw new FormErr("매입가를 넣으려면 매입처(상품 공급자 또는 플랫폼 자체 재고)를 고르세요.");
+    const price = moneyVal("판매가", vals.price ?? "");
+    if (cost !== null && !(price && price > 0)) throw new FormErr("매입가를 넣은 상품은 판매가가 0원보다 커야 합니다.");
+    const changed = !item || vals.purchase !== init.purchase || vals.unitCost !== init.unitCost || vals.sellerType !== init.sellerType;
+    if (changed) {
+      out.purchaseSource = vals.purchase === OWN_STOCK_KEY ? "OWN_STOCK" : vals.purchase ? "SUPPLIER" : null;
+      out.shopSupplierId = vals.purchase && vals.purchase !== OWN_STOCK_KEY ? vals.purchase : null;
+      out.unitCost = cost;
+    }
+    return out;
+  }
+
   const used = type === "SHOP_ITEM" && vals.cond === "USED";
   const defectMissing = used && !ko.extra.defect?.trim();
 
@@ -236,6 +288,7 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
         const mn = Number(vals.minPeople || 0), cp = Number(vals.capacity || 0);
         if (mn && cp && mn > cp) throw new FormErr("최소 인원이 최대 인원보다 큽니다.");
       }
+      if (salesMode) Object.assign(body, salesModeBody());
     } catch (e) {
       return setErr(e);
     }
@@ -336,6 +389,17 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
         <div className="grid2">{fields.map(input)}</div>
       </section>
 
+      {salesMode && (
+        <SalesModeSection
+          vals={vals}
+          setVals={setVals}
+          disabled={dis}
+          sellers={sellers}
+          suppliers={suppliers}
+          savedFlag={item && "purchase" in item ? (item.purchase?.flag ?? null) : null}
+        />
+      )}
+
       <section className="asec" aria-labelledby="c-ko">
         <h2 id="c-ko">한국어 원문 <span className="lock">중국어는 자동 번역 후 통역원 검수</span></h2>
         <div style={{ display: "grid", gap: 10 }}>
@@ -431,6 +495,101 @@ function StatusPanel({ slug, item, onChange }: { slug: string; item: StaffConten
       )}
       {ok && <p className="msg-ok" role="status">{ok}</p>}
       <ErrorBox error={err} />
+    </section>
+  );
+}
+
+/**
+ * 판매 방식 (ADMIN, shop items — owner decision 2026-12-09):
+ *  (a) 직접 판매자 상품: a SELLER account sells it; the platform keeps the fee of the '수수료 배분' table below.
+ *  (b) 플랫폼 매입 상품: the platform buys it from a 상품 공급자 (or own stock) at 매입가 and sells it at 판매가.
+ *      Live margin = 판매가 − 매입가 (other parties' shares, e.g. a QR store % in the split, would reduce it).
+ */
+function SalesModeSection({
+  vals, setVals, disabled, sellers, suppliers, savedFlag,
+}: {
+  vals: Record<string, string>;
+  setVals: (f: (s: Record<string, string>) => Record<string, string>) => void;
+  disabled: boolean;
+  sellers: { id: string; name: string | null; email: string | null }[];
+  suppliers: { id: string; name: string; active: boolean }[];
+  savedFlag: string | null;
+}) {
+  const platform = vals.sellerType === "PLATFORM";
+  const set = (patch: Record<string, string>) => setVals((s) => ({ ...s, ...patch }));
+  const digits = (v: string | undefined) => (v ?? "").replace(/[,\s]/g, "");
+  const price = /^\d+$/.test(digits(vals.price)) ? Number(digits(vals.price)) : null;
+  const cost = /^\d+$/.test(digits(vals.unitCost)) ? Number(digits(vals.unitCost)) : null;
+  const margin = price !== null && cost !== null ? price - cost : null;
+  const pct = margin !== null && price ? Math.trunc((margin * 1000) / price) / 10 : null;
+  const supplierOpts: [string, string][] = suppliers.filter((x) => x.active || x.id === vals.purchase).map((x) => [x.id, x.active ? x.name : `${x.name} (거래 중지)`]);
+  if (vals.purchase && vals.purchase !== OWN_STOCK_KEY && !supplierOpts.some(([k]) => k === vals.purchase)) supplierOpts.push([vals.purchase, vals.purchase]);
+  const sellerOpts: [string, string][] = sellers.map((u) => [u.id, `${u.name ?? ""} ${u.email ?? ""}`.trim()]);
+  if (vals.sellerId && !sellerOpts.some(([k]) => k === vals.sellerId)) sellerOpts.push([vals.sellerId, vals.sellerId]);
+  const missing = platform && (!vals.purchase || cost === null);
+  return (
+    <section className="asec" aria-labelledby="c-sales">
+      <h2 id="c-sales">판매 방식 <span className="lock">운영자 전용</span></h2>
+      <fieldset className="radios" disabled={disabled} style={{ border: 0, padding: 0, margin: "0 0 10px", display: "grid", gap: 8 }}>
+        <legend className="sr-only">판매 방식</legend>
+        <label className="chkrow">
+          <input type="radio" name="sales-mode" checked={!platform} onChange={() => set({ sellerType: "SELLER", official: "false" })} />
+          <span><b>직접 판매자 상품</b><span className="fine" style={{ display: "block" }}>판매자 계정이 파는 상품입니다. 플랫폼은 아래 &lsquo;수수료 배분&rsquo;의 수수료만 받고 나머지는 판매자에게 정산합니다.</span></span>
+        </label>
+        <label className="chkrow">
+          <input type="radio" name="sales-mode" checked={platform} onChange={() => set({ sellerType: "PLATFORM", sellerId: "" })} />
+          <span><b>플랫폼 매입 상품</b><span className="fine" style={{ display: "block" }}>플랫폼이 공급자에게 사서 파는 상품입니다. 고객이 받은 달에 매입가 × 수량을 공급자에게 정산합니다.</span></span>
+        </label>
+      </fieldset>
+      {!platform ? (
+        <div className="grid2">
+          <label htmlFor="cs-seller">
+            판매자 계정 *
+            <select id="cs-seller" value={vals.sellerId ?? ""} disabled={disabled} onChange={(e) => set({ sellerId: e.target.value })}>
+              <option value="">선택</option>
+              {sellerOpts.map(([k, t]) => <option key={k} value={k}>{t}</option>)}
+            </select>
+            <span className="fine">운영자가 판매자 대신 등록해도 상품은 그 판매자의 것입니다 (판매자가 자기 화면에서 보고 고칠 수 있음). 수수료율은 등록 뒤 아래 &lsquo;수수료 배분&rsquo;에서 정합니다.</span>
+          </label>
+        </div>
+      ) : (
+        <>
+          <div className="grid2">
+            <label htmlFor="cs-src">
+              매입처
+              <select id="cs-src" value={vals.purchase ?? ""} disabled={disabled} onChange={(e) => set({ purchase: e.target.value })} aria-describedby="cs-src-h">
+                <option value="">선택 안 함 (매입가 미입력)</option>
+                {supplierOpts.map(([k, t]) => <option key={k} value={k}>{t}</option>)}
+                <option value={OWN_STOCK_KEY}>플랫폼 자체 재고 (공급자 없음)</option>
+              </select>
+              <span className="fine" id="cs-src-h">공급자가 목록에 없으면 <Link href="/admin/suppliers?tab=suppliers">상품공급자·판매자</Link>에서 먼저 등록하세요. 자체 재고는 줄 돈이 없고 매출이익 계산에만 씁니다.</span>
+            </label>
+            <label htmlFor="cs-cost">
+              매입가 (원, 1개당)
+              <input id="cs-cost" inputMode="numeric" maxLength={20} value={vals.unitCost ?? ""} disabled={disabled} onChange={(e) => set({ unitCost: e.target.value })} aria-describedby="cs-cost-h" />
+              <span className="fine" id="cs-cost-h">{cost !== null ? formatWon(cost) : "운영자만 보는 금액입니다. 판매자·고객 화면에는 나오지 않습니다."}</span>
+            </label>
+          </div>
+          <div className="note" role="status" aria-live="polite" style={{ marginTop: 10 }}>
+            <b>매출이익 (판매가 − 매입가)</b>{" "}
+            {margin === null ? (
+              <span className="bd pending">{price === null ? "판매가를 입력하세요" : "매입가 미입력"}</span>
+            ) : (
+              <>
+                <span style={margin < 0 ? { color: "var(--errInk)", fontWeight: 700 } : { fontWeight: 700 }}>{formatWon(margin)}</span>
+                {pct !== null && <span className="fine"> ({pct}%)</span>}
+                {margin < 0 && <span className="bd miss" style={{ marginLeft: 6 }}>역마진</span>}
+              </>
+            )}
+            <div className="fine">판매가 {price !== null ? formatWon(price) : "—"} (위 &lsquo;판매가&rsquo; 칸) · 매입가 {cost !== null ? formatWon(cost) : "—"}. 수수료 배분에 QR매장 등 다른 당사자 몫이 있으면 그만큼 줄어듭니다. 주문할 때의 매입가가 주문에 고정됩니다.</div>
+          </div>
+          {(missing || savedFlag) && (
+            <p className="missing" role="note" style={{ marginTop: 8 }}>
+              <span className="bd pending">매입가 미입력</span> 공급자(또는 자체 재고)와 매입가를 넣지 않아도 저장할 수 있지만, 그동안 들어온 주문은 매입가 없이 기록되어 정산에서 따로 표시됩니다.
+            </p>
+          )}
+        </>
+      )}
     </section>
   );
 }

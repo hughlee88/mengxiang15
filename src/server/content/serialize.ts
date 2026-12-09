@@ -9,6 +9,7 @@ import { safeExternalHref } from "@/lib/external-link";
 import type { ContentI18n, Media } from "../db";
 import { isPublicMedia } from "../media/rules";
 import { can, type Role } from "../rbac/permissions";
+import { itemMarginEstimate, purchaseFlag } from "../commerce/purchase";
 import { cleanExtra, contentTranslationMissing, pickPublicContentText } from "./i18n";
 import type { ContentFull, ContentRow } from "./repo";
 import { missingForApproval } from "./status";
@@ -91,6 +92,27 @@ function typeFieldsOf(type: ContentType, r: ContentRow) {
   }
 }
 
+/**
+ * 플랫폼 매입 상품 block (owner decision 2026-12-09) — ONLY for roles with supplier:manage (ADMIN). Cost prices are
+ * never part of any other staff view (seller, agency, interpreter …) nor of the customer views below.
+ */
+export function purchaseView(type: ContentType, r: ContentRow, viewerRole: Role) {
+  if (type !== "SHOP_ITEM" || !can(viewerRole, "supplier:manage")) return {};
+  const p = { source: (r.purchaseSource ?? null) as "SUPPLIER" | "OWN_STOCK" | null, shopSupplierId: r.shopSupplierId ?? null, unitCost: r.unitCost ?? null };
+  const est = r.sellerType === "PLATFORM" ? itemMarginEstimate(r.price ?? null, p.unitCost) : null;
+  return {
+    purchase: {
+      source: p.source,
+      shopSupplierId: p.shopSupplierId,
+      unitCost: moneyToApi(p.unitCost),
+      /** SOURCE_MISSING / COST_MISSING (PLATFORM items) or null */
+      flag: purchaseFlag(r.sellerType ?? "", p),
+      /** sale − cost at the current price (other parties' shares not included) */
+      marginEstimate: est ? { amount: moneyToApi(est.amount), bp: est.bp } : null,
+    },
+  };
+}
+
 /** Staff view (ADMIN / owner / INTERPRETER). */
 export function toStaffContent(c: ContentFull, viewerRole: Role) {
   const ko = c.i18n.find((r) => r.lang === "ko") ?? null;
@@ -110,6 +132,7 @@ export function toStaffContent(c: ContentFull, viewerRole: Role) {
     id: r.id,
     status: r.status,
     ...fieldsOf(c.type, r),
+    ...purchaseView(c.type, r, viewerRole),
     sort: r.sort,
     i18n,
     /** what blocks publishing each translation (PUT …/i18n/:lang reviewStatus=published → 422 TRANSLATION_INCOMPLETE) */
@@ -133,8 +156,8 @@ export function toStaffContent(c: ContentFull, viewerRole: Role) {
   };
 }
 
-/** Compact staff list row */
-export function toStaffContentRow(c: ContentFull) {
+/** Compact staff list row (purchase block for ADMIN only) */
+export function toStaffContentRow(c: ContentFull, viewerRole?: Role) {
   const ko = c.i18n.find((r) => r.lang === "ko");
   const zh = c.i18n.find((r) => r.lang === "zh_CN");
   const cover = c.media.find((m) => m.category === "photo") ?? c.media[0];
@@ -143,6 +166,7 @@ export function toStaffContentRow(c: ContentFull) {
     id: c.row.id,
     status: c.row.status,
     ...fieldsOf(c.type, c.row),
+    ...(viewerRole ? purchaseView(c.type, c.row, viewerRole) : {}),
     titleKo: ko?.title ?? null,
     titleZh: zh?.title ?? null,
     zhReviewStatus: zh?.reviewStatus ?? null,

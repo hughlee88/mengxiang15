@@ -39,6 +39,7 @@ import { parsePeriod } from "../stores/stats";
 import { evaluateShop, evaluateTravel, serviceDatePassed, serviceMonth, type RefundEvaluation, type RefundPolicySnapshot, type ShopRefundRule, type TravelTier } from "./refund-rules";
 import { cancelSchema, confirmPaymentSchema, fulfilSchema, noShowSchema, orderCreateSchema, orderListQuery, refundQuoteSchema } from "./schemas";
 import { computeCommerceSplit, refundOf, splitDeltas, sumLines, type CommerceSnapshot, type PayeeRef, type SplitLine } from "./split";
+import { costReversal, itemReturned, marginOf, originalCost, platformShareOf, purchaseFlag } from "./purchase";
 
 type DbLike = Db | Tx;
 type Actor = { id: string; role: Role };
@@ -75,6 +76,8 @@ export const orderInclude = {
     orderBy: [{ createdAt: "asc" }, { sort: "asc" }],
   },
   refunds: { orderBy: { createdAt: "asc" } },
+  purchaseCosts: { orderBy: { createdAt: "asc" } },
+  shopSupplier: { select: { id: true, name: true } },
 } satisfies Prisma.OrderInclude;
 export type OrderFull = Prisma.OrderGetPayload<{ include: typeof orderInclude }>;
 
@@ -151,8 +154,42 @@ function serializeAdminOrder(o: OrderFull, names: Map<string, string>) {
     /** current per-line totals (ORIGINAL + ADJUSTMENT) */
     lines: currentLines(o).map((l) => ({ ...l, amount: moneyToApi(l.amount), vatAmount: moneyToApi(l.vatAmount) })),
     refunds: o.refunds.map(serializeRefund),
+    /** 플랫폼 매입 상품 (ADMIN only — orders are ADMIN-only): frozen cost / supplier, recognised cost, margin */
+    purchase: purchaseOfOrder(o),
     createdBy: o.createdBy,
     createdAt: iso(o.createdAt),
+  };
+}
+
+/**
+ * Purchase block of a PLATFORM shop order (null for seller / agency orders and platform travel products).
+ * margin = platform share of the retained amount − cost (recognised cost once fulfilled; the frozen unit cost × qty as
+ * an estimate before). Legacy orders without unit cost: flag COST_MISSING / SOURCE_MISSING, margin null.
+ */
+export function purchaseOfOrder(o: OrderFull) {
+  if (o.sellerType !== "PLATFORM" || o.kind !== "SHOP") return null;
+  const flag = purchaseFlag(o.sellerType, { source: o.purchaseSource, shopSupplierId: o.shopSupplierId, unitCost: o.unitCost });
+  const snap = o.feeSplitSnapshot as unknown as CommerceSnapshot;
+  const share = platformShareOf(o.splits.map((s) => ({ accountId: s.accountId, isSupplierRemainder: s.isSupplierRemainder, amount: s.amount, vatAmount: s.vatAmount, note: s.note, resolver: s.partyType.resolver ?? snap?.partyTypes?.[s.partyTypeId]?.resolver })));
+  const recognised = o.purchaseCosts.reduce((a, c) => a + c.amount, ZERO);
+  // before fulfilment the cost is an estimate (frozen unit cost × qty); an order cancelled before fulfilment has none
+  const settled = o.fulfilledAt !== null || TERMINAL.includes(o.status);
+  const cost = o.unitCost === null ? null : settled ? recognised : o.unitCost * BigInt(o.qty);
+  const retained = o.paidAt ? retainedOf(o) : o.amount;
+  const m = cost === null ? null : marginOf(share, cost, retained);
+  return {
+    source: o.purchaseSource,
+    shopSupplierId: o.shopSupplierId,
+    supplierName: o.shopSupplier?.name ?? null,
+    unitCost: moneyToApi(o.unitCost),
+    costTotal: o.unitCost === null ? null : moneyToApi(o.unitCost * BigInt(o.qty)),
+    /** Σ order_purchase_costs (fulfilment − returns) */
+    costRecognised: moneyToApi(recognised),
+    /** what the platform keeps of the retained amount (fee rows, unresolved shares, remainder) */
+    platformShare: moneyToApi(share),
+    margin: m ? { amount: moneyToApi(m.amount), bp: m.bp, estimate: !settled } : null,
+    flag,
+    costRows: o.purchaseCosts.map((c) => ({ id: c.id, kind: c.kind, qty: c.qty, unitCost: moneyToApi(c.unitCost), amount: moneyToApi(c.amount), month: c.month, statementId: c.statementId, shopSupplierId: c.shopSupplierId })),
   };
 }
 
@@ -194,6 +231,8 @@ export async function adminOrderView(db: DbLike, id: string) {
 // ───────────────────────────── create ─────────────────────────────
 
 interface ItemInfo {
+  /** 플랫폼 매입 상품 (PLATFORM shop items): frozen into the order */
+  purchase: { purchaseSource: "SUPPLIER" | "OWN_STOCK" | null; shopSupplierId: string | null; unitCost: bigint | null };
   ownerType: "SHOP_ITEM" | "TRAVEL_PRODUCT";
   category: "LUXURY" | "LIVING" | "BEAUTY" | "SPECIAL" | "TRAVEL";
   price: bigint;
@@ -207,15 +246,18 @@ interface ItemInfo {
 
 async function loadItem(db: DbLike, kind: "SHOP" | "TRAVEL", id: string): Promise<ItemInfo> {
   if (kind === "SHOP") {
-    const it = await db.shopItem.findUnique({ where: { id }, select: { cat: true, price: true, sellerType: true, sellerId: true, status: true, stock: true } });
+    const it = await db.shopItem.findUnique({ where: { id }, select: { cat: true, price: true, sellerType: true, sellerId: true, status: true, stock: true, purchaseSource: true, shopSupplierId: true, unitCost: true } });
     if (!it) throw new ApiError(404, "ITEM_NOT_FOUND", "상품을 찾을 수 없습니다.");
     if (it.status !== "approved") throw new ApiError(409, "ITEM_NOT_AVAILABLE", "공개(승인)된 상품만 주문할 수 있습니다.", { status: it.status });
-    return { ownerType: "SHOP_ITEM", category: SHOP_CATEGORY[it.cat], price: it.price, sellerType: it.sellerType, sellerId: it.sellerId, stock: it.stock, minPeople: null, capacity: null, unit: null };
+    // a cost without a source cannot exist (DB check); a source without a cost is recorded as cost null (flagged)
+    const purchase = it.sellerType === "PLATFORM" ? { purchaseSource: it.unitCost === null ? null : it.purchaseSource, shopSupplierId: it.unitCost === null ? null : it.shopSupplierId, unitCost: it.unitCost } : { purchaseSource: null, shopSupplierId: null, unitCost: null };
+    return { purchase, ownerType: "SHOP_ITEM", category: SHOP_CATEGORY[it.cat], price: it.price, sellerType: it.sellerType, sellerId: it.sellerId, stock: it.stock, minPeople: null, capacity: null, unit: null };
   }
   const tp = await db.travelProduct.findUnique({ where: { id }, select: { price: true, agencyId: true, status: true, capacity: true, minPeople: true, unit: true } });
   if (!tp) throw new ApiError(404, "ITEM_NOT_FOUND", "여행 상품을 찾을 수 없습니다.");
   if (tp.status !== "approved") throw new ApiError(409, "ITEM_NOT_AVAILABLE", "공개(승인)된 상품만 주문할 수 있습니다.", { status: tp.status });
   return {
+    purchase: { purchaseSource: null, shopSupplierId: null, unitCost: null },
     ownerType: "TRAVEL_PRODUCT", category: "TRAVEL", price: tp.price, sellerType: tp.agencyId ? "AGENCY" : "PLATFORM", sellerId: tp.agencyId,
     stock: null, minPeople: tp.minPeople, capacity: tp.capacity, unit: tp.unit,
   };
@@ -351,11 +393,14 @@ export async function createOrder(db: Db, actor: Actor, body: unknown, ip?: stri
           priceNote: unitPrice !== item.price ? (b.priceNote ?? null) : null, serviceDate: serviceDate ? new Date(`${serviceDate}T00:00:00.000Z`) : null,
           memo: b.memo ?? "", feeSplitVersionId: version.id, feeSplitSnapshot: snap as unknown as Prisma.InputJsonValue,
           refundPolicySnapshot: policy as unknown as Prisma.InputJsonValue, createdBy: actor.id,
+          // 플랫폼 매입 상품 snapshot (owner decision 2026-12-09): later item cost edits never change this order
+          purchaseSource: item.purchase.purchaseSource, shopSupplierId: item.purchase.shopSupplierId, unitCost: item.purchase.unitCost,
           splits: { create: lines.map((l) => lineCreate(l, { kind: "ORIGINAL", month: null })) },
         },
       });
       const warnings = capped ? ["FEE_SPLIT_EXCEEDS_PRICE"] : [];
-      await writeAudit(tx, { actor, action: "order.create", targetType: "order", targetId: o.id, after: { orderNo: o.orderNo, kind, itemId, qty: b.qty, unitPrice, amount, inquiryId: inq?.id ?? null, storeId, feeSplitVersionId: version.id, refundPolicy: policy.settingId, warnings }, ip });
+      if (kind === "SHOP" && item.sellerType === "PLATFORM" && item.purchase.unitCost === null) warnings.push("PURCHASE_COST_MISSING");
+      await writeAudit(tx, { actor, action: "order.create", targetType: "order", targetId: o.id, after: { orderNo: o.orderNo, kind, itemId, qty: b.qty, unitPrice, amount, inquiryId: inq?.id ?? null, storeId, feeSplitVersionId: version.id, refundPolicy: policy.settingId, purchase: { ...item.purchase }, warnings }, ip });
       return { id: o.id, warnings };
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
@@ -430,7 +475,7 @@ export async function fulfilOrder(db: Db, actor: Actor, id: string, body: unknow
   assertNotFuture(at, now, "FULFILLED_AT_IN_FUTURE");
   await db.$transaction(
     async (tx) => {
-      const o = await tx.order.findUnique({ where: { id }, select: { status: true, paidAt: true } });
+      const o = await tx.order.findUnique({ where: { id }, select: { status: true, paidAt: true, qty: true, purchaseSource: true, shopSupplierId: true, unitCost: true } });
       if (!o) throw notFound();
       if (o.status !== "PAID") throw new ApiError(409, "ORDER_NOT_PAID", "결제 확인된 주문만 완료 처리할 수 있습니다.", { status: o.status });
       if (o.paidAt && at.getTime() < o.paidAt.getTime()) throw new ApiError(400, "FULFILLED_BEFORE_PAID", "완료 시각이 결제 시각보다 앞설 수 없습니다.", { paidAt: o.paidAt.toISOString() });
@@ -438,7 +483,10 @@ export async function fulfilOrder(db: Db, actor: Actor, id: string, body: unknow
       const month = await openCommerceMonth(tx, kstMonthOf(at));
       await guardedUpdate(tx, id, ["PAID"], { status: "FULFILLED", fulfilledAt: at, fulfilledBy: actor.id, fulfilmentType: "NORMAL", settleMonth: month });
       await tx.orderSplit.updateMany({ where: { orderId: id, kind: "ORIGINAL", month: null }, data: { month } });
-      await writeAudit(tx, { actor, action: "order.fulfil", targetType: "order", targetId: id, before: { status: o.status }, after: { status: "FULFILLED", fulfilledAt: at, settleMonth: month }, ip });
+      // 플랫폼 매입 상품: the purchase cost (supplier payable when bought from a supplier) is recognised in the same month
+      const cost = originalCost(o);
+      if (cost) await tx.orderPurchaseCost.create({ data: { orderId: id, kind: "ORIGINAL", shopSupplierId: cost.shopSupplierId, qty: cost.qty, unitCost: cost.unitCost, amount: cost.amount, month, createdBy: actor.id } });
+      await writeAudit(tx, { actor, action: "order.fulfil", targetType: "order", targetId: id, before: { status: o.status }, after: { status: "FULFILLED", fulfilledAt: at, settleMonth: month, purchaseCost: cost ? { amount: cost.amount, shopSupplierId: cost.shopSupplierId } : null }, ip });
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
   );
@@ -562,7 +610,7 @@ export async function cancelOrder(db: Db, actor: Actor, id: string, body: unknow
   assertNotFuture(requestedAt, now, "REQUESTED_AT_IN_FUTURE");
   const out = await db.$transaction(
     async (tx) => {
-      const o = await tx.order.findUnique({ where: { id }, include: { splits: true } });
+      const o = await tx.order.findUnique({ where: { id }, include: { splits: true, purchaseCosts: true } });
       if (!o) throw notFound();
       const q = quoteFor(o, requestedAt, b.unopened);
       if (!q.paid) {
@@ -620,9 +668,15 @@ export async function cancelOrder(db: Db, actor: Actor, id: string, body: unknow
       });
       if (deltas.length) await tx.orderSplit.createMany({ data: deltas.map((l) => ({ orderId: id, ...lineCreate(l, { kind: "ADJUSTMENT", month, refundId: r.id }) })) });
       if (!fulfilled && month) await tx.orderSplit.updateMany({ where: { orderId: id, kind: "ORIGINAL", month: null }, data: { month } });
+      // 플랫폼 매입 상품: the item came back after receipt → reverse the recognised cost (supplier payable) in the refund's
+      // settlement month. Before receipt nothing was recognised (nothing payable). Item not returned (e.g. an ADMIN
+      // override partial refund) → the payable stays.
+      const returned = itemReturned({ fulfilled, explicit: b.itemReturned, ruleCode: r.ruleCode, restockedQty });
+      const reversal = returned && month ? costReversal(o.purchaseCosts) : null;
+      if (reversal) await tx.orderPurchaseCost.create({ data: { orderId: id, kind: "ADJUSTMENT", refundId: r.id, shopSupplierId: reversal.shopSupplierId, qty: reversal.qty, unitCost: reversal.unitCost, amount: reversal.amount, month: month!, createdBy: actor.id } });
       await writeAudit(tx, {
         actor, action: b.override ? "order.cancel.override" : "order.cancel", targetType: "order", targetId: id, before: { status: o.status, refundAmount: o.refundAmount },
-        after: { status, refund, computed: q.refundAmount, ruleCode: r.ruleCode, beforeFulfilment: !fulfilled, afterService, overrideReason: b.override?.reason ?? null, reason: b.reason, month, restockedQty, policySettingId: q.policy?.settingId ?? null }, ip,
+        after: { status, refund, computed: q.refundAmount, ruleCode: r.ruleCode, beforeFulfilment: !fulfilled, afterService, itemReturned: returned, costReversed: reversal ? reversal.amount : null, overrideReason: b.override?.reason ?? null, reason: b.reason, month, restockedQty, policySettingId: q.policy?.settingId ?? null }, ip,
       });
       return { refundId: r.id };
     },

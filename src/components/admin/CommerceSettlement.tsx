@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import Link from "next/link";
 import type { commerceMonthOverview, commerceSummary } from "@/server/commerce/settlement";
 import { api } from "./api";
@@ -13,6 +13,7 @@ import {
 
 type Overview = Awaited<ReturnType<typeof commerceMonthOverview>>;
 type Payout = Overview["payouts"][number];
+type SupplierStatement = Overview["supplierStatements"][number];
 type Summary = Awaited<ReturnType<typeof commerceSummary>>;
 interface Statement {
   id?: string;
@@ -43,6 +44,7 @@ export function CommerceSettlement() {
   const [ok, setOk] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<null | "close" | "reopen">(null);
   const [pay, setPay] = useState<Payout | null>(null);
+  const [paySup, setPaySup] = useState<SupplierStatement | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -97,6 +99,8 @@ export function CommerceSettlement() {
             {" · "}지급 대상 합계 {won(ov.totals.all)} (대기 {won(ov.totals.pending)} · 지급 {won(ov.totals.paid)})
           </p>
 
+          <RevenueBox r={ov.revenue} month={month} />
+
           <section className="asec" aria-labelledby="cm-st">
             <h2 id="cm-st">판매자·여행사 정산서 {ov.closing ? "" : "(미리보기)"}</h2>
             {statements.length === 0 ? (
@@ -138,6 +142,49 @@ export function CommerceSettlement() {
                 </table>
               </div>
             )}
+          </section>
+
+          <section className="asec" aria-labelledby="cm-sup">
+            <h2 id="cm-sup">상품 공급자 정산서 (매입 대금) {ov.closing ? "" : "(미리보기)"}</h2>
+            <p className="fine" style={{ marginTop: 0 }}>
+              플랫폼 매입 상품을 고객이 받은 달에 매입가 × 수량을 공급자에게 줍니다. 수령 후 반품으로 상품이 돌아오면 반품 달에 차감합니다. 플랫폼 자체 재고는 정산서가 없습니다.
+            </p>
+            {ov.supplierStatements.length === 0 ? (
+              <p className="fine">이 달에 정산할 상품 공급자 매입 대금이 없습니다.</p>
+            ) : (
+              <div className="tblwrap">
+                <table className="tbl">
+                  <thead>
+                    <tr>
+                      <th scope="col">공급자</th><th scope="col">상태</th><th scope="col">매입 대금</th><th scope="col">반품 차감</th><th scope="col">이월</th>
+                      <th scope="col">지급액</th><th scope="col">주문·반품</th><th scope="col">지급</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {ov.supplierStatements.map((x) => (
+                      <tr key={x.id ?? x.shopSupplierId}>
+                        <td>{x.supplierName ?? x.shopSupplierId}<div className="fine">상품 공급자</div></td>
+                        <td className="nw"><span className={`bd ${STATEMENT_STATUS_BD[x.status] ?? ""}`}>{STATEMENT_STATUS_KO[x.status] ?? x.status}</span></td>
+                        <td className="money nw">{won(x.gross)}</td>
+                        <td className="money nw">{x.returns ? `−${won(x.returns)}` : won(0)}</td>
+                        <td className="money nw">{won(x.carryIn)}</td>
+                        <td className="money nw"><b>{won(x.payable)}</b></td>
+                        <td className="nw">{x.orderCount}건{x.returnCount ? <div className="fine">반품 {x.returnCount}건</div> : null}{"lateRows" in x && x.lateRows ? <div className="fine">이전 달 이월분 포함</div> : null}</td>
+                        <td className="nw">
+                          {x.status === "CONFIRMED" && x.id ? (
+                            <button className="mini pri sm" onClick={() => setPaySup(x)}>지급 처리</button>
+                          ) : x.status === "PAID" ? (
+                            <span className="bd approved">지급 {x.paidAt ? fmtDateTime(x.paidAt) : ""}</span>
+                          ) : x.status === "CARRIED" ? <span className="fine">다음 달로 이월</span> : "—"}
+                          {x.dueDate && <div className="fine">기한 {x.dueDate}{x.bankRef ? ` · ${x.bankRef}` : ""}</div>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <p className="fine">지급 합계 {won(ov.supplierTotals.payable)} · 지급 완료 {won(ov.supplierTotals.paid)}</p>
           </section>
 
           {aw && (
@@ -207,6 +254,15 @@ export function CommerceSettlement() {
           }}
         />
       </OrderDialog>
+      <OrderDialog open={paySup !== null} title="공급자 매입 대금 지급 처리" onClose={() => setPaySup(null)}>
+        {paySup && (
+          <PayForm
+            summary={<>{paySup.supplierName} · <b>{won(paySup.payable)}</b> · {paySup.month} 매입 대금 · 기한 {paySup.dueDate}</>}
+            url={`/api/admin/commerce/supplier-statements/${paySup.id}/pay`}
+            onDone={() => { setPaySup(null); setOk("공급자 지급을 기록했습니다."); load(); }}
+          />
+        )}
+      </OrderDialog>
       <OrderDialog open={pay !== null} title="지급 처리" onClose={() => setPay(null)}>
         {pay && <PayPayout p={pay} onDone={() => { setPay(null); setOk("지급을 기록했습니다."); load(); }} />}
       </OrderDialog>
@@ -246,6 +302,11 @@ function CloseMonth({ month, reopen, onDone }: { month: string; reopen: boolean;
 }
 
 function PayPayout({ p, onDone }: { p: Payout; onDone: () => void }) {
+  return <PayForm summary={<>{p.partyName} · {p.accountName ?? p.accountId} · <b>{won(p.total)}</b> · 기한 {p.dueDate}</>} url={`/api/admin/payouts/${p.id}/pay`} onDone={onDone} />;
+}
+
+/** 지급 처리 form (payout or 상품 공급자 statement): {paidAt, bankRef, memo?} — final */
+function PayForm({ summary, url, onDone }: { summary: ReactNode; url: string; onDone: () => void }) {
   const [paidAt, setPaidAt] = useState(() => kstLocalInput());
   const [bankRef, setBankRef] = useState("");
   const [memo, setMemo] = useState("");
@@ -256,7 +317,7 @@ function PayPayout({ p, onDone }: { p: Payout; onDone: () => void }) {
     setBusy(true);
     setErr(null);
     try {
-      await api(`/api/admin/payouts/${p.id}/pay`, { method: "POST", json: { paidAt: kstLocalToIso(paidAt), bankRef: bankRef.trim(), ...(memo.trim() ? { memo: memo.trim() } : {}) } });
+      await api(url, { method: "POST", json: { paidAt: kstLocalToIso(paidAt), bankRef: bankRef.trim(), ...(memo.trim() ? { memo: memo.trim() } : {}) } });
       onDone();
     } catch (e2) {
       setErr(e2);
@@ -265,7 +326,7 @@ function PayPayout({ p, onDone }: { p: Payout; onDone: () => void }) {
   }
   return (
     <form className="f" onSubmit={submit}>
-      <p style={{ margin: 0 }}>{p.partyName} · {p.accountName ?? p.accountId} · <b>{won(p.total)}</b> · 기한 {p.dueDate}</p>
+      <p style={{ margin: 0 }}>{summary}</p>
       <p className="fine" style={{ margin: 0 }}>지급 처리는 되돌릴 수 없습니다.</p>
       <label>
         지급 시각 (한국 시간) *
@@ -320,7 +381,7 @@ function CommerceSummary() {
         <label>시작 월<input type="month" value={from} max={to} onChange={(e) => setFrom(e.target.value)} /></label>
         <label>끝 월<input type="month" value={to} min={from} onChange={(e) => setTo(e.target.value)} /></label>
       </div>
-      <p className="fine" style={{ marginTop: 0 }}>정산 월(이행 월) 기준입니다. 결제됐지만 이행 전인 주문은 포함하지 않습니다.{groupBy === "month" ? " 광고비는 그 달에 입금 완료된 청구만 합산합니다." : ""}</p>
+      <p className="fine" style={{ marginTop: 0 }}>정산 월(이행 월) 기준입니다. 결제됐지만 이행 전인 주문은 포함하지 않습니다. 플랫폼 수익 = 판매자 상품 수수료 + 플랫폼 매입 상품 매출이익(매입가 차감).{groupBy === "month" ? " 광고비는 그 달에 입금 완료된 청구만 합산합니다." : ""}</p>
       <ErrorBox error={err} />
       {rows.length === 0 ? (
         <p className="fine">{res ? "기간 안에 정산 기록이 없습니다." : "불러오는 중…"}</p>
@@ -330,7 +391,7 @@ function CommerceSummary() {
             <thead>
               <tr>
                 <th scope="col">{isMonth ? "월" : "업체"}</th><th scope="col">주문</th><th scope="col">매출</th><th scope="col">환불</th><th scope="col">순매출</th>
-                <th scope="col">수수료 (당사자별)</th><th scope="col">판매자 몫</th><th scope="col">플랫폼 수익</th>{isMonth && <th scope="col">광고비</th>}
+                <th scope="col">수수료 (당사자별)</th><th scope="col">판매자 몫</th><th scope="col">매입가</th><th scope="col">플랫폼 수익</th>{isMonth && <th scope="col">광고비</th>}
               </tr>
             </thead>
             <tbody>
@@ -343,13 +404,48 @@ function CommerceSummary() {
                   <td className="money nw">{won(r.net)}</td>
                   <td className="fine">{r.fees.map((f) => <div key={f.partyTypeId}>{f.nameKo} {won(f.amount)}{f.vatAmount ? ` (+부가세 ${won(f.vatAmount)})` : ""}</div>)}</td>
                   <td className="money nw">{won(r.supplierNet)}</td>
-                  <td className="money nw">{won(r.platformRevenue)}{r.platformVat ? <div className="fine">부가세 {won(r.platformVat)}</div> : null}</td>
+                  <td className="money nw">{won(r.revenue.purchaseCost)}{r.revenue.costMissing.orders ? <div className="fine">매입가 미입력 {r.revenue.costMissing.orders}건</div> : null}</td>
+                  <td className="money nw">
+                    {won(r.revenue.sellerItemFees + r.revenue.platformItemMargin)}
+                    <div className="fine">수수료 {won(r.revenue.sellerItemFees)} · 매출이익 {won(r.revenue.platformItemMargin)}</div>
+                    {r.platformVat ? <div className="fine">부가세 {won(r.platformVat)}</div> : null}
+                  </td>
                   {isMonth && <td className="money nw">{won(("adFees" in r ? r.adFees : 0) as number)}</td>}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+      )}
+    </section>
+  );
+}
+
+type Revenue = Overview["revenue"];
+
+/** 플랫폼 수익 (owner decision 2026-12-09): 판매자 상품 수수료 + 매입 상품 매출이익 (+ 광고비) */
+function RevenueBox({ r, month }: { r: Revenue; month: string }) {
+  return (
+    <section className="asec" aria-labelledby="cm-rev">
+      <h2 id="cm-rev">플랫폼 수익 ({month}, 정산 월 기준)</h2>
+      <div className="tblwrap">
+        <table className="tbl">
+          <tbody>
+            <tr><th scope="row">판매자·여행사 상품 수수료</th><td className="money nw">{won(r.sellerItemFees)}</td><td className="fine">부가세 별도</td></tr>
+            <tr>
+              <th scope="row">플랫폼 매입 상품 매출이익</th>
+              <td className="money nw" style={r.platformItemMargin < 0 ? { color: "var(--errInk)" } : undefined}>{won(r.platformItemMargin)}</td>
+              <td className="fine">플랫폼 몫 {won(r.platformItemShare)} − 매입가 {won(r.purchaseCost)} (QR매장 등 다른 당사자 몫은 이미 빠짐)</td>
+            </tr>
+            <tr><th scope="row">광고비 (입금 완료)</th><td className="money nw">{won(r.adFees)}</td><td className="fine">부가세 별도</td></tr>
+            <tr className="rs-total"><th scope="row">합계</th><td className="money nw"><b>{won(r.total)}</b></td><td /></tr>
+          </tbody>
+        </table>
+      </div>
+      {r.costMissing.orders > 0 && (
+        <p className="missing" role="note" style={{ marginTop: 8 }}>
+          <span className="bd pending">매입가 미입력</span> 매입가 없이 기록된 플랫폼 상품 주문 {r.costMissing.orders}건 (플랫폼 몫 {won(r.costMissing.platformShare)})은 매출이익에 넣지 않았습니다. 상품에 매입가를 넣어도 지난 주문은 바뀌지 않습니다.
+        </p>
       )}
     </section>
   );
