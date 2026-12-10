@@ -436,6 +436,23 @@ export function InquiryDetail({ id }: { id: string }) {
               <h2 id="s-int">통역원 배정</h2>
               <p className="fine" style={{ marginTop: 0 }}>이 문의는 운영자만 처리합니다. 통역원에게 배정할 수 없습니다.</p>
             </section>
+          ) : d.agency ? (
+            <section className="asec" aria-labelledby="s-int">
+              <h2 id="s-int">통역원 배정</h2>
+              <p className="fine" style={{ marginTop: 0 }}>여행사({d.agency.name})가 직접 응대하는 여행 상품 문의입니다. 통역원에게 배정할 수 없습니다.</p>
+              {d.interpreter && (
+                <>
+                  <p className="fine">예전에 배정된 통역원: {d.interpreter.name || d.interpreter.id} (이 통역원에게는 보이지 않습니다)</p>
+                  <button
+                    className="mini"
+                    disabled={busy}
+                    onClick={() => act("배정을 해제했습니다.", () => api(`/api/inquiries/${id}/assign`, { method: "POST", json: { interpreterId: null } }))}
+                  >
+                    배정 해제
+                  </button>
+                </>
+              )}
+            </section>
           ) : (
             <section className="asec" aria-labelledby="s-int">
               <h2 id="s-int">통역원 배정</h2>

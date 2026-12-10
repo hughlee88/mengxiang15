@@ -500,6 +500,11 @@ model User {
   /// staff: the password was set by an ADMIN (account creation / reset) → must be changed before using the app
   /// (API gate in src/server/http.ts, screen /admin/password). Cleared by the user's own password change.
   mustChangePassword Boolean    @default(false) @map("must_change_password")
+  /// set when the account was suspended (status DISABLED) because its business partner was deactivated (거래 중단:
+  /// agencies.active / broker_offices.active = false; src/server/partner-status.ts). Re-activating the partner restores
+  /// only accounts with this mark; an ADMIN status change of the account clears it (so separately suspended accounts
+  /// stay suspended).
+  partnerSuspendedAt DateTime?  @map("partner_suspended_at")
   createdAt          DateTime   @default(now()) @map("created_at")
   updatedAt          DateTime   @updatedAt @map("updated_at")
 

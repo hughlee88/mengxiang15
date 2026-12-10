@@ -19,6 +19,16 @@ export interface SessionUser {
   sessionId: string;
 }
 
+/**
+ * false when a BROKER's office / an AGENCY user's agency is deactivated (거래 중단). Such sessions are rejected even if
+ * the account itself was somehow left ACTIVE (defence in depth; normally the account is suspended with the partner).
+ */
+export function partnerActiveOf(u: { role: Role; office?: { active: boolean } | null; agency?: { active: boolean } | null }): boolean {
+  if (u.role === "BROKER" && u.office && !u.office.active) return false;
+  if (u.role === "AGENCY" && u.agency && !u.agency.active) return false;
+  return true;
+}
+
 export function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
@@ -59,10 +69,14 @@ export async function getSessionUser(req: NextRequest): Promise<SessionUser | nu
   const token = req.cookies.get(COOKIES.session)?.value;
   if (!token || token.length > 100) return null;
   const db = getDb();
-  const s = await db.session.findUnique({ where: { tokenHash: hashToken(token) }, include: { user: true } });
+  const s = await db.session.findUnique({
+    where: { tokenHash: hashToken(token) },
+    include: { user: { include: { office: { select: { active: true } }, agency: { select: { active: true } } } } },
+  });
   if (!s) return null;
   const now = Date.now();
-  if (s.expiresAt.getTime() <= now || s.user.status !== "ACTIVE") {
+  // 거래 중단 (src/server/partner-status.ts): accounts are suspended with the partner; the partner check is a second lock
+  if (s.expiresAt.getTime() <= now || s.user.status !== "ACTIVE" || !partnerActiveOf(s.user)) {
     if (s.expiresAt.getTime() <= now) await db.session.delete({ where: { id: s.id } }).catch(() => {});
     return null;
   }

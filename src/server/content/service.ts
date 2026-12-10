@@ -15,6 +15,7 @@ import { toDbLang, type ApiLang } from "@/lib/lang";
 import { writeAudit } from "../audit";
 import { ApiError, forbidden, notFound } from "../errors";
 import { getDb, Prisma, type Db, type Tx } from "../db";
+import { contentHiddenByPartner } from "../partner-status";
 import { can } from "../rbac/permissions";
 import type { Actor } from "../rbac/ownership";
 import { checkProductFeeSplitAgainstPrice, initProductFeeSplitFromTemplate } from "../settlement/product-fee-splits";
@@ -92,7 +93,12 @@ export async function listContent(actor: Actor, type: ContentType, q: z.infer<ty
     ...(q.cursor ? { cursor: { id: q.cursor }, skip: 1 } : {}),
   });
   const page = rows.slice(0, take);
-  return { items: (await loadMany(db, type, page)).map((c) => toStaffContentRow(c, actor.role)), nextCursor: rows.length > take ? page[page.length - 1]!.id : null };
+  // 거래 중단 (src/server/partner-status.ts): approved rows hidden from customers because the agency / supplier is inactive
+  const hidden = await contentHiddenByPartner(db, type, page);
+  return {
+    items: (await loadMany(db, type, page)).map((c) => ({ ...toStaffContentRow(c, actor.role), partnerInactive: hidden.has(c.row.id) })),
+    nextCursor: rows.length > take ? page[page.length - 1]!.id : null,
+  };
 }
 
 /** GET /api/content/:type/:id */

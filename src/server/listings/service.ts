@@ -5,6 +5,7 @@ import { SIBLING_UNIT_FLAG } from "@/lib/listing-fields";
 import { writeAudit } from "../audit";
 import { ApiError, forbidden, notFound } from "../errors";
 import { getDb, Prisma, type Tx } from "../db";
+import { LISTING_PARTNER_ACTIVE } from "../partner-status";
 import { canEditGroup, forbiddenListingFields, i18nGroupFor, type ListingFieldGroup } from "../rbac/fields";
 import { assertListingAccess, listingScope, type Actor } from "../rbac/ownership";
 import { can } from "../rbac/permissions";
@@ -445,6 +446,8 @@ export async function listPublicListings(q: { sec: "rent" | "estate"; area?: str
     status: "approved",
     sec: q.sec,
     i18n: { some: { OR: textOk } },
+    // 거래 중단: listings of a deactivated office are hidden (src/server/partner-status.ts)
+    ...LISTING_PARTNER_ACTIVE,
   };
   if (q.area) where.area = q.area as never;
   if (q.ptype) where.ptype = q.ptype as never;
@@ -475,7 +478,7 @@ export async function listSimilarPublicListings(current: { id: string; sec: "ren
 
 export async function getPublicListing(id: string, lang: ApiLang) {
   const l = await load(id);
-  if (!l || l.status !== "approved") throw notFound();
+  if (!l || l.status !== "approved" || !l.office.active) throw notFound();
   const out = toPublicListing(l, lang);
   if (!out) throw notFound();
   return out;

@@ -10,7 +10,8 @@ import { ErrorBox } from "./ErrorBox";
 import { CONTENT_TYPE_KO, REVIEW_KO, STATUS_KO, contentSlugsFor, fmtDateTime, type ContentSlug } from "./labels";
 import { useMe } from "./StaffShell";
 
-type Row = ReturnType<typeof toStaffContentRow>;
+/** partnerInactive: the agency / supplier is deactivated (거래 중단) → hidden from customers whatever the status */
+type Row = ReturnType<typeof toStaffContentRow> & { partnerInactive?: boolean };
 interface ListResp { items: Row[]; nextCursor: string | null }
 
 /** who may create (UI hint; the server checks canCreateContent) */
@@ -139,6 +140,7 @@ export function ContentList({ slug }: { slug: ContentSlug }) {
                   <div className="fine">{rowSummary(slug, r as unknown as Record<string, unknown>)}</div>
                   <div className="badges">
                     <span className={`bd ${r.status}`}>{STATUS_KO[r.status]}</span>
+                    {r.partnerInactive && <span className="bd miss" title={r.type === "SHOP_ITEM" ? "매입처(상품 공급자)가 거래 중지되어 고객 화면에서 숨겨져 있습니다. 공급자를 '거래 중'으로 바꾸면 다시 보입니다." : "여행사가 거래 중지되어 고객 화면에서 숨겨져 있습니다. 여행사를 '거래 중'으로 바꾸면 다시 보입니다."}>거래 중지 · 고객 화면에서 숨김</span>}
                     {r.missingCount > 0 && <span className="bd miss">공개 전 필요 {r.missingCount}</span>}
                     {"purchase" in r && r.purchase?.flag && <span className="bd pending" title="플랫폼 매입 상품의 공급자·매입가가 없습니다 (운영자 전용 정보)">매입가 미입력</span>}
                     {"purchase" in r && r.purchase?.marginEstimate && r.purchase.marginEstimate.amount < 0 && <span className="bd miss">역마진</span>}

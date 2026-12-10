@@ -200,10 +200,11 @@ export async function submitInquiry(body: unknown, ctx: SubmitCtx, db: Db = getD
     if (!b.listingId) throw new ApiError(400, "LISTING_REQUIRED", "매물을 지정해야 합니다.");
     const l = await db.listing.findUnique({
       where: { id: b.listingId },
-      select: { id: true, listingNo: true, officeId: true, sec: true, ptype: true, status: true, minMonths: true, maxPeople: true, extraOk: true },
+      select: { id: true, listingNo: true, officeId: true, sec: true, ptype: true, status: true, minMonths: true, maxPeople: true, extraOk: true, office: { select: { active: true } } },
     });
     const sec = b.kind === "RENT" ? "rent" : "estate";
-    if (!l || l.status !== "approved" || l.sec !== sec) throw new ApiError(404, "LISTING_NOT_FOUND", "공개 중인 매물이 아닙니다.");
+    // 거래 중단: a deactivated office's listings are not public (src/server/partner-status.ts)
+    if (!l || l.status !== "approved" || l.sec !== sec || !l.office.active) throw new ApiError(404, "LISTING_NOT_FOUND", "공개 중인 매물이 아닙니다.");
     // HANDOFF 3.4: the paid 개발가능성 법규 검토서·투자가치 의견서 request exists for land only
     if (b.kind === "LAND_REPORT" && l.ptype !== "land") throw new ApiError(400, "LAND_ONLY", "토지 매물에만 보고서를 요청할 수 있습니다.");
     listing = l;
@@ -737,6 +738,9 @@ export async function assignInterpreter(actor: Actor, id: string, body: unknown,
     const cur = await loadScoped(tx, actor, id);
     if (b.interpreterId && ADMIN_ONLY_KINDS.includes(cur.kind))
       throw new ApiError(409, "ADMIN_ONLY_KIND", "이 문의는 운영자만 처리합니다. 통역원에게 배정할 수 없습니다.", { kind: cur.kind });
+    // 2026-12-10: a travel inquiry routed to an agency is handled by that agency — never an interpreter
+    if (b.interpreterId && cur.agencyId)
+      throw new ApiError(409, "AGENCY_INQUIRY", "여행사가 직접 응대하는 여행 상품 문의입니다. 통역원에게 배정할 수 없습니다.", { kind: cur.kind });
     if (b.interpreterId) {
       const u = await tx.user.findUnique({ where: { id: b.interpreterId }, select: { role: true, status: true } });
       if (!u || u.role !== "INTERPRETER") throw new ApiError(400, "NOT_INTERPRETER", "통역원 계정이 아닙니다.");

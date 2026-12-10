@@ -93,10 +93,15 @@ d("public feed — DB", () => {
     expect(JSON.stringify(a)).not.toContain("50110-2026-00123");
     expect(a.text.tags).toEqual(["취사 가능"]);
     expect(a.facts).toMatchObject({ rooms: 1, areaM2: 24.5, floor: "3층" });
+    // 거래 중단 (2026-12-10): a stopped office's listings are no longer public at all (before: shown without the badge)
     await db.brokerOffice.update({ where: { id: okOffice }, data: { active: false } });
-    const detail = await svc.getPublicListing(ids.a!, "ko");
-    expect(detail.officeVerified).toBe(false);
-    await db.brokerOffice.update({ where: { id: okOffice }, data: { active: true } });
+    try {
+      expect(await code(svc.getPublicListing(ids.a!, "ko"))).toBe("NOT_FOUND");
+      expect(mine((await svc.listPublicListings({ sec: "rent", lang: "ko", take: 50 })).items)).toEqual([ids.c]);
+    } finally {
+      await db.brokerOffice.update({ where: { id: okOffice }, data: { active: true } });
+    }
+    expect((await svc.getPublicListing(ids.a!, "ko")).officeVerified).toBe(true);
   });
 
   it("相似房源: same section, current excluded, same area first then the closest minimum period", async () => {

@@ -11,7 +11,7 @@
 import type { ContentType } from "@/lib/content-fields";
 import { forbidden, notFound } from "../errors";
 import { can, type Action } from "../rbac/permissions";
-import type { AccessMode, Actor } from "../rbac/ownership";
+import { partnerBlocked, type AccessMode, type Actor } from "../rbac/ownership";
 
 export interface ContentOwnerRef {
   type: ContentType;
@@ -44,6 +44,7 @@ export function isOwner(actor: Actor, c: ContentOwnerRef): boolean {
 }
 
 export function canAccessContent(actor: Actor, c: ContentOwnerRef, mode: AccessMode): boolean {
+  if (partnerBlocked(actor)) return false;
   if (actor.role === "ADMIN") return true;
   if (actor.role === "INTERPRETER") return mode === "read" && c.status !== "draft";
   if (!can(actor.role, OWN_ACTION[c.type])) return false;
@@ -58,6 +59,7 @@ export function assertContentAccess(actor: Actor, c: ContentOwnerRef | null, mod
 
 /** Prisma `where` fragment for content lists (AND-ed with filters so a filter never widens the scope). */
 export function contentScope(actor: Actor, type: ContentType): Record<string, unknown> {
+  if (partnerBlocked(actor)) return { id: "__none__" };
   switch (actor.role) {
     case "ADMIN":
       return {};
@@ -76,6 +78,7 @@ export function contentScope(actor: Actor, type: ContentType): Record<string, un
 
 /** Who may create content of a type (ADMIN any; SELLER shop items; AGENCY tours / travel products). Partners: ADMIN only. */
 export function canCreateContent(actor: Actor, type: ContentType): boolean {
+  if (partnerBlocked(actor)) return false;
   if (can(actor.role, "content:manage")) return true;
   if (type === "PARTNER") return false;
   if (!can(actor.role, OWN_ACTION[type])) return false;

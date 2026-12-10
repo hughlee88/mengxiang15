@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import Link from "next/link";
 import type { getSupplier, listSellers, listSuppliers } from "@/server/commerce/suppliers";
+import { confirmDeactivation } from "./partner-confirm";
 import { api } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import { OrderDialog } from "./OrderDialog";
@@ -257,6 +258,10 @@ function SupplierForm({ id, onDone }: { id: string | null; onDone: (msg: string)
         onDone(`'${f.name}' 공급자를 등록했습니다.`);
       } else {
         const patch = Object.fromEntries(Object.entries(f).filter(([k, v]) => init[k as keyof Form] !== v));
+        if (patch.active === false && init.active && !(await confirmDeactivation("supplier", id, init.name))) {
+          setBusy(false);
+          return;
+        }
         if (Object.keys(patch).length) await api(`/api/admin/shop-suppliers/${id}`, { method: "PATCH", json: patch });
         onDone(Object.keys(patch).length ? "저장했습니다." : "바뀐 내용이 없습니다.");
       }
@@ -288,7 +293,7 @@ function SupplierForm({ id, onDone }: { id: string | null; onDone: (msg: string)
       </label>
       <label className="chkrow">
         <input type="checkbox" checked={f.active} onChange={(e) => set("active", e.target.checked)} />
-        <span>거래 중 (끄면 새 상품에 고를 수 없습니다. 이미 연결된 상품·주문은 그대로입니다)</span>
+        <span>거래 중 (끄면 새 상품에 고를 수 없고, 이 공급자에게 매입한 상품은 고객 화면에서 숨겨집니다. 이미 받은 주문·정산은 그대로이고, 다시 켜면 상품이 다시 보입니다)</span>
       </label>
       <ErrorBox error={err} />
       <button className="mini pri" type="submit" disabled={busy || !f.name.trim()}>{busy ? "저장 중…" : id ? "저장" : "등록"}</button>

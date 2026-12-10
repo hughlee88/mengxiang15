@@ -15,7 +15,24 @@ export interface Actor {
   storeId?: string | null;
   agencyId?: string | null;
   partnerId?: string | null;
+  /**
+   * BROKER / AGENCY: false when the actor's office / agency is deactivated (거래 중단, src/server/partner-status.ts).
+   * Session users never carry false (the session is rejected, src/server/auth/session.ts); the scopes below deny it
+   * anyway (defence in depth). undefined = not known → treated as active.
+   */
+  partnerActive?: boolean;
 }
+
+/** BROKER / AGENCY actor whose partner (office / agency) is known to be inactive */
+export function partnerBlocked(actor: Actor): boolean {
+  return (actor.role === "BROKER" || actor.role === "AGENCY") && actor.partnerActive === false;
+}
+
+/**
+ * inquiry kinds an interpreter never sees or gets assigned (2026-12-09): 구해 주세요, 제휴 문의 (ADMIN only).
+ * Travel inquiries routed to an agency (agencyId set, 2026-12-10) are excluded separately (the agency handles them).
+ */
+export const INTERPRETER_EXCLUDED_KINDS = ["FIND_REQUEST", "PARTNERSHIP"] as const;
 
 export type AccessMode = "read" | "write";
 
@@ -25,6 +42,7 @@ export type AccessMode = "read" | "write";
  * INTERPRETER → own user account (+ inquiry id). Other roles → null.
  */
 export function ownPayeeAccount(actor: Actor): { accountKind: "STORE" | "OFFICE" | "USER"; accountId: string; view: { feeDetail: boolean; inquiryId: boolean } } | null {
+  if (partnerBlocked(actor)) return null;
   if (actor.role === "STORE" && actor.storeId) return { accountKind: "STORE", accountId: actor.storeId, view: { feeDetail: false, inquiryId: false } };
   if (actor.role === "BROKER" && actor.officeId) return { accountKind: "OFFICE", accountId: actor.officeId, view: { feeDetail: true, inquiryId: true } };
   if (actor.role === "INTERPRETER") return { accountKind: "USER", accountId: actor.id, view: { feeDetail: false, inquiryId: true } };
@@ -32,6 +50,7 @@ export function ownPayeeAccount(actor: Actor): { accountKind: "STORE" | "OFFICE"
 }
 
 export function canAccessListing(actor: Actor, listing: { officeId: string; status: string }, mode: AccessMode): boolean {
+  if (partnerBlocked(actor)) return false;
   switch (actor.role) {
     case "ADMIN":
       return true;
@@ -54,6 +73,7 @@ export function assertListingAccess(actor: Actor, listing: { officeId: string; s
 
 /** Prisma `where` fragment restricting listing queries to what the actor may see. */
 export function listingScope(actor: Actor): Record<string, unknown> {
+  if (partnerBlocked(actor)) return { id: "__none__" };
   switch (actor.role) {
     case "ADMIN":
       return {};
@@ -77,13 +97,15 @@ export interface InquiryOwnership {
 }
 
 export function canAccessInquiry(actor: Actor, inq: InquiryOwnership): boolean {
+  if (partnerBlocked(actor)) return false;
   switch (actor.role) {
     case "ADMIN":
       return true;
     case "BROKER":
       return !!actor.officeId && inq.officeId === actor.officeId;
     case "INTERPRETER":
-      return inq.interpreterId === actor.id && inq.kind !== "FIND_REQUEST" && inq.kind !== "PARTNERSHIP";
+      // ADMIN-only kinds and agency travel inquiries are never shown to interpreters, even if mis-assigned
+      return inq.interpreterId === actor.id && !(INTERPRETER_EXCLUDED_KINDS as readonly string[]).includes(inq.kind ?? "") && !inq.agencyId;
     case "STORE":
       return !!actor.storeId && inq.storeId === actor.storeId;
     case "AGENCY":
@@ -97,14 +119,16 @@ export function canAccessInquiry(actor: Actor, inq: InquiryOwnership): boolean {
 }
 
 export function inquiryScope(actor: Actor): Record<string, unknown> {
+  if (partnerBlocked(actor)) return { id: "__none__" };
   switch (actor.role) {
     case "ADMIN":
       return {};
     case "BROKER":
       return { officeId: actor.officeId ?? "__none__" };
     case "INTERPRETER":
-      // 구해 주세요 / 제휴 문의 are ADMIN-only (inquiries/service ADMIN_ONLY_KINDS) — excluded even if mis-assigned
-      return { interpreterId: actor.id, kind: { notIn: ["FIND_REQUEST", "PARTNERSHIP"] } };
+      // 구해 주세요 / 제휴 문의 are ADMIN-only (inquiries/service ADMIN_ONLY_KINDS) and agency travel inquiries belong to
+      // the agency (2026-12-10) — excluded even if mis-assigned
+      return { interpreterId: actor.id, kind: { notIn: [...INTERPRETER_EXCLUDED_KINDS] }, agencyId: null };
     case "STORE":
       return { storeId: actor.storeId ?? "__none__" };
     case "AGENCY":
@@ -118,6 +142,7 @@ export function inquiryScope(actor: Actor): Record<string, unknown> {
 
 /** 여행 예약 실적 (travel_bookings) visible to the actor: ADMIN all, AGENCY own agency, nobody else */
 export function bookingScope(actor: Actor): Record<string, unknown> {
+  if (partnerBlocked(actor)) return { id: "__none__" };
   if (actor.role === "ADMIN") return {};
   if (actor.role === "AGENCY") return { agencyId: actor.agencyId ?? "__none__" };
   return { id: "__none__" };
@@ -130,6 +155,7 @@ export function canAccessStore(actor: Actor, storeId: string): boolean {
 }
 
 export function canAccessOffice(actor: Actor, officeId: string, mode: AccessMode): boolean {
+  if (partnerBlocked(actor)) return false;
   if (actor.role === "ADMIN") return true;
   if (actor.role === "BROKER") return !!actor.officeId && actor.officeId === officeId;
   return mode === "read" && actor.role === "INTERPRETER";
@@ -151,6 +177,7 @@ export interface CommerceOwner {
  * CUSTOMER never (HANDOFF 3.6 B-4/B-5). Writing is ADMIN-only via the "feesplit:write" action.
  */
 export function canReadProductFeeSplit(actor: Actor, o: CommerceOwner): boolean {
+  if (partnerBlocked(actor)) return false;
   switch (actor.role) {
     case "ADMIN":
       return true;

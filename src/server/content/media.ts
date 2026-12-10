@@ -10,6 +10,7 @@ import { CONTENT_MEDIA_SLOTS, type ContentType } from "@/lib/content-fields";
 import { writeAudit } from "../audit";
 import { ApiError, badRequest, forbidden, notFound } from "../errors";
 import { getDb, type Db, type Media } from "../db";
+import { contentPartnerActive } from "../partner-status";
 import { UPLOAD } from "../config";
 import { getSetting } from "../settings";
 import { getStorage } from "../storage";
@@ -144,7 +145,7 @@ export async function authorizeAnyMediaRead(actor: Actor | null, mediaId: string
   const type = m.ownerType as ContentType;
   const row = await delegate(db, type).findUnique({ where: { id: m.ownerId } });
   if (!row) throw notFound();
-  if (row.status === "approved" && isPublicMedia(m)) return { media: m, isPublic: true };
+  if (row.status === "approved" && isPublicMedia(m) && (await contentPartnerActive(db, type, row))) return { media: m, isPublic: true };
   if (actor && can(actor.role, "content:read") && canAccessContent(actor, ownerRef(type, row), "read")) return { media: m, isPublic: false };
   throw notFound();
 }
