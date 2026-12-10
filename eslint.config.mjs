@@ -13,6 +13,8 @@ const eslintConfig = defineConfig([
     "build/**",
     "dist/**",
     "next-env.d.ts",
+    // agent worktrees (local only, gitignored)
+    ".claude/worktrees/**",
   ]),
 ]);
 
