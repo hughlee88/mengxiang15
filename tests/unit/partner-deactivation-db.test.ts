@@ -266,7 +266,10 @@ d("partner deactivation (거래 중단) — DB", () => {
     expect(await code(PUB.getPublicContent("SHOP_ITEM", "seed_shop_x5", "zh-CN", db))).toBe("NOT_FOUND");
     expect(await code(INQ.submitInquiry({ wechatId: "wx_pd_shop1", consent: true, kind: "SHOP", targetId: "seed_shop_x5" }, ctx(), db))).toBe("TARGET_NOT_FOUND");
     const { createOrder } = await import("@/server/commerce/orders");
-    expect(await code(createOrder(db, admin, { kind: "SHOP", itemId: "seed_shop_x5" }, "ip"))).toBe("PARTNER_INACTIVE");
+    // the platform can still sell the remaining stock (ADMIN order); the supplier is still owed the frozen cost
+    const o = await createOrder(db, admin, { kind: "SHOP", itemId: "seed_shop_x5" }, "ip");
+    const row = await db.order.findUniqueOrThrow({ where: { id: o.order.id }, select: { shopSupplierId: true, unitCost: true } });
+    expect(row).toEqual({ shopSupplierId: s.id, unitCost: BigInt(10_000) });
     const { listContent } = await import("@/server/content/service");
     const rows = (await listContent(admin, "SHOP_ITEM", {} as never, db)).items as { id: string; partnerInactive: boolean }[];
     expect(rows.find((x) => x.id === "seed_shop_x5")?.partnerInactive).toBe(true);
