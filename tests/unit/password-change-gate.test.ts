@@ -23,7 +23,7 @@ vi.mock("@/server/auth/session", async (orig) => ({
 
 const user = (over: Partial<SessionUser> = {}): SessionUser => ({
   id: "u1", role: "BROKER", officeId: "o1", storeId: null, agencyId: null, partnerId: null, name: "중개사", nickname: null,
-  email: "broker@x.test", wechatId: null, mustChangePassword: false, sessionId: "s1", ...over,
+  email: "broker@x.test", wechatId: null, mustChangePassword: false, mustChangePin: false, sessionId: "s1", ...over,
 });
 const req = () => new NextRequest("http://localhost/api/x", { method: "GET" });
 const rctx = { params: Promise.resolve({}) };

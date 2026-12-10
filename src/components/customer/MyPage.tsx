@@ -65,10 +65,18 @@ export function MyPage({ locale, s }: { locale: Locale; s: S }) {
     const t = setTimeout(() => TABS.includes(h) && setTab(h), 0);
     fetch("/api/auth/me", { credentials: "same-origin" })
       .then((r) => r.json())
-      .then((j) => setMe(j?.data?.user?.role === "CUSTOMER" ? j.data.user : null))
+      .then((j) => {
+        const u = j?.data?.user;
+        // PIN from before the 6-digit rule: the server closes 我的 APIs until a new PIN is set (login page shows the form)
+        if (u?.role === "CUSTOMER" && u.mustChangePin) {
+          window.location.replace(`/${locale}/login?next=${encodeURIComponent(`/${locale}/me`)}`);
+          return;
+        }
+        setMe(u?.role === "CUSTOMER" ? u : null);
+      })
       .catch(() => setMe(null));
     return () => clearTimeout(t);
-  }, []);
+  }, [locale]);
 
   const pick = (t: Tab) => {
     setTab(t);

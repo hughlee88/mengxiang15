@@ -224,7 +224,15 @@ d("W2 QR / inquiries / notifications — DB", () => {
     expect(again).toMatchObject({ duplicate: true, inquiry: { id: ask.inquiry.id } });
     const row = await db.inquiry.findUniqueOrThrow({ where: { id: ask.inquiry.id } });
     expect(row.consentVersion).toBe(await svc.settings.getSetting(db, "consent.currentVersion"));
+    expect(row.consentVersion).toBe("2026-12-v3");
+    // the per-kind consent text the customer agreed to is recorded (server-derived)
+    expect(row.consentText).toBe("ask");
     expect(row.officeId).toBeNull();
+    // a form that showed another kind's text is refused
+    expect(await code(svc.inq.submitInquiry(rentBody({ consentText: "shop" }), c))).toBe("CONSENT_TEXT_CHANGED");
+    expect(await code(svc.inq.submitInquiry(rentBody({ consentText: "bogus" }), c))).toMatch(/^ZodError/);
+    const rent = await svc.inq.submitInquiry(rentBody({ consentText: "rent", wechatId: "wx_consent_rent" }), c);
+    expect((await db.inquiry.findUniqueOrThrow({ where: { id: rent.inquiry.id } })).consentText).toBe("rent");
   });
 
   it("staff scoping: INTERPRETER only assigned (others 404 by id); BROKER own office; list has no PII; detail logs PII", async () => {

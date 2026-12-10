@@ -74,7 +74,7 @@ export function officeOf(o: BrokerOffice) {
 }
 
 export function missingFor(l: Listing & { office: BrokerOffice | null }) {
-  return missingLegal({ ptype: l.ptype, legal: legalOf(l) as LegalValues }, l.office ? officeOf(l.office) : null);
+  return missingLegal({ ptype: l.ptype, sec: l.sec, legal: legalOf(l) as LegalValues, terms: { minMonths: l.minMonths } }, l.office ? officeOf(l.office) : null);
 }
 
 export function mediaUrl(m: Pick<Media, "id">) {

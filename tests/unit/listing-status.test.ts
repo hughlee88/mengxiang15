@@ -54,3 +54,24 @@ describe("listing status transitions", () => {
     expect(statusAfterEdit("ADMIN", "approved", ["area"])).toBe("approved");
   });
 });
+
+describe("required 임대 조건 (rent: minimum rental period, owner decision 2026-12-10)", () => {
+  const minMonths: MissingItem[] = [{ key: "terms.minMonths", label: "임대인 최소 요구 기간(개월)" }];
+  it("submit is blocked (422 TERMS_INCOMPLETE) while it is missing; other missing legal items do not block submit", () => {
+    const e = err(() => planTransition("BROKER", "submit", "draft", { missing: [...missing, ...minMonths] }));
+    expect([e.status, e.code]).toEqual([422, "TERMS_INCOMPLETE"]);
+    expect(e.message).toContain("임대인 최소 요구 기간");
+    expect(e.details).toEqual({ missing: minMonths });
+    expect(err(() => planTransition("ADMIN", "submit", "draft", { missing: minMonths })).code).toBe("TERMS_INCOMPLETE");
+    expect(planTransition("BROKER", "submit", "draft", { missing })).toBe("pending");
+  });
+  it("approve and unhide are blocked too (it is part of missingLegal)", () => {
+    expect(err(() => planTransition("ADMIN", "approve", "pending", { missing: minMonths })).code).toBe("LEGAL_INCOMPLETE");
+    expect(err(() => planTransition("ADMIN", "unhide", "hidden", { missing: minMonths })).code).toBe("LEGAL_INCOMPLETE");
+  });
+  it("no retroactive hiding: an approved listing missing it can still be hidden or withdrawn, and an edit does not unpublish it", () => {
+    expect(planTransition("ADMIN", "hide", "approved", { missing: minMonths })).toBe("hidden");
+    expect(planTransition("BROKER", "withdraw", "approved", { missing: minMonths })).toBe("draft");
+    expect(statusAfterEdit("BROKER", "approved", ["area"])).toBe("approved");
+  });
+});

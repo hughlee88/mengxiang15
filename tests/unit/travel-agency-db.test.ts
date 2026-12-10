@@ -83,13 +83,21 @@ d("travel agency collects — DB", () => {
       forfeitPlatformBp: 5000,
     });
     expect(await getSetting(db, "travel.resultMissingDays")).toBe(3);
-    expect(await getSetting(db, "consent.currentVersion")).toBe("2026-12-v2");
+    // 2026-12-v2 (agency named in the TOUR consent) → 2026-12-v3 (per-kind consent texts, 2026-12-10)
+    expect(await getSetting(db, "consent.currentVersion")).toBe("2026-12-v3");
   });
 
   it("TOUR inquiry is routed to the product's agency; INQ_TOUR_V1 to the agency and ADMIN, linking the inquiry", async () => {
     const id = await submitTour("t1");
     const row = await db.inquiry.findUniqueOrThrow({ where: { id } });
-    expect(row).toMatchObject({ agencyId: "seed_agency_1", consentVersion: "2026-12-v2", status: "NEW" });
+    expect(row).toMatchObject({ agencyId: "seed_agency_1", consentVersion: "2026-12-v3", consentText: "tour_agency", status: "NEW" });
+    // a stale form that showed the platform-tour consent (no agency) cannot be recorded as agreeing to the agency text
+    const stale = await INQ.submitInquiry(
+      { wechatId: "wx_tb_stale", consent: true, consentText: "tour_platform", kind: "TOUR", targetId: "seed_travel_1", date: futureDay(5), people: 3 },
+      { visitorId: `tbv_stale_${Date.now()}`, userId: null, ip: "8.8.8.9" },
+      db,
+    ).catch((e: { code?: string; status?: number }) => e);
+    expect(stale).toMatchObject({ status: 409, code: "CONSENT_TEXT_CHANGED" });
     const n = await db.notification.findMany({ where: { relatedId: id, template: "INQ_TOUR_V1" } });
     const who = new Set(n.map((x) => x.recipientUserId));
     expect(who.has(agency1.id)).toBe(true);

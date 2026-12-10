@@ -16,6 +16,8 @@ export interface SessionUser {
   wechatId: string | null;
   /** staff: password set by an ADMIN, not yet changed → only me / logout / change-password APIs (src/server/http.ts) */
   mustChangePassword: boolean;
+  /** customer: PIN set before the 6-digit rule → only me / logout / PIN-change APIs (src/server/http.ts) */
+  mustChangePin: boolean;
   sessionId: string;
 }
 
@@ -73,7 +75,7 @@ export async function getSessionUser(req: NextRequest): Promise<SessionUser | nu
   return {
     id: u.id, role: u.role, officeId: u.officeId, storeId: u.storeId, agencyId: u.agencyId, partnerId: u.partnerId,
     name: u.name, nickname: u.nickname, email: u.email, wechatId: u.wechatId,
-    mustChangePassword: u.role !== "CUSTOMER" && u.mustChangePassword, sessionId: s.id,
+    mustChangePassword: u.role !== "CUSTOMER" && u.mustChangePassword, mustChangePin: u.role === "CUSTOMER" && u.mustChangePin, sessionId: s.id,
   };
 }
 

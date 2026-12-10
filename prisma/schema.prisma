@@ -500,6 +500,9 @@ model User {
   /// staff: the password was set by an ADMIN (account creation / reset) → must be changed before using the app
   /// (API gate in src/server/http.ts, screen /admin/password). Cleared by the user's own password change.
   mustChangePassword Boolean    @default(false) @map("must_change_password")
+  /// customer: the PIN predates the 6-digit rule (2026-12-10) → login still works, but every customer API answers
+  /// 403 PIN_CHANGE_REQUIRED until a new 6-digit PIN is set (POST /api/auth/customer/pin). Cleared by that change.
+  mustChangePin      Boolean    @default(false) @map("must_change_pin")
   createdAt          DateTime   @default(now()) @map("created_at")
   updatedAt          DateTime   @updatedAt @map("updated_at")
 
@@ -985,6 +988,9 @@ model Inquiry {
 
   consentAt       DateTime  @map("consent_at")
   consentVersion  String    @map("consent_version")
+  /// which consent text the customer agreed to (src/lib/consent-texts.ts ConsentTextId, e.g. "rent", "shop",
+  /// "tour_agency"); null for inquiries submitted before consent 2026-12-v3
+  consentText     String?   @map("consent_text")
   firstResponseAt DateTime? @map("first_response_at")
   firstResponseBy String?   @map("first_response_by")
   consultedBy     String?   @map("consulted_by")

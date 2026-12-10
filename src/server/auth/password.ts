@@ -25,10 +25,13 @@ export async function burnVerify(plain: string): Promise<void> {
 /** staff password policy lives in src/lib (shared with the change-password screen) */
 export { checkPasswordRules, type RuleResult } from "@/lib/password-rules";
 
-/** Customer PIN: 4–6 digits; rejects all-same digits and straight ascending/descending runs (1234, 654321). */
+/**
+ * Customer PIN (registration and PIN change): exactly AUTH.PIN_LENGTH (6) digits; rejects all-same digits and
+ * straight ascending/descending runs (000000, 123456, 654321). Login still accepts older 4–6 digit PINs.
+ */
 export function checkPinRules(pin: unknown): RuleResult {
-  if (typeof pin !== "string" || !new RegExp(`^\\d{${AUTH.PIN_MIN},${AUTH.PIN_MAX}}$`).test(pin))
-    return { ok: false, code: "PIN_FORMAT", message: `PIN은 숫자 ${AUTH.PIN_MIN}~${AUTH.PIN_MAX}자리여야 합니다.` };
+  if (typeof pin !== "string" || !new RegExp(`^\\d{${AUTH.PIN_LENGTH}}$`).test(pin))
+    return { ok: false, code: "PIN_FORMAT", message: `PIN은 숫자 ${AUTH.PIN_LENGTH}자리여야 합니다.` };
   const d = pin.split("").map(Number);
   const allSame = d.every((x) => x === d[0]);
   const asc = d.every((x, i) => i === 0 || x === d[i - 1]! + 1);
