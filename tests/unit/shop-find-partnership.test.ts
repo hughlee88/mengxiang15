@@ -17,7 +17,7 @@ import { ApiError } from "@/server/errors";
 import { assertCondForCat } from "@/server/content/service";
 import { INQUIRY_GROUPS, INQUIRY_KINDS_ALL, submitInquiry } from "@/server/inquiries/service";
 import { INQ_GROUPS, INQ_KIND_KO } from "@/components/admin/labels";
-import { TEMPLATES } from "@/server/notify/templates";
+import { isTemplateCode, TEMPLATE_CODES, TEMPLATES } from "@/server/notify/templates";
 import zh from "@/i18n/zh-CN.json";
 import ko from "@/i18n/ko.json";
 
@@ -139,9 +139,17 @@ describe("상담 관리 tabs + labels", () => {
     expect(INQ_KIND_KO.FIND_REQUEST).toBe("구해 주세요");
     expect(INQ_KIND_KO.PARTNERSHIP).toBe("제휴 문의");
   });
-  it("notification templates carry no contact values", () => {
-    expect(TEMPLATES.FIND_REQUEST_V1.vars).toContain("최고가");
-    expect(TEMPLATES.FIND_REQUEST_V1.vars).toContain("연락수단");
-    expect(TEMPLATES.PARTNERSHIP_V1.vars).not.toContain("업체명");
+  it("notification templates carry no contact values and no customer-typed text (2026-12-10)", () => {
+    // 구해 주세요: only that one request arrived (time, deadline, link) — no brand / product name / qty / price / contact kinds
+    expect([...TEMPLATES.FIND_REQUEST_V2.vars].sort()).toEqual(["링크", "응답기한분", "접수시각"].sort());
+    expect(TEMPLATES.FIND_REQUEST_V2.kakao).toContain("1건");
+    expect((TEMPLATE_CODES as readonly string[]).includes("FIND_REQUEST_V1")).toBe(false);
+    expect(isTemplateCode("FIND_REQUEST_V1")).toBe(false); // queued old rows fail instead of sending customer text
+    // 제휴 문의: only the chosen sector, which contact kinds were left, the photo count — nothing typed
+    expect([...TEMPLATES.PARTNERSHIP_V1.vars].sort()).toEqual(["링크", "부문", "사진", "연락수단", "응답기한분", "접수시각"].sort());
+    for (const v of ["업체명", "브랜드", "상품명", "문의내용", "메모"]) {
+      expect(TEMPLATES.PARTNERSHIP_V1.vars).not.toContain(v);
+      expect(TEMPLATES.FIND_REQUEST_V2.vars).not.toContain(v);
+    }
   });
 });

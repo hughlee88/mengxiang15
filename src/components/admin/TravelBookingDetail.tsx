@@ -153,7 +153,12 @@ export function TravelBookingDetail({ id }: { id: string }) {
           )}
           <dl className="kv" style={{ marginTop: 8 }}>
             <dt>여행사가 납부할 수수료</dt><dd><b className="money" style={{ fontSize: 18 }}>{won(c.due)}</b> <span className="fine">(부가세 포함)</span></dd>
-            <dt>납부 기한</dt><dd>{c.due ? c.dueDate : "—"} {c.state === "OVERDUE" && <span className="bd miss">기한 지남</span>}</dd>
+            <dt>납부 기한</dt>
+            <dd>
+              {c.state === "PROVISIONAL" ? <span className="fine">결과(이용 완료·노쇼·취소)를 입력하면 확정됩니다. 지금 금액은 예상입니다.</span> : c.due ? c.dueDate : "—"}{" "}
+              {c.state === "OVERDUE" && <span className="bd miss">기한 지남</span>}
+              {d.resultNeeded && <span className="bd miss">결과 입력 필요</span>}
+            </dd>
             <dt>납부</dt>
             <dd>
               {c.paid ? (

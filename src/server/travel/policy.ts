@@ -178,13 +178,23 @@ export function computeBookingCommission(
   return { basis: forfeit ? "FORFEIT" : "FEE_SPLIT", base: kept, lines: out, due, agencyNet: kept - due };
 }
 
-export type CommissionState = "NONE" | "PAID" | "OVERDUE" | "UNPAID";
+export type CommissionState = "NONE" | "PAID" | "PROVISIONAL" | "OVERDUE" | "UNPAID";
 
-/** NONE: nothing owed; PAID: recorded; OVERDUE: unpaid and today (KST) is after the due date; UNPAID otherwise */
-export function commissionState(x: { due: bigint; paid: boolean; dueDate: string; today: string }): CommissionState {
+/**
+ * NONE: nothing owed; PAID: recorded; PROVISIONAL: the booking is still 예약 확정 (CONFIRMED) — the commission is an
+ * estimate that becomes due only once the result (이용 완료 / 노쇼 / 취소) is recorded, so it is never overdue (owner
+ * decision 2026-12-10); OVERDUE: final booking, unpaid and today (KST) is after the due date; UNPAID otherwise.
+ */
+export function commissionState(x: { status: TravelBookingStatusValue; due: bigint; paid: boolean; dueDate: string; today: string }): CommissionState {
   if (x.paid) return "PAID";
   if (x.due === ZERO) return "NONE";
+  if (x.status === "CONFIRMED") return "PROVISIONAL";
   return x.today > x.dueDate ? "OVERDUE" : "UNPAID";
+}
+
+/** 결과 입력 필요: still 예약 확정 (CONFIRMED) from the day after the service date (KST) */
+export function resultNeeded(x: { status: TravelBookingStatusValue; serviceDate: string; today: string }): boolean {
+  return x.status === "CONFIRMED" && x.today > x.serviceDate;
 }
 
 /** human text of the policy (customer page / consent; staff screens) */

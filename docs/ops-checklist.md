@@ -26,7 +26,7 @@
 - [ ] `COMPOSE_PROFILES`에 `worker` 포함, `docker compose ... ps`에서 worker가 `running`, 로그에 `[worker] start`
 - [ ] `EMAIL_DRIVER=ncp`, `KAKAO_DRIVER=ncp` 및 `NCP_*` 값 입력 (발송 준비 전에는 `none`)
 - [ ] 알림톡 템플릿 **전부 승인** 확인 (`docs/alimtalk-templates.md` 목록과 SENS 콘솔 대조). 앱의 템플릿 코드와 승인된 코드가 일치
-- [ ] `notify.channels`: 템플릿 승인 전 `["EMAIL"]` → **모든 템플릿 승인 후에만** `["EMAIL","KAKAO"]`로 변경. 이 값은 관리자 화면에 칸이 없으므로 개발자에게 요청(설정 API `/api/admin/settings/notify.channels`)
+- [ ] `notify.channels`: 템플릿 승인 전 `["EMAIL"]` → 승인 후 `["EMAIL","KAKAO"]`로 변경. 이 설정은 **모든 알림에 한꺼번에** 적용되므로, `docs/alimtalk-templates.md` '등록할 템플릿 목록'의 **사용 중 템플릿이 하나도 빠짐없이 승인된 뒤에만** 카카오를 켭니다(2026-12-10 추가: `INQ_NEW_BROKER_V1`, `FIND_REQUEST_V2`, `TRAVEL_RESULT_NEEDED_V1`). 승인 안 된 템플릿의 알림톡은 발송 실패로 남습니다 (이 값은 관리자 화면에 칸이 없으므로 개발자에게 요청: 설정 API `/api/admin/settings/notify.channels`)
 - [ ] QR 카드 PDF 1장 출력 → 중국어·한글이 깨지지 않음 (worker·app 로그에 `[qr] no CJK font found` 없음)
 - [ ] 원본 동영상(1GB 이상) 업로드 1회 성공, 2GiB 초과 파일은 안내 메시지와 함께 거부
 - [ ] 이미지에 미디어 도구 있음: worker에서 `ffmpeg -version`, `heif-convert --version` 실행 성공 (`deploy/README.md` 8.5)

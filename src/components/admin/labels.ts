@@ -41,8 +41,8 @@ export const inqStatusKo = (i: { kind: string; agency?: unknown }, st: string) =
 /* ───── 여행 예약 실적 · 수수료 ───── */
 export const BOOKING_STATUS_KO: Record<string, string> = { CONFIRMED: "예약 확정", COMPLETED: "이용 완료", CANCELLED: "취소", NO_SHOW: "노쇼" };
 export const BOOKING_STATUS_BD: Record<string, string> = { CONFIRMED: "pub", COMPLETED: "approved", CANCELLED: "", NO_SHOW: "pending" };
-export const COMMISSION_STATE_KO: Record<string, string> = { NONE: "납부할 수수료 없음", PAID: "납부 확인", OVERDUE: "기한 지남 · 미납", UNPAID: "미납 (기한 전)" };
-export const COMMISSION_STATE_BD: Record<string, string> = { NONE: "", PAID: "approved", OVERDUE: "miss", UNPAID: "pending" };
+export const COMMISSION_STATE_KO: Record<string, string> = { NONE: "납부할 수수료 없음", PAID: "납부 확인", PROVISIONAL: "예상 (결과 입력 전)", OVERDUE: "기한 지남 · 미납", UNPAID: "미납 (기한 전)" };
+export const COMMISSION_STATE_BD: Record<string, string> = { NONE: "", PAID: "approved", PROVISIONAL: "", OVERDUE: "miss", UNPAID: "pending" };
 export const COMMISSION_BASIS_KO: Record<string, string> = { FEE_SPLIT: "상품 수수료 배분 (이용 금액 전체)", FORFEIT: "위약금 배분 (취소·노쇼로 여행사가 가진 금액)", NONE: "없음 (전액 환불)" };
 export const COMMISSION_METHOD_KO: Record<string, string> = { TRANSFER: "계좌이체", CASH: "현금", OTHER: "기타" };
 

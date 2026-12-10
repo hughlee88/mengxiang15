@@ -139,10 +139,26 @@ async function inquiryPayload(db: DbLike, inq: InquiryNotifyInfo, now: Date) {
   };
 }
 
-/** New inquiry → ADMIN users + the listing office's brokers (+ the interpreter if one is already assigned). */
+/**
+ * New inquiry (owner decision 2026-12-10: only the platform consultant — 梦想15分钟 official WeChat — contacts the
+ * customer first):
+ *  - ADMIN users (+ the interpreter if one is already assigned) → INQ_NEW_V1 with the first-contact deadline;
+ *  - the listing office's brokers → INQ_NEW_BROKER_V1, informational only ("문의 확인", no deadline, do not contact first).
+ */
 export async function notifyInquiryCreated(db: DbLike, inq: InquiryNotifyInfo, now = new Date()) {
-  const recipients = [...(await adminRecipients(db)), ...(await officeBrokerRecipients(db, inq.officeId)), ...(await userRecipient(db, inq.interpreterId))];
-  return enqueue(db, { template: "INQ_NEW_V1", recipients, payload: await inquiryPayload(db, inq, now), related: { type: "inquiry", id: inq.id } });
+  const p = await inquiryPayload(db, inq, now);
+  const platform = dedupeRecipients([...(await adminRecipients(db)), ...(await userRecipient(db, inq.interpreterId))]);
+  const platformIds = new Set(platform.map((r) => r.userId));
+  const brokers = (await officeBrokerRecipients(db, inq.officeId)).filter((r) => !platformIds.has(r.userId));
+  let n = await enqueue(db, { template: "INQ_NEW_V1", recipients: platform, payload: p, related: { type: "inquiry", id: inq.id } });
+  if (brokers.length)
+    n += await enqueue(db, {
+      template: "INQ_NEW_BROKER_V1",
+      recipients: brokers,
+      payload: { 물건번호: p.물건번호, 문의종류: p.문의종류, 접수시각: p.접수시각, 링크: p.링크 },
+      related: { type: "inquiry", id: inq.id },
+    });
+  return n;
 }
 
 /** staff page of a commerce item (admin UI routes; suppliers open their own item, never the inquiry) */
@@ -218,30 +234,17 @@ export async function notifyTravelCommissionOverdue(
   });
 }
 
-const FIND_CAT_KO: Record<string, string> = { luxury: "명품", living: "생활용품", beauty: "화장품·건강보조식품" };
-
 /**
  * 帮我找 / 구해 주세요 (FIND_REQUEST) → ADMIN users only (the company representative is an ADMIN). Brokers, interpreters
- * and suppliers never get it. Like every template, no customer personal data: 연락수단 only says WHICH contact was
- * left ("위챗 ID · 전화번호"); staff open the link (PII-logged) for the values.
+ * and suppliers never get it. Owner decision 2026-12-10: nothing the customer typed (brand, product name, quantity,
+ * price…) and no contact data goes into the message — it only says that one new request arrived; staff open the link
+ * (PII-logged) for everything else.
  */
-export async function notifyFindRequestCreated(
-  db: DbLike,
-  inq: { id: string; createdAt: Date; details: Record<string, string | number | null>; hasWechat: boolean; hasPhone: boolean },
-  now = new Date(),
-) {
-  const d = inq.details;
-  const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : "미입력");
+export async function notifyFindRequestCreated(db: DbLike, inq: { id: string; createdAt: Date }, now = new Date()) {
   return enqueue(db, {
-    template: "FIND_REQUEST_V1",
+    template: "FIND_REQUEST_V2",
     recipients: await adminRecipients(db),
     payload: {
-      분류: FIND_CAT_KO[String(d.cat)] ?? String(d.cat ?? "-"),
-      브랜드: text(d.brand),
-      상품명: text(d.title),
-      수량: typeof d.qty === "number" ? `${d.qty}개` : "미입력",
-      최고가: typeof d.maxPrice === "number" ? `${d.maxPrice.toLocaleString("ko-KR")}원` : "미입력",
-      연락수단: [inq.hasWechat ? "위챗 ID" : "", inq.hasPhone ? "전화번호" : ""].filter(Boolean).join(" · ") || "없음",
       접수시각: formatKst(inq.createdAt),
       응답기한분: await getSetting(db, "inquiry.reminder.minutes", now),
       링크: staffLink(`/admin/inquiries/${inq.id}`),
@@ -271,6 +274,21 @@ export async function notifyPartnershipCreated(
       링크: staffLink(`/admin/inquiries/${inq.id}`),
     },
     related: { type: "inquiry", id: inq.id },
+  });
+}
+
+/**
+ * 여행 예약 결과 입력 필요 → the booking's agency accounts + ADMIN users: still 예약 확정 (CONFIRMED) after the service
+ * date. One notice per booking per KST day (eventKey = that day; the caller claims result_notified_on first). The
+ * provisional commission of such a booking is not overdue — it becomes due only once the result is recorded.
+ */
+export async function notifyTravelResultNeeded(db: DbLike, b: { id: string; bookingNo: string; agencyId: string; agencyName: string; title: string; serviceDate: string; day: string }) {
+  return enqueue(db, {
+    template: "TRAVEL_RESULT_NEEDED_V1",
+    recipients: [...(await agencyRecipients(db, b.agencyId)), ...(await adminRecipients(db))],
+    payload: { 예약번호: b.bookingNo, 여행사: b.agencyName || "-", 상품명: b.title || "-", 이용일: b.serviceDate, 링크: staffLink(`/admin/travel-bookings/${b.id}`) },
+    related: { type: "travel_booking", id: b.id },
+    eventKey: b.day,
   });
 }
 

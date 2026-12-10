@@ -64,12 +64,15 @@ export const INQUIRY_STATUSES: readonly InquiryStatusValue[] = ["NEW", "CONTACTE
  * (contracts/submissions.ts) or, for agency travel inquiries, by recording the booking (travel/bookings.ts); manually
  * only by ADMIN. AGENCY (own travel inquiries, 2026-12-09): 상담 중 (CONTACTED), 성사 안 됨 (CLOSED), reopen. Ownership (BROKER own office, INTERPRETER assigned) is checked
  * by the caller.
+ * Owner decision 2026-12-10: only the platform side (ADMIN / assigned INTERPRETER — 梦想15分钟 official WeChat) makes the
+ * first contact with a real-estate customer, so a BROKER can neither mark the first contact (NEW → CONTACTED) nor close
+ * an inquiry nobody has contacted yet (NEW → CLOSED would silence the 15-minute reminder).
  */
 export const STATUS_TRANSITIONS: Record<string, readonly Role[]> = {
-  "NEW>CONTACTED": ["ADMIN", "BROKER", "INTERPRETER", "AGENCY"],
+  "NEW>CONTACTED": ["ADMIN", "INTERPRETER", "AGENCY"],
   "NEW>CONTRACTED": ["ADMIN"],
   "CONTACTED>CONTRACTED": ["ADMIN"],
-  "NEW>CLOSED": ["ADMIN", "BROKER", "AGENCY"],
+  "NEW>CLOSED": ["ADMIN", "AGENCY"],
   "CONTACTED>CLOSED": ["ADMIN", "BROKER", "AGENCY"],
   "CONTRACTED>CLOSED": ["ADMIN", "BROKER", "AGENCY"],
   /** undo a manual CONTRACTED (refused when a contract was confirmed or a travel booking exists) */
@@ -78,6 +81,17 @@ export const STATUS_TRANSITIONS: Record<string, readonly Role[]> = {
   "CLOSED>CONTACTED": ["ADMIN", "AGENCY"],
   "CLOSED>CONTRACTED": ["ADMIN"],
 };
+
+/**
+ * Roles that may record the first contact with the customer ("연락함", firstResponseAt): the platform side (ADMIN, the
+ * assigned INTERPRETER) and, for its own travel inquiries, the AGENCY (it contacts the customer directly, 2026-12-09).
+ * Never BROKER (owner decision 2026-12-10).
+ */
+export const FIRST_CONTACT_ROLES: readonly Role[] = ["ADMIN", "INTERPRETER", "AGENCY"];
+
+export function canRecordFirstContact(role: Role): boolean {
+  return FIRST_CONTACT_ROLES.includes(role);
+}
 
 export type TransitionCheck = { ok: true } | { ok: false; code: "INVALID_TRANSITION" | "TRANSITION_FORBIDDEN" };
 

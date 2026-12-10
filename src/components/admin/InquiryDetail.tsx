@@ -341,16 +341,21 @@ export function InquiryDetail({ id }: { id: string }) {
 
         <section className="asec" aria-labelledby="s-act">
           <h2 id="s-act">처리</h2>
-          {!d.firstResponseAt && (
+          {!d.firstResponseAt && d.canMarkContacted && (
             <button className="mini acc" style={{ width: "100%", marginBottom: 10 }} disabled={busy} onClick={() => act("연락함으로 기록했습니다.", () => api(`/api/inquiries/${id}/contacted`, { method: "POST" }))}>
               연락함 ({d.kind === "PARTNERSHIP" ? "고객에게" : d.wechatId ? "위챗으로" : "전화로"} 첫 연락을 했어요)
             </button>
+          )}
+          {!d.firstResponseAt && !d.canMarkContacted && (
+            <p className="warn" style={{ margin: "0 0 10px" }}>
+              고객 첫 연락은 플랫폼 상담원(梦想15分钟 공식 위챗)이 합니다. 고객에게 먼저 연락하지 마세요. 플랫폼 상담원이 연락한 뒤 상담 진행을 표시할 수 있습니다.
+            </p>
           )}
           <label className="chkrow">
             <input
               type="checkbox"
               checked={!!d.consultedAt}
-              disabled={busy}
+              disabled={busy || (!d.firstResponseAt && !d.canMarkContacted)}
               onChange={(e) => act(e.target.checked ? "상담 진행으로 표시했습니다." : "상담 진행 표시를 풀었습니다.", () => api(`/api/inquiries/${id}`, { method: "PATCH", json: { consulted: e.target.checked } }))}
             />
             <span>
