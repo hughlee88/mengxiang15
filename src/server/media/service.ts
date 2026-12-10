@@ -219,9 +219,10 @@ export async function reorderListingMedia(actor: Actor, listingId: string, categ
 
 /** Who may download a media file. Public: approved listing, not flagged. Otherwise staff with listing read access. */
 export async function authorizeMediaRead(actor: Actor | null, mediaId: string) {
-  const m = await getDb().media.findUnique({ where: { id: mediaId }, include: { listing: { select: { id: true, status: true, officeId: true, propertyId: true, firstApprovedAt: true } } } });
+  const m = await getDb().media.findUnique({ where: { id: mediaId }, include: { listing: { select: { id: true, status: true, officeId: true, propertyId: true, firstApprovedAt: true, office: { select: { active: true } } } } } });
   if (!m) throw notFound();
-  const isPublic = m.ownerType === "LISTING" && m.listing?.status === "approved" && isPublicMedia(m);
+  // 거래 중단: media of a deactivated office's listings are not public (src/server/partner-status.ts)
+  const isPublic = m.ownerType === "LISTING" && m.listing?.status === "approved" && m.listing.office.active && isPublicMedia(m);
   if (isPublic) return { media: m, isPublic: true };
   if (actor && m.listing && canAccessListing(actor, m.listing, "read")) return { media: m, isPublic: false };
   // unit history (owner decision 2026-12-04): any broker office may preview media of a unit's listing that was approved

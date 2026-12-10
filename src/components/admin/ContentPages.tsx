@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { SLUG_OF, type ContentType } from "@/lib/content-fields";
+import { confirmDeactivation } from "./partner-confirm";
 import { api } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import { CONTENT_ENUM_KO, fmtDateTime } from "./labels";
@@ -139,7 +140,7 @@ interface AgencyFull extends AgencyRow {
   phone: string; wechatId: string; bankName: string; bankAccount: string; accountHolder: string; bizRegNo: string;
   /** optional homepage / landing page shown to customers (null = none) */
   linkUrl: string | null;
-  users: { id: string; email: string | null; name: string | null; status: string }[];
+  users: { id: string; email: string | null; name: string | null; status: string; partnerSuspended?: boolean }[];
 }
 type AgencyFields = Pick<AgencyFull, "name" | "nameZh" | "contactName" | "phone" | "wechatId" | "bankName" | "bankAccount" | "accountHolder" | "bizRegNo"> & { linkUrl: string; active: boolean };
 const EMPTY_AGENCY: AgencyFields = { name: "", nameZh: "", contactName: "", phone: "", wechatId: "", bankName: "", bankAccount: "", accountHolder: "", bizRegNo: "", linkUrl: "", active: true };
@@ -188,7 +189,7 @@ function AgencyForm({ initial, submitLabel, onSubmit }: { initial: AgencyFields;
         ))}
         <label className="chkrow">
           <input type="checkbox" checked={v.active} onChange={(e) => setV({ ...v, active: e.target.checked })} />
-          <span>거래 중</span>
+          <span>거래 중 (끄면 여행사 계정이 바로 사용 중지되고 관광지·여행 상품이 고객 화면에서 숨겨집니다. 다시 켜면 그때 중지된 계정과 상품이 돌아옵니다)</span>
         </label>
       </div>
       <ErrorBox error={err} />
@@ -321,8 +322,15 @@ export function AgencyDetail({ id, justCreated }: { id: string; justCreated: boo
           initial={fields}
           submitLabel="저장"
           onSubmit={async (b) => {
-            setA(await api<AgencyFull>(`/api/admin/agencies/${id}`, { method: "PATCH", json: b }));
-            setOk("저장했습니다.");
+            if (b.active === false && a.active && !(await confirmDeactivation("agency", id, a.name))) return;
+            const r = await api<AgencyFull & { accountChange?: { suspended: number; restored: number; notRestored: number } }>(`/api/admin/agencies/${id}`, { method: "PATCH", json: b });
+            setA(r);
+            const c = r.accountChange;
+            setOk(
+              c && b.active === false ? `거래 중지했습니다. 여행사 계정 ${c.suspended}개를 사용 중지했고, 관광지·여행 상품은 고객 화면에서 숨겨집니다.`
+                : c && b.active === true ? `거래를 다시 시작했습니다. 거래 중지 때 멈춘 계정 ${c.restored}개를 다시 사용할 수 있습니다.`
+                  : "저장했습니다.",
+            );
           }}
         />
       </section>
@@ -331,7 +339,7 @@ export function AgencyDetail({ id, justCreated }: { id: string; justCreated: boo
         <p className="fine" style={{ marginTop: 0 }}>여행사는 이 계정으로 /admin 에 로그인해 자기 관광지·여행 상품만 등록·수정합니다. 공개는 운영자 승인 후입니다.</p>
         {a.users.length ? (
           <ul className="hist">
-            {a.users.map((u) => <li key={u.id}><b>{u.name}</b> <span translate="no">{u.email}</span> <span className="fine">· {u.status === "ACTIVE" ? "사용 중" : "비활성"}</span></li>)}
+            {a.users.map((u) => <li key={u.id}><b>{u.name}</b> <span translate="no">{u.email}</span> <span className="fine">· {u.status === "ACTIVE" ? "사용 중" : u.partnerSuspended ? "거래 중지로 사용 중지 (거래 재개 때 복구)" : "비활성"}</span></li>)}
           </ul>
         ) : (
           <p className="fine">연결된 계정이 없습니다.</p>

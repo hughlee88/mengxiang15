@@ -280,6 +280,8 @@ export function toStaffListingRow(l: ListingFull) {
     status: l.status,
     officeId: l.officeId,
     officeName: l.office.name,
+    /** false: the office is deactivated (거래 중단) → the listing is hidden from customers whatever its status */
+    officeActive: l.office.active,
     titleKo: ko?.title ?? null,
     titleZh: zh?.title ?? null,
     zhReviewStatus: zh?.reviewStatus ?? null,

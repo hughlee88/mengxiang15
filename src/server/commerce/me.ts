@@ -11,6 +11,7 @@ import { localizedName } from "@/lib/localized-name";
 import { moneyToApi } from "@/lib/money";
 import { ApiError, forbidden } from "../errors";
 import type { Db } from "../db";
+import { LISTING_PARTNER_ACTIVE, publicContentWhere } from "../partner-status";
 import { pickPublicContentText } from "../content/i18n";
 import { delegate, loadMany } from "../content/repo";
 import { toPublicContentCard } from "../content/serialize";
@@ -47,19 +48,20 @@ async function titlesFor(db: Db, refs: TitleRef[], lang: ApiLang) {
   for (const [t, set] of byType) {
     const ids = [...set];
     if (t === "listing") {
-      const ls = await db.listing.findMany({ where: { id: { in: ids } }, select: { id: true, status: true, i18n: true } });
+      const ls = await db.listing.findMany({ where: { id: { in: ids } }, select: { id: true, status: true, i18n: true, office: { select: { active: true } } } });
       for (const l of ls) {
-        const text = l.status === "approved" ? pickPublicText(l.i18n, lang) : null;
+        const text = l.status === "approved" && l.office.active ? pickPublicText(l.i18n, lang) : null;
         out.set(`${t}:${l.id}`, { title: text?.title ?? null, available: !!text });
       }
       continue;
     }
     const ct = TARGET_CONTENT_TYPE[t];
     if (!ct) continue;
+    const visible = new Set((await delegate(db, ct).findMany({ where: publicContentWhere(ct, { id: { in: ids } }), select: { id: true } })).map((r) => r.id));
     const rows = await delegate(db, ct).findMany({ where: { id: { in: ids } }, select: { id: true, status: true } });
     const i18n = await db.contentI18n.findMany({ where: { ownerType: ct, ownerId: { in: ids } } });
     for (const r of rows) {
-      const text = r.status === "approved" ? pickPublicContentText(ct, i18n.filter((x) => x.ownerId === r.id), lang) : null;
+      const text = visible.has(r.id) ? pickPublicContentText(ct, i18n.filter((x) => x.ownerId === r.id), lang) : null;
       out.set(`${t}:${r.id}`, { title: text?.title ?? null, available: !!text });
     }
   }
@@ -135,9 +137,9 @@ export async function myInquiries(db: Db, actor: Actor, q: unknown) {
 export const favoriteBody = z.object({ type: z.enum(Object.keys(FAVORITE_TYPES) as [FavoriteType, ...FavoriteType[]]), id: z.string().trim().min(1).max(40) }).strict();
 
 async function targetIsPublic(db: Db, storedType: string, id: string) {
-  if (storedType === "listing") return (await db.listing.findUnique({ where: { id }, select: { status: true } }))?.status === "approved";
+  if (storedType === "listing") return (await db.listing.count({ where: { id, status: "approved", ...LISTING_PARTNER_ACTIVE } })) > 0;
   const ct = TARGET_CONTENT_TYPE[storedType];
-  return !!ct && (await delegate(db, ct).findUnique({ where: { id } }))?.status === "approved";
+  return !!ct && (await delegate(db, ct).count({ where: publicContentWhere(ct, { id }) })) > 0;
 }
 
 /** POST /api/me/favorites {type, id} — idempotent */
@@ -169,7 +171,7 @@ export async function listFavorites(db: Db, actor: Actor, q: unknown) {
   const ids = (t: string) => favs.filter((f) => f.targetType === t).map((f) => f.targetId);
   const listingIds = ids("listing");
   if (listingIds.length) {
-    const ls = await db.listing.findMany({ where: { id: { in: listingIds }, status: "approved" }, include: listingInclude });
+    const ls = await db.listing.findMany({ where: { id: { in: listingIds }, status: "approved", ...LISTING_PARTNER_ACTIVE }, include: listingInclude });
     for (const l of ls) {
       const c = toPublicListingCard(l, b.lang);
       if (c) cards.set(`listing:${l.id}`, c);
@@ -178,7 +180,7 @@ export async function listFavorites(db: Db, actor: Actor, q: unknown) {
   for (const [stored, ct] of Object.entries(TARGET_CONTENT_TYPE) as [string, ContentType][]) {
     const list = ids(stored);
     if (!list.length) continue;
-    const rows = await delegate(db, ct).findMany({ where: { id: { in: list }, status: "approved" } });
+    const rows = await delegate(db, ct).findMany({ where: publicContentWhere(ct, { id: { in: list } }) });
     const full = await loadMany(db, ct, rows);
     const agencyIds = [...new Set(rows.map((r) => r.agencyId).filter((x): x is string => !!x))];
     const agencies = agencyIds.length ? await db.agency.findMany({ where: { id: { in: agencyIds } }, select: { id: true, name: true, nameZh: true, linkUrl: true } }) : [];

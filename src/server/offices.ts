@@ -12,6 +12,7 @@ import { can } from "./rbac/permissions";
 import { enqueueTranslation, scheduleTranslationRun } from "./translate/jobs";
 import { Prisma } from "./db";
 import { BIZ_REG_NO_RE } from "@/lib/business-info";
+import { applyPartnerActiveChange, partnerChangeSummary } from "./partner-status";
 
 /** 중개사무소 법정 표시 5항목 */
 export const officeSchema = z
@@ -104,10 +105,13 @@ export async function updateOffice(actor: Actor, id: string, body: unknown, ip: 
       queued = await enqueueTranslation(tx, "office", id);
     }
     await writeAudit(tx, { actor, action: "office.update", targetType: "office", targetId: id, before, after: o, ip });
-    return { o, queued };
+    // 거래 중단 / 재개: BROKER accounts suspended / restored in the same transaction (src/server/partner-status.ts)
+    const partner = await applyPartnerActiveChange(tx, actor, "office", id, before.active, o.active, ip);
+    return { o, queued, partner };
   });
   if (r.queued) scheduleTranslationRun({ targetType: "office", targetId: id });
-  return officeView(r.o);
+  const changed = r.partner.suspended.length + r.partner.restored.length + r.partner.notRestored.length > 0 || before.active !== r.o.active;
+  return changed ? { ...officeView(r.o), accountChange: partnerChangeSummary(r.partner) } : officeView(r.o);
 }
 
 // ───────────── office translations (name / addr / brokerName) ─────────────

@@ -28,6 +28,7 @@ import { moneyToApi } from "@/lib/money";
 import { writeAudit } from "../audit";
 import { ApiError, notFound } from "../errors";
 import { Prisma, type Db, type Role, type Tx } from "../db";
+import { contentPartnerActive } from "../partner-status";
 import { AccountKind, type OrderStatus } from "../db/generated/enums";
 import { getSettingRow } from "../settings";
 import { getSetting } from "../settings";
@@ -249,6 +250,9 @@ async function loadItem(db: DbLike, kind: "SHOP" | "TRAVEL", id: string): Promis
     const it = await db.shopItem.findUnique({ where: { id }, select: { cat: true, price: true, sellerType: true, sellerId: true, status: true, stock: true, purchaseSource: true, shopSupplierId: true, unitCost: true } });
     if (!it) throw new ApiError(404, "ITEM_NOT_FOUND", "상품을 찾을 수 없습니다.");
     if (it.status !== "approved") throw new ApiError(409, "ITEM_NOT_AVAILABLE", "공개(승인)된 상품만 주문할 수 있습니다.", { status: it.status });
+    // 거래 중단 (src/server/partner-status.ts): the item is hidden from customers while its supplier is inactive
+    if (!(await contentPartnerActive(db, "SHOP_ITEM", it)))
+      throw new ApiError(409, "PARTNER_INACTIVE", "거래 중지된 공급자의 상품이라 고객 화면에서 숨겨져 있어 주문할 수 없습니다.", { status: it.status });
     // a cost without a source cannot exist (DB check); a source without a cost is recorded as cost null (flagged)
     const purchase = it.sellerType === "PLATFORM" ? { purchaseSource: it.unitCost === null ? null : it.purchaseSource, shopSupplierId: it.unitCost === null ? null : it.shopSupplierId, unitCost: it.unitCost } : { purchaseSource: null, shopSupplierId: null, unitCost: null };
     return { purchase, ownerType: "SHOP_ITEM", category: SHOP_CATEGORY[it.cat], price: it.price, sellerType: it.sellerType, sellerId: it.sellerId, stock: it.stock, minPeople: null, capacity: null, unit: null };
@@ -256,6 +260,8 @@ async function loadItem(db: DbLike, kind: "SHOP" | "TRAVEL", id: string): Promis
   const tp = await db.travelProduct.findUnique({ where: { id }, select: { price: true, agencyId: true, status: true, capacity: true, minPeople: true, unit: true } });
   if (!tp) throw new ApiError(404, "ITEM_NOT_FOUND", "여행 상품을 찾을 수 없습니다.");
   if (tp.status !== "approved") throw new ApiError(409, "ITEM_NOT_AVAILABLE", "공개(승인)된 상품만 주문할 수 있습니다.", { status: tp.status });
+  if (!(await contentPartnerActive(db, "TRAVEL_PRODUCT", tp)))
+    throw new ApiError(409, "PARTNER_INACTIVE", "거래 중지된 여행사의 상품이라 고객 화면에서 숨겨져 있어 주문할 수 없습니다.", { status: tp.status });
   return {
     purchase: { purchaseSource: null, shopSupplierId: null, unitCost: null },
     ownerType: "TRAVEL_PRODUCT", category: "TRAVEL", price: tp.price, sellerType: tp.agencyId ? "AGENCY" : "PLATFORM", sellerId: tp.agencyId,

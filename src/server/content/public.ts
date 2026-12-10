@@ -1,6 +1,8 @@
 /**
  * Customer (public) content APIs: approved content only, with customer text in the requested language chain
  * (requested → zh-CN; ko original for ko). Never returns unreviewed machine text or seller / staff fields.
+ * Content of a deactivated partner (거래 중단: agency → tours / travel products, supplier → shop items) is hidden
+ * (src/server/partner-status.ts) — lists skip it, details are 404.
  */
 import { z } from "zod";
 import { localizedName } from "@/lib/localized-name";
@@ -10,6 +12,7 @@ import { notFound } from "../errors";
 import { getDb, type Db, type Prisma } from "../db";
 import { delegate, loadContent, loadMany, type ContentFull } from "./repo";
 import { toPublicContent, toPublicContentCard, type PublicCtx } from "./serialize";
+import { contentPartnerActive, publicContentWhere } from "../partner-status";
 
 const base = {
   lang: z.enum(LANGS).catch(DEFAULT_LANG).default(DEFAULT_LANG),
@@ -43,7 +46,7 @@ async function ctxFor(db: Db, items: ContentFull[], lang: ApiLang): Promise<Publ
 export async function listPublicContent(type: ContentType, sp: URLSearchParams, db: Db = getDb()) {
   const q = PUBLIC_QUERIES[type].parse(Object.fromEntries(sp)) as { lang: ApiLang; take?: number; cursor?: string } & Record<string, string | undefined>;
   const take = q.take ?? 20;
-  const where: Record<string, unknown> = { status: "approved", id: { in: await idsWithText(db, type, q.lang) } };
+  const where: Record<string, unknown> = { id: { in: await idsWithText(db, type, q.lang) } };
   if (type === "SHOP_ITEM") {
     if (q.cat) where.cat = q.cat;
     // demo renderShop: SPECIAL OFFER has no new/used filter; 화장품·건강보조식품 is new-only (no filter either)
@@ -53,7 +56,7 @@ export async function listPublicContent(type: ContentType, sp: URLSearchParams, 
   if (type === "PARTNER" && q.category) where.category = q.category;
   if (type === "TRAVEL_PRODUCT" && q.tourId) where.tourId = q.tourId;
   const rows = await delegate(db, type).findMany({
-    where,
+    where: publicContentWhere(type, where),
     orderBy: [{ sort: "asc" }, { approvedAt: "desc" }, { id: "desc" }],
     take: take + 1,
     ...(q.cursor ? { cursor: { id: q.cursor }, skip: 1 } : {}),
@@ -68,11 +71,11 @@ export async function listPublicContent(type: ContentType, sp: URLSearchParams, 
 export async function getPublicContent(type: ContentType, id: string, langRaw: string | null, db: Db = getDb()) {
   const lang = z.enum(LANGS).catch(DEFAULT_LANG).parse(langRaw ?? DEFAULT_LANG);
   const c = await loadContent(db, type, id);
-  if (!c || c.row.status !== "approved") throw notFound();
+  if (!c || c.row.status !== "approved" || !(await contentPartnerActive(db, type, c.row))) throw notFound();
   const extraRows: ContentFull[] = [];
   let products: ContentFull[] = [];
   if (type === "TOUR") {
-    const rows = await db.travelProduct.findMany({ where: { tourId: id, status: "approved" }, orderBy: [{ sort: "asc" }, { approvedAt: "desc" }] });
+    const rows = await db.travelProduct.findMany({ where: publicContentWhere("TRAVEL_PRODUCT", { tourId: id }), orderBy: [{ sort: "asc" }, { approvedAt: "desc" }] });
     products = await loadMany(db, "TRAVEL_PRODUCT", rows as never);
     extraRows.push(...products);
   }
@@ -81,8 +84,8 @@ export async function getPublicContent(type: ContentType, id: string, langRaw: s
   if (!out) throw notFound();
   if (type === "TRAVEL_PRODUCT" && c.row.tourId) {
     // only expose the link when the tour itself is public
-    const t = await db.tour.findUnique({ where: { id: c.row.tourId }, select: { status: true } });
-    if (t?.status !== "approved") Object.assign(out, { tourId: null });
+    const t = await db.tour.count({ where: { AND: [{ id: c.row.tourId }, publicContentWhere("TOUR")] } });
+    if (!t) Object.assign(out, { tourId: null });
   }
   if (type === "TOUR") return { ...out, products: products.map((p) => toPublicContentCard(p, lang, ctx)).filter(Boolean) };
   return out;

@@ -142,6 +142,7 @@ export function ListingList() {
                   {price && <div className="fine">{price}</div>}
                   <div className="badges">
                     <span className={`bd ${r.status}`}>{STATUS_KO[r.status]}</span>
+                    {!r.officeActive && <span className="bd miss" title="중개사무소가 운영 중지되어 고객 화면에서 숨겨져 있습니다. 사무소를 '운영 중'으로 바꾸면 다시 보입니다.">사무소 운영 중지 · 고객 화면에서 숨김</span>}
                     {r.missingLegalCount > 0 && <span className="bd miss">법정 표시 미입력 {r.missingLegalCount}</span>}
                     <span className={`bd ${r.zhReviewStatus === "published" ? "pub" : ""}`}>중국어 {r.zhReviewStatus ? REVIEW_KO[r.zhReviewStatus] : "없음"}</span>
                     {r.zhStale && <span className="bd pending">중국어 원문 변경됨 · 재검수 필요</span>}

@@ -11,6 +11,7 @@ import { getDb, type Agency } from "./db";
 import { can } from "./rbac/permissions";
 import { zExternalLink } from "./listings/validate";
 import type { Actor } from "./rbac/ownership";
+import { applyPartnerActiveChange, partnerChangeSummary } from "./partner-status";
 
 const fields = {
   name: z.string().trim().min(1).max(80),
@@ -43,8 +44,12 @@ function listView(a: Agency) {
   return { id: a.id, name: a.name, nameZh: a.nameZh, active: a.active, contactName: a.contactName ? a.contactName.slice(0, 1) + "*" : "", phoneMasked: mask(a.phone), createdAt: a.createdAt.toISOString(), updatedAt: a.updatedAt.toISOString() };
 }
 
-function fullView(a: Agency, users: { id: string; email: string | null; name: string | null; status: string }[]) {
-  return { ...listView(a), linkUrl: a.linkUrl ?? null, contactName: a.contactName, phone: a.phone, wechatId: a.wechatId, bankName: a.bankName, bankAccount: a.bankAccount, accountHolder: a.accountHolder, bizRegNo: a.bizRegNo, users };
+function fullView(a: Agency, users: { id: string; email: string | null; name: string | null; status: string; partnerSuspendedAt: Date | null }[]) {
+  return {
+    ...listView(a), linkUrl: a.linkUrl ?? null, contactName: a.contactName, phone: a.phone, wechatId: a.wechatId, bankName: a.bankName, bankAccount: a.bankAccount, accountHolder: a.accountHolder, bizRegNo: a.bizRegNo,
+    /** partnerSuspended: suspended by this agency's 거래 중단 (restored on re-activation) */
+    users: users.map(({ partnerSuspendedAt, ...u }) => ({ ...u, partnerSuspended: partnerSuspendedAt !== null })),
+  };
 }
 
 function assertManager(actor: Actor) {
@@ -61,7 +66,7 @@ export async function getAgency(actor: Actor, id: string, ip: string, purpose = 
   const db = getDb();
   const a = await db.agency.findUnique({ where: { id } });
   if (!a) throw notFound();
-  const users = await db.user.findMany({ where: { agencyId: id, role: "AGENCY" }, select: { id: true, email: true, name: true, status: true }, orderBy: { createdAt: "asc" } });
+  const users = await db.user.findMany({ where: { agencyId: id, role: "AGENCY" }, select: { id: true, email: true, name: true, status: true, partnerSuspendedAt: true }, orderBy: { createdAt: "asc" } });
   await logPiiAccess(db, { actor, targetType: "agency", targetId: id, fields: AGENCY_PII_FIELDS, purpose, ip });
   return fullView(a, users);
 }
@@ -83,10 +88,14 @@ export async function updateAgency(actor: Actor, id: string, body: unknown, ip: 
   const db = getDb();
   const before = await db.agency.findUnique({ where: { id } });
   if (!before) throw notFound();
-  if (Object.keys(b).length)
-    await db.$transaction(async (tx) => {
-      const after = await tx.agency.update({ where: { id }, data: b });
-      await writeAudit(tx, { actor, action: "agency.update", targetType: "agency", targetId: id, before, after, ip });
-    });
-  return getAgency(actor, id, ip, "admin.agencies.update");
+  const partner = Object.keys(b).length
+    ? await db.$transaction(async (tx) => {
+        const after = await tx.agency.update({ where: { id }, data: b });
+        await writeAudit(tx, { actor, action: "agency.update", targetType: "agency", targetId: id, before, after, ip });
+        // 거래 중단 / 재개: AGENCY accounts suspended / restored in the same transaction (src/server/partner-status.ts)
+        return applyPartnerActiveChange(tx, actor, "agency", id, before.active, after.active, ip);
+      })
+    : null;
+  const out = await getAgency(actor, id, ip, "admin.agencies.update");
+  return partner ? { ...out, accountChange: partnerChangeSummary(partner) } : out;
 }

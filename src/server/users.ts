@@ -15,6 +15,8 @@ function adminUserView(u: User) {
     officeId: u.officeId, storeId: u.storeId, agencyId: u.agencyId, partnerId: u.partnerId, status: u.status,
     lockedUntil: u.lockedUntil?.toISOString() ?? null, lastLoginAt: u.lastLoginAt?.toISOString() ?? null,
     hasTotp: !!u.totpSecret, mustChangePassword: u.mustChangePassword, createdAt: u.createdAt.toISOString(),
+    /** suspended because the agency / office was deactivated (거래 중단) — restored automatically on re-activation */
+    partnerSuspended: u.partnerSuspendedAt !== null,
   };
 }
 
@@ -61,7 +63,12 @@ function assertLinks(role: Role, l: { officeId?: string | null; storeId?: string
 }
 
 /** account-number limits (HANDOFF 2.5) for roles that have one; takes the limits lock for the rest of the transaction */
-async function checkSeatFor(tx: Tx, role: Role, officeId: string | null, excludeUserId?: string) {
+async function checkSeatFor(tx: Tx, role: Role, officeId: string | null, excludeUserId?: string, agencyId?: string | null) {
+  // 거래 중단 (src/server/partner-status.ts): no active AGENCY account for a stopped agency (brokers: assertBrokerCapacity)
+  if (role === "AGENCY" && agencyId) {
+    const a = await tx.agency.findUnique({ where: { id: agencyId }, select: { active: true } });
+    if (a && !a.active) throw new ApiError(409, "AGENCY_INACTIVE", "거래 중지된 여행사에는 활성 계정을 둘 수 없습니다. 먼저 여행사를 '거래 중'으로 바꾸세요.");
+  }
   if (role !== "BROKER" && role !== "INTERPRETER") return;
   await lockAccountLimits(tx);
   if (role === "BROKER") {
@@ -85,7 +92,7 @@ export async function createStaffUser(actor: Actor, body: unknown, ip: string) {
   try {
     const passwordHash = await hashSecret(input.password);
     return await db.$transaction(async (tx) => {
-      await checkSeatFor(tx, input.role, input.officeId ?? null);
+      await checkSeatFor(tx, input.role, input.officeId ?? null, undefined, input.role === "AGENCY" ? input.agencyId : null);
       const u = await tx.user.create({
         data: {
           role: input.role, email, name: input.name, phone: input.phone || null, passwordHash, mustChangePassword: true,
@@ -127,7 +134,8 @@ export async function patchUser(actor: Actor, id: string, body: unknown, ip: str
   if (!u) throw notFound();
   if (id === actor.id && input.status === "DISABLED") throw new ApiError(400, "SELF_DISABLE", "자기 계정은 비활성화할 수 없습니다.");
   const data: Prisma.UserUpdateInput = {};
-  if (input.status) data.status = input.status;
+  // an ADMIN decision on the account replaces the 거래 중단 mark: re-activating the partner later leaves it as set here
+  if (input.status) Object.assign(data, { status: input.status, partnerSuspendedAt: null });
   if (input.name) data.name = input.name;
   if (input.phone !== undefined) data.phone = input.phone || null;
   if (input.unlock) Object.assign(data, { lockedUntil: null, failedAttempts: 0 });
@@ -139,7 +147,7 @@ export async function patchUser(actor: Actor, id: string, body: unknown, ip: str
     if (id !== actor.id) data.mustChangePassword = true;
   }
   return db.$transaction(async (tx) => {
-    if (input.status === "ACTIVE" && u.status !== "ACTIVE") await checkSeatFor(tx, u.role, u.officeId, id);
+    if (input.status === "ACTIVE" && u.status !== "ACTIVE") await checkSeatFor(tx, u.role, u.officeId, id, u.agencyId);
     const after = await tx.user.update({ where: { id }, data });
     if (input.status === "DISABLED" || input.password !== undefined) await tx.session.deleteMany({ where: { userId: id } });
     await writeAudit(tx, {

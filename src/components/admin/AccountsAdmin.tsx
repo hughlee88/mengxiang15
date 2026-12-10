@@ -2,6 +2,7 @@
 
 import { withEulReul } from "@/lib/josa";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { confirmDeactivation } from "./partner-confirm";
 import { api } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import { ROLE_KO } from "./labels";
@@ -16,6 +17,8 @@ interface UserRow {
   id: string; role: string; email: string | null; name: string | null; phone: string | null; status: "ACTIVE" | "DISABLED";
   officeId: string | null; storeId: string | null; agencyId: string | null; partnerId: string | null;
   lockedUntil: string | null; lastLoginAt: string | null; createdAt: string;
+  /** suspended by the 거래 중단 of the office / agency — restored when it is re-activated */
+  partnerSuspended?: boolean;
   /** the ADMIN-set password has not been changed by the person yet */
   mustChangePassword?: boolean;
   /** computed when the list is loaded (login lock still running) */
@@ -179,9 +182,15 @@ function OfficesPanel({ offices, limits, reload }: { offices: Office[] | null; l
             initial={draftOf(cur)}
             submitLabel="저장"
             onSubmit={async (b) => {
-              await api(`/api/offices/${cur.id}`, { method: "PATCH", json: officeBody(b) });
+              if (cur.active && !b.active && !(await confirmDeactivation("office", cur.id, cur.name || "(명칭 없음)"))) return;
+              const r = await api<{ accountChange?: { suspended: number; restored: number; notRestored: number } }>(`/api/offices/${cur.id}`, { method: "PATCH", json: officeBody(b) });
               setEditing(null);
-              setOk(`'${b.name}' 사무소 정보를 저장했습니다.`);
+              const c = r.accountChange;
+              setOk(
+                c && !b.active ? `'${b.name}' 사무소를 운영 중지했습니다. 중개사 계정 ${c.suspended}개를 사용 중지했고, 매물은 고객 화면에서 숨겨집니다.`
+                  : c && b.active ? `'${b.name}' 사무소를 다시 운영합니다. 운영 중지 때 멈춘 계정 ${c.restored}개를 다시 사용할 수 있습니다.${c.notRestored ? ` 계정 수 한도 때문에 ${c.notRestored}개는 사용 중지 상태로 남았습니다.` : ""}`
+                    : `'${b.name}' 사무소 정보를 저장했습니다.`,
+              );
               await reload();
             }}
             onCancel={() => setEditing(null)}
@@ -236,6 +245,7 @@ function OfficeForm({ initial, submitLabel, onSubmit, onCancel }: { initial: Off
           <option value="1">운영 중</option>
           <option value="0">운영 중지</option>
         </select>
+        <span className="fine">운영 중지하면 이 사무소의 중개사 계정이 바로 사용 중지되고 매물이 고객 화면에서 숨겨집니다. 다시 &lsquo;운영 중&rsquo;으로 바꾸면 그때 중지된 계정과 매물이 돌아옵니다.</span>
       </label>
       <ErrorBox error={err} />
       <div className="acts-row">
@@ -363,6 +373,7 @@ function UsersPanel({ offices, reloadLimits }: { offices: Office[]; reloadLimits
                     {LINK_OF[role] && <td>{linkLabel(u)}</td>}
                     <td>
                       <span className={`bd ${u.status === "ACTIVE" ? "approved" : ""}`}>{USER_STATUS_KO[u.status] ?? u.status}</span>
+                      {u.partnerSuspended && <span className="bd pending" title="사무소·여행사가 운영(거래) 중지되어 함께 사용 중지된 계정입니다. 다시 운영하면 자동으로 다시 사용할 수 있습니다.">운영 중지로 함께 중지</span>}
                       {locked && <span className="bd miss">잠김 (~{fmtKst(u.lockedUntil)})</span>}
                       {u.mustChangePassword && <span className="bd pending">비밀번호 변경 전</span>}
                     </td>
