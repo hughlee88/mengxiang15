@@ -93,7 +93,8 @@ export const legalPatchSchema = z
 
 export const termsPatchSchema = z
   .object({
-    minMonths: int(0, 120),
+    /** 임대인 최소 요구 기간 (months, ≥ 1). Required for rent listings to submit / approve (src/lib/legal.ts) */
+    minMonths: int(1, 120),
     maxPeople: int(0, 100),
     extraOk: z.boolean().nullable(),
     extraFee: zMoney,

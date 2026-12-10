@@ -80,11 +80,17 @@ interface Opts {
    * Only the change-password route sets this; /api/auth/me and /api/auth/logout are `open` routes and never gated.
    */
   allowPendingPasswordChange?: boolean;
+  /** Route stays usable while a customer must still set a 6-digit PIN (user.mustChangePin). Only the PIN-change route. */
+  allowPendingPinChange?: boolean;
 }
 
 /** 403 for every authenticated API while the ADMIN-set password has not been changed yet */
 export const passwordChangeRequired = () =>
   new ApiError(403, "PASSWORD_CHANGE_REQUIRED", "운영자가 정한 비밀번호를 먼저 바꿔 주세요. 비밀번호를 바꾼 뒤에 쓸 수 있습니다.");
+
+/** 403 for every authenticated customer API while the PIN predates the 6-digit rule */
+export const pinChangeRequired = () =>
+  new ApiError(403, "PIN_CHANGE_REQUIRED", "PIN을 숫자 6자리로 새로 정해야 계속 쓸 수 있습니다.");
 
 function wrap<P extends Record<string, string>>(
   mode: "required" | "optional",
@@ -100,6 +106,8 @@ function wrap<P extends Record<string, string>>(
       if (mode === "required" && !user) throw unauthorized();
       // first-login password change: every authenticated API except the change itself is closed (server-side gate)
       if (mode === "required" && user?.mustChangePassword && !opts.allowPendingPasswordChange) throw passwordChangeRequired();
+      // customer PIN from before the 6-digit rule: every authenticated API except the PIN change is closed
+      if (mode === "required" && user?.mustChangePin && !opts.allowPendingPinChange) throw pinChangeRequired();
       if (opts.action && (!user || !can(user.role, opts.action))) throw user ? forbidden() : unauthorized();
       return await handler({ req, params, ip: clientIp(req), ua: req.headers.get("user-agent"), user });
     } catch (e) {

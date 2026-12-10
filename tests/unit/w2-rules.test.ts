@@ -176,6 +176,15 @@ describe("QR images", () => {
     expect(brand).toBe("梦想15分钟");
     expect(JSON.stringify(rest)).not.toMatch(/[0-9]|원|%|¥|₩/);
   });
+  it("QR store label is 合作门店 — never 商家 (the customer 商家 tab = partner shops; owner decision 2026-12-10)", () => {
+    expect(QR_CARD_COPY.storeLabelZh).toBe("合作门店");
+    expect(JSON.stringify(QR_CARD_COPY)).not.toContain("商家");
+  });
+  it("store line with the new label still fits: same 4 full-width characters as before, card renders", async () => {
+    expect([...QR_CARD_COPY.storeLabelZh].length).toBe([..."合作商家"].length);
+    const r = await qrCardsPdf([{ code: "S0001", name: "示例便利店示例便利店 (개발용)", nameZh: "示例便利店示例便利店" }]);
+    expect(r.bytes.length).toBeGreaterThan(1000);
+  });
 });
 
 describe("tracking helpers", () => {

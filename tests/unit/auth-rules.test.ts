@@ -6,14 +6,19 @@ import { hashToken, newToken } from "@/server/auth/session";
 import { AUTH } from "@/server/config";
 
 describe("PIN rules", () => {
-  it("accepts 4–6 digits that are not trivial", () => {
-    for (const p of ["2580", "1357", "90210", "246813", "1123"]) expect(checkPinRules(p).ok).toBe(true);
+  it("new PINs: exactly 6 digits that are not trivial (owner decision 2026-12-10)", () => {
+    expect(AUTH.PIN_LENGTH).toBe(6);
+    for (const p of ["258014", "135790", "246813", "112358", "902100"]) expect(checkPinRules(p).ok).toBe(true);
   });
-  it("rejects wrong format", () => {
-    for (const p of ["123", "1234567", "12a4", "", " 2580", 2580, null]) expect(checkPinRules(p as unknown).ok).toBe(false);
+  it("rejects wrong format — 4 and 5 digit PINs are no longer accepted for new PINs", () => {
+    for (const p of ["2580", "13579", "90210", "123", "1234567", "12a456", "", " 258014", "258014 ", 258014, null]) {
+      const r = checkPinRules(p as unknown);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.code).toBe("PIN_FORMAT");
+    }
   });
   it("rejects all-same and straight runs", () => {
-    for (const p of ["0000", "1111", "999999", "1234", "4321", "123456", "654321", "3456", "6789"]) {
+    for (const p of ["000000", "111111", "999999", "123456", "654321", "234567", "456789", "987654", "012345", "543210"]) {
       const r = checkPinRules(p);
       expect(r.ok).toBe(false);
       if (!r.ok) expect(r.code).toBe("PIN_WEAK");

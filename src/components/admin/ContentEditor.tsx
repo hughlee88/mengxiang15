@@ -49,7 +49,7 @@ const FIELDS: Record<ContentType, FieldDef[]> = {
     { key: "linkUrl", label: "외부 링크 (선택 · 홈페이지·상세페이지)", kind: "url", hint: LINK_HINT },
     { key: "official", label: "플랫폼 공식 상품", kind: "bool", admin: true },
     { key: "authCertified", label: "명품 정품 감정 확인 (감정서 확인함)", kind: "bool", admin: true, hint: "명품은 감정서를 확인해야 공개할 수 있습니다." },
-    { key: "sellerType", label: "판매 주체", kind: "select", options: [["PLATFORM", "플랫폼"], ["SELLER", "개인 판매자"]], admin: true },
+    { key: "sellerType", label: "판매 주체", kind: "select", options: [["PLATFORM", "플랫폼"], ["SELLER", "직접 판매자(제휴 판매자)"]], admin: true },
     { key: "sellerId", label: "판매자 계정", kind: "select", admin: true },
     { key: "sort", label: "정렬 순서 (작을수록 앞)", kind: "int", admin: true },
   ],

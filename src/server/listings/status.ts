@@ -1,7 +1,8 @@
 /**
  * Listing status machine: draft → pending → approved → hidden
  *
- *  submit   draft            → pending   BROKER(own) / ADMIN
+ *  submit   draft            → pending   BROKER(own) / ADMIN — BLOCKED while a required 임대 조건 is missing
+ *                                         (rent: 임대인 최소 요구 기간, missingLegal key "terms.minMonths")
  *  withdraw pending|approved|hidden → draft  BROKER(own) / ADMIN   (broker takes it back to edit / off the market)
  *  approve  pending          → approved  ADMIN — BLOCKED while missingLegal() is non-empty
  *  reject   pending          → draft     ADMIN — reason required (stored in rejectReason)
@@ -16,7 +17,7 @@
  * Edits: a BROKER change to legal/terms/est or the external link on a pending/approved/hidden listing sends it to `pending`
  * (the published content must be re-approved). Shared fields (area, Korean intro, media) do not change status.
  */
-import type { MissingItem } from "@/lib/legal";
+import { isTermsMissingKey, type MissingItem } from "@/lib/legal";
 import type { ListingStatus } from "@/lib/listing-fields";
 import { ApiError } from "../errors";
 import { REAPPROVAL_GROUPS, type ListingFieldGroup } from "../rbac/fields";
@@ -29,6 +30,8 @@ interface Rule {
   to: ListingStatus;
   permission: Action;
   requiresLegal?: boolean;
+  /** required 임대 조건 (rent: minimum rental period) must be filled */
+  requiresTerms?: boolean;
   requiresReason?: boolean;
   /** broker must have confirmed imported legal particulars */
   requiresLegalConfirmed?: boolean;
@@ -37,7 +40,7 @@ interface Rule {
 }
 
 export const TRANSITIONS: Record<TransitionAction, Rule> = {
-  submit: { from: ["draft"], to: "pending", permission: "listing:submit", requiresLegalConfirmed: true },
+  submit: { from: ["draft"], to: "pending", permission: "listing:submit", requiresTerms: true, requiresLegalConfirmed: true },
   withdraw: { from: ["pending", "approved", "hidden"], to: "draft", permission: "listing:withdraw" },
   approve: { from: ["pending"], to: "approved", permission: "listing:approve", requiresLegal: true, requiresLegalConfirmed: true, requiresImportReview: true },
   reject: { from: ["pending"], to: "draft", permission: "listing:reject", requiresReason: true },
@@ -58,6 +61,9 @@ export function planTransition(
   if (!rule.from.includes(from))
     throw new ApiError(409, "INVALID_TRANSITION", `현재 상태(${from})에서는 이 동작(${action})을 할 수 없습니다.`, { from, action });
   if (rule.requiresReason && !ctx.reason?.trim()) throw new ApiError(400, "REASON_REQUIRED", "반려 사유를 입력하세요.");
+  const termsMissing = ctx.missing.filter((m) => isTermsMissingKey(m.key));
+  if (rule.requiresTerms && termsMissing.length)
+    throw new ApiError(422, "TERMS_INCOMPLETE", "승인 요청 전에 입력하세요 · 미입력 임대 조건: " + termsMissing.map((m) => m.label).join(", "), { missing: termsMissing });
   if (rule.requiresLegal && ctx.missing.length)
     throw new ApiError(422, "LEGAL_INCOMPLETE", "공개 불가 · 미입력 항목: " + ctx.missing.map((m) => m.label).join(", "), { missing: ctx.missing });
   if (rule.requiresLegalConfirmed && ctx.legalUnconfirmed)

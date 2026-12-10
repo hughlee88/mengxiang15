@@ -123,3 +123,43 @@ export async function changeOwnPassword(me: SessionUser, body: unknown, ip: stri
   });
   return { user: { ...user, passwordHash, mustChangePassword: false, failedAttempts: 0, lockedUntil: null }, ...session };
 }
+
+const pinChangeSchema = z.object({ currentPin: z.string().max(12), newPin: z.string().max(12) }).strict();
+
+/**
+ * Customer changes their own PIN (forced while user.mustChangePin — PIN set before the 6-digit rule — or self-service).
+ * Same safeguards as the staff password change:
+ *  - wrong current PIN counts towards the login lockout (failedAttempts / lockedUntil → 423)
+ *  - new PIN: checkPinRules (exactly 6 digits, not trivial) + must differ from the current one
+ *  - on success: new hash, mustChangePin cleared, lockout reset, EVERY session of the customer is revoked and a fresh
+ *    session is issued for this device (the caller sets the cookie). Audited (no PIN in the log).
+ */
+export async function changeOwnPin(me: SessionUser, body: unknown, ip: string, ua: string | null) {
+  const input = pinChangeSchema.parse(body);
+  const db = getDb();
+  const user = await db.user.findUnique({ where: { id: me.id } });
+  if (!user || user.status !== "ACTIVE") throw unauthorized();
+  if (user.role !== "CUSTOMER" || !user.pinHash) throw new ApiError(400, "NO_PIN", "이 계정은 PIN을 쓰지 않습니다.");
+  if (isLocked(user.lockedUntil)) throw LOCKED(user.lockedUntil!);
+  if (!input.currentPin || !(await verifySecret(user.pinHash, input.currentPin))) {
+    const next = await recordFailure(user.id);
+    await writeAudit(db, { actor: { id: user.id, role: user.role }, action: "auth.pin_change_failed", targetType: "user", targetId: user.id, ip, after: { locked: !!next.lockedUntil } });
+    if (next.lockedUntil) throw LOCKED(next.lockedUntil);
+    throw new ApiError(400, "WRONG_CURRENT_PIN", "지금 PIN이 맞지 않습니다.");
+  }
+  const rule = checkPinRules(input.newPin);
+  if (!rule.ok) throw new ApiError(400, rule.code, rule.message);
+  if (input.newPin === input.currentPin) throw new ApiError(400, "PIN_SAME", "새 PIN은 지금 PIN과 달라야 합니다.");
+  const pinHash = await hashSecret(input.newPin);
+  const session = await db.$transaction(async (tx) => {
+    await tx.user.update({ where: { id: user.id }, data: { pinHash, mustChangePin: false, failedAttempts: 0, lockedUntil: null } });
+    const revoked = await tx.session.deleteMany({ where: { userId: user.id } });
+    const s = await createSession(user.id, user.role, ip, ua, tx);
+    await writeAudit(tx, {
+      actor: { id: user.id, role: user.role }, action: "auth.pin_change", targetType: "user", targetId: user.id, ip,
+      before: { mustChangePin: user.mustChangePin }, after: { mustChangePin: false, sessionsRevoked: revoked.count },
+    });
+    return s;
+  });
+  return { user: { ...user, pinHash, mustChangePin: false, failedAttempts: 0, lockedUntil: null }, ...session };
+}

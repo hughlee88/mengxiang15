@@ -8,6 +8,7 @@ import type { InquiryKind, InquiryStrings, InquiryTerms, TourLimits } from "./in
 import { SellPhotoPicker, type SellPhoto, type SellPhotoLimits } from "./SellPhotoPicker";
 import { clearResubmit, takeResubmit } from "./MyPageResubmit";
 import { consentVars, type PublicBusinessInfo } from "@/lib/business-info-view";
+import { CONSENT_TEXT_KEYS, consentTextId } from "@/lib/consent-texts";
 import { PARTNERSHIP_LIMITS, PARTNERSHIP_MIN_CONTACTS, PARTNER_SECTOR_KEYS, isContactEmail, partnershipContactCount } from "@/lib/partnership";
 import { FIND_LIMITS, FIND_MIN_FILLED, FIND_PICKUP, findFilledCount, isContactPhone, normalizeFindLink, type FindCategory } from "@/lib/find-request";
 
@@ -115,6 +116,9 @@ export function InquiryForm({
   /** travel product of an agency: consent names the agency as recipient; the agency contacts the customer (2026-12-09) */
   const agencyName = isTour && tour?.agencyName ? tour.agencyName : null;
   const cvars = { ...consentVars(biz, { company: s["inq.consentCompanyFallback"], privacyOfficer: s["inq.consentOfficerFallback"] }), agency: agencyName ?? "" };
+  /** per-kind consent text (src/lib/consent-texts.ts); its id is sent so the server records exactly what was agreed */
+  const consentText = consentTextId(kind, { agency: !!agencyName });
+  const consentKeys = CONSENT_TEXT_KEYS[consentText];
 
   async function loadCfg() {
     const c = await getData<Cfg>(`/api/public/inquiries/store-candidates?lang=${locale}`);
@@ -275,6 +279,7 @@ export function InquiryForm({
       lang: locale,
       consent: true,
       consentVersion: cfg.consentVersion || null,
+      consentText,
       chosenStoreId: cfg.mode === "CHOICE" ? storeId : null,
     };
     if (listingId) body.listingId = listingId;
@@ -338,6 +343,10 @@ export function InquiryForm({
         setConsentOpen(true);
         return fail(s["inq.err.CONSENT_VERSION_CHANGED"], "consent");
       }
+      case "CONSENT_TEXT_CHANGED":
+        // the page is stale (e.g. the travel product's agency changed): its consent text no longer applies
+        setConsent(false);
+        return fail(s["inq.err.CONSENT_TEXT_CHANGED"], "consent");
       case "STAY_TOO_SHORT":
         return fail(fillCount(s, "inq.err.STAY_TOO_SHORT", { months: Number(d.minMonths ?? minMonths ?? 0), days: Number(d.minDays ?? minDays ?? 0) }), "stay");
       case "PEOPLE_OVER_LIMIT":
@@ -743,12 +752,12 @@ export function InquiryForm({
       <div className="consent">
         <label className="chk">
           <input data-field="consent" type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} aria-invalid={inv("consent")} aria-describedby="inq-consent-ver" />
-          <span>{fill(s[isFind ? "inq.consentFind" : isPartner ? "inq.consentPartner" : agencyName ? "inq.consentTour" : "inq.consent"], cvars)} {req}</span>
+          <span>{fill(s[consentKeys.short], cvars)} {req}</span>
         </label>
         <button type="button" className="lnk" aria-expanded={consentOpen} aria-controls="inq-consent-full" onClick={() => setConsentOpen((v) => !v)}>
           {consentOpen ? s["inq.consentLess"] : s["inq.consentMore"]}
         </button>
-        {consentOpen && <div id="inq-consent-full" className="cfull">{fill(s[isFind ? "inq.consentFindFull" : isPartner ? "inq.consentPartnerFull" : agencyName ? "inq.consentTourFull" : "inq.consentFull"], cvars)}</div>}
+        {consentOpen && <div id="inq-consent-full" className="cfull">{fill(s[consentKeys.full], cvars)}</div>}
         {cfg?.consentVersion ? <span id="inq-consent-ver" className="fine" translate="no">{fill(s["inq.consentVersion"], { v: cfg.consentVersion })}</span> : null}
       </div>
 

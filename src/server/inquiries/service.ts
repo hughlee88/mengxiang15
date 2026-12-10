@@ -11,6 +11,7 @@ import { SELL_REQUEST_CATEGORIES, SHOP_CATEGORY_KEYS, type ShopCategory } from "
 import { PARTNERSHIP_LIMITS, PARTNERSHIP_MIN_CONTACTS, isContactEmail, isPartnerSector, partnershipContactCount } from "@/lib/partnership";
 import { FIND_LIMITS, FIND_MIN_FILLED, FIND_PICKUP, FIND_REQUEST_CATEGORIES, findFilledCount, hasFindContact, isContactPhone, normalizeFindLink } from "@/lib/find-request";
 import { fromDbLang, isApiLang, toDbLang, type ApiLang } from "@/lib/lang";
+import { CONSENT_TEXT_IDS, consentTextId } from "@/lib/consent-texts";
 import { logPiiAccess, writeAudit } from "../audit";
 import { ApiError, forbidden, notFound } from "../errors";
 import { getDb, Prisma, type Db, type Inquiry, type Tx } from "../db";
@@ -139,6 +140,11 @@ export const submitSchema = z
     consent: z.literal(true),
     /** version shown on the form (GET store-candidates → consentVersion); a stale form gets 409 CONSENT_VERSION_CHANGED */
     consentVersion: z.string().max(40).optional().nullable(),
+    /**
+     * per-kind consent text the form showed (src/lib/consent-texts.ts). The server derives the applicable text itself and
+     * records it; a form that showed a different text (stale page, e.g. the product's agency changed) gets 409 CONSENT_TEXT_CHANGED.
+     */
+    consentText: z.enum(CONSENT_TEXT_IDS).optional().nullable(),
     /** required when the visitor scanned ≥ 2 stores; must be one of the candidates */
     chosenStoreId: z.string().max(40).optional().nullable(),
   })
@@ -317,6 +323,11 @@ export async function submitInquiry(body: unknown, ctx: SubmitCtx, db: Db = getD
   // 2026-12-09: a travel product of a registered agency → the agency handles the inquiry (contact data shared, consent text says so)
   const agency = b.kind === "TOUR" && content?.agencyId ? await db.agency.findFirst({ where: { id: content.agencyId, active: true }, select: { id: true, name: true } }) : null;
 
+  // which consent text applies to this inquiry (recorded with the version — the customer agreed to exactly this text)
+  const consentText = consentTextId(b.kind, { agency: !!agency });
+  if (b.consentText && b.consentText !== consentText)
+    throw new ApiError(409, "CONSENT_TEXT_CHANGED", "동의 문구가 이 문의에 맞지 않습니다. 페이지를 새로고침한 뒤 다시 확인해 주세요.", { consentText });
+
   const lang = isApiLang(b.lang) ? toDbLang(b.lang) : "zh_CN";
   const created = await db.$transaction(async (tx) => {
     const inq = await tx.inquiry.create({
@@ -329,7 +340,7 @@ export async function submitInquiry(body: unknown, ctx: SubmitCtx, db: Db = getD
         stayDays, stayMonths: b.stayMonths ?? null, people: b.people ?? null, overPeople,
         note: b.message?.trim() ?? "", lang, status: "NEW", officeId: listing?.officeId ?? null, agencyId: agency?.id ?? null,
         storeId: decision.storeId, attributionMethod: decision.method, candidateStoreIds: candidates.map((c) => c.id),
-        consentAt: now, consentVersion: currentConsent, ipHash: hashIp(ctx.ip), createdAt: now,
+        consentAt: now, consentVersion: currentConsent, consentText, ipHash: hashIp(ctx.ip), createdAt: now,
       },
     });
     await tx.inquiryStatusHistory.create({ data: { inquiryId: inq.id, from: null, to: "NEW", changedBy: null, note: "고객 제출", at: now } });
@@ -621,6 +632,8 @@ async function detailView(db: DbLike, actor: Actor, i: Inquiry, now: Date) {
     staffMemo: i.staffMemo,
     consentAt: i.consentAt.toISOString(),
     consentVersion: i.consentVersion,
+    /** consent text id the customer agreed to (src/lib/consent-texts.ts; null before 2026-12-v3) */
+    consentText: i.consentText,
     member: !!i.userId,
     firstResponseBy: i.firstResponseBy ? { id: i.firstResponseBy, name: name(i.firstResponseBy) } : null,
     consultedBy: i.consultedBy ? { id: i.consultedBy, name: name(i.consultedBy) } : null,

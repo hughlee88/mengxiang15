@@ -64,3 +64,23 @@ describe("missingLegal (port of demo)", () => {
     expect(iPrice).toBeLessThan(keys(r).indexOf("office.addr"));
   });
 });
+
+describe("rent listings: minimum rental period is required (owner decision 2026-12-10)", () => {
+  it("sec rent without terms.minMonths (null / 0 / blank) → missing 'terms.minMonths' with the Korean label", () => {
+    for (const minMonths of [null, undefined, 0, ""]) {
+      const r = missingLegal({ ptype: null, sec: "rent", legal: fullRent, terms: { minMonths } }, office);
+      expect(keys(r)).toEqual(["terms.minMonths"]);
+      expect(r[0]!.label).toBe("임대인 최소 요구 기간(개월)");
+    }
+    expect(keys(missingLegal({ ptype: null, sec: "rent", legal: fullRent }, office))).toEqual(["terms.minMonths"]);
+  });
+  it("filled (≥ 1 month) → nothing missing; estate listings never need it", () => {
+    expect(missingLegal({ ptype: null, sec: "rent", legal: fullRent, terms: { minMonths: 1 } }, office)).toEqual([]);
+    expect(missingLegal({ ptype: null, sec: "estate", legal: fullRent, terms: { minMonths: null } }, office)).toEqual([]);
+  });
+  it("comes after the price and before the office items", () => {
+    const r = keys(missingLegal({ ptype: null, sec: "rent", legal: { ...fullRent, rent: null, deposit: null }, terms: {} }, {}));
+    expect(r.indexOf("terms.minMonths")).toBe(r.indexOf("price") + 1);
+    expect(r.indexOf("terms.minMonths")).toBeLessThan(r.indexOf("office.name"));
+  });
+});

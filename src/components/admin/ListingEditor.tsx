@@ -196,7 +196,8 @@ function EditorBody({
   function input(grp: "legal" | "terms" | "est", key: string, label: string, type: string, editable: boolean, options?: readonly string[]) {
     const id = `f-${grp}-${key}`;
     const v = vals[grp][key] ?? "";
-    const missing = grp === "legal" && l.missingLegal.some((m) => m.key === key);
+    // legal items (key) and required 임대 조건 ("terms.<key>", rent: minimum rental period) show a red *미입력
+    const missing = (grp === "legal" || grp === "terms") && l.missingLegal.some((m) => m.key === (grp === "terms" ? `terms.${key}` : key));
     const common = { id, disabled: !editable, "aria-invalid": missing || undefined } as const;
     let el: React.ReactNode;
     if (type === "s") {
@@ -365,7 +366,7 @@ function EditorBody({
         <section className="asec" aria-labelledby="s-terms">
           <h2 id="s-terms">임대 조건 {lock(adminReviewEdit ? "공인중개사 · 검토 중 운영자 수정 가능" : "공인중개사 전용")}</h2>
           <div className="grid2">{TERMS_FIELDS.map((f) => input("terms", f.key, f.ko, f.type, can("terms")))}</div>
-          <p className="fine">고객이 의향서에서 권장 인원보다 많은 인원을 고르면 이 내용이 팝업으로 표시됩니다. 체류일수가 최소 기간(개월 × 28일)보다 짧으면 제출할 수 없습니다.</p>
+          <p className="fine">고객이 의향서에서 권장 인원보다 많은 인원을 고르면 이 내용이 팝업으로 표시됩니다. 체류일수가 최소 기간(개월 × 28일)보다 짧으면 제출할 수 없습니다.{l.sec === "rent" ? " 임대 매물은 '임대인 최소 요구 기간'(1개월 이상)을 넣어야 승인 요청·승인할 수 있습니다." : ""}</p>
         </section>
       )}
 
@@ -474,7 +475,7 @@ function StatusPanel({ l, role, onChange }: { l: StaffListing; role: string; onC
       );
   }
   const blocked = l.missingLegal.length > 0;
-  const showMissing = blocked && !(err instanceof ApiErr && err.code === "LEGAL_INCOMPLETE");
+  const showMissing = blocked && !(err instanceof ApiErr && (err.code === "LEGAL_INCOMPLETE" || err.code === "TERMS_INCOMPLETE"));
 
   return (
     <section className="asec" aria-labelledby="s-status">
@@ -493,8 +494,8 @@ function StatusPanel({ l, role, onChange }: { l: StaffListing; role: string; onC
         </div>
       )}
       {role === "BROKER" && s === "draft" && l.legalConfirmation.required && <p className="fine">승인 요청 전에 위의 &lsquo;법정 항목 확인 완료&rsquo;를 눌러 주세요.</p>}
-      {showMissing && <MissingList items={l.missingLegal} title={role === "ADMIN" ? "승인 불가 · 미입력 법정 표시 항목" : "공개(승인) 전에 채워야 할 법정 표시 항목"} />}
-      {!blocked && <p className="fine">법정 표시 항목이 모두 입력되어 있습니다.</p>}
+      {showMissing && <MissingList items={l.missingLegal} title={role === "ADMIN" ? "승인 불가 · 미입력 법정 표시 항목·필수 임대 조건" : "공개(승인) 전에 채워야 할 법정 표시 항목·필수 임대 조건"} />}
+      {!blocked && <p className="fine">법정 표시 항목{l.sec === "rent" ? "·필수 임대 조건" : ""}이 모두 입력되어 있습니다.</p>}
       {msg && <p className="msg-ok" role="status">{msg}</p>}
       <ErrorBox error={err} />
     </section>

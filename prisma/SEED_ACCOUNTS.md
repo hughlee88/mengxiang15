@@ -16,7 +16,7 @@ databases. Never create them on the production server.
 | AGENCY (여행사) | agency1@m15.local | `m15-dev-2026!` | agency `seed_agency_1` (tours `seed_tour_1/2`, travel products `seed_travel_1/2`) |
 | ADVERTISER (광고주) | advertiser1@m15.local | `m15-dev-2026!` | partner page `seed_partner_1` (흑돼지 식당) |
 | ADVERTISER (광고주) | advertiser2@m15.local | `m15-dev-2026!` | partner page `seed_partner_2` (환전소) |
-| CUSTOMER | wechatId `demo_wechat_01` | PIN `2580` | browser visitor id `v00000000000000000000000000000d01` |
+| CUSTOMER | wechatId `demo_wechat_01` | PIN `258014` | browser visitor id `v00000000000000000000000000000d01` |
 
 Staff log in at `POST /api/auth/login` (email + password); customers at `POST /api/auth/customer/login`
 (wechatId + PIN, wechatId is case-insensitive).

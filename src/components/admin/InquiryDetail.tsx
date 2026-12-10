@@ -17,6 +17,7 @@ import { useMe } from "./StaffShell";
 import { FIND_PICKUP_KO } from "@/lib/find-request";
 import { PARTNER_SECTORS, type PartnerSector } from "@/lib/partnership";
 import { SHOP_CATEGORIES, type ShopCategory } from "@/lib/content-fields";
+import { CONSENT_TEXT_KO, isConsentTextId } from "@/lib/consent-texts";
 
 type Detail = Awaited<ReturnType<typeof getInquiry>>;
 type StoreRef = { id: string; code: string; name: string; status: string } | null;
@@ -335,7 +336,10 @@ export function InquiryDetail({ id }: { id: string }) {
             <dt>{d.kind === "PARTNERSHIP" ? "문의사항" : "남긴 말"}</dt>
             <dd style={{ whiteSpace: "pre-wrap" }}>{d.message || <span className="fine">없음</span>}</dd>
             <dt>개인정보 동의</dt>
-            <dd className="fine">{fmtDateTime(d.consentAt)} · 버전 {d.consentVersion}</dd>
+            <dd className="fine">
+              {fmtDateTime(d.consentAt)} · 버전 {d.consentVersion}
+              {isConsentTextId(d.consentText) ? ` · 문구: ${CONSENT_TEXT_KO[d.consentText]}` : ""}
+            </dd>
           </dl>
         </section>
 

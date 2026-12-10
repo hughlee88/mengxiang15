@@ -4,6 +4,7 @@
  * `settings` table — see src/server/settings.ts.
  */
 import { PASSWORD_MAX, PASSWORD_MIN } from "@/lib/password-rules";
+import { PIN_LENGTH, PIN_LOGIN_MIN } from "@/lib/pin-rules";
 import { sessionCookieName, secureCookiesEnabled } from "./trial";
 
 export const AUTH = {
@@ -21,8 +22,9 @@ export const AUTH = {
   REGISTER_RATE_LIMIT: { windowMs: 60 * 60_000, max: 10 },
   PASSWORD_MIN,
   PASSWORD_MAX,
-  PIN_MIN: 4,
-  PIN_MAX: 6,
+  /** customer PIN: new PINs exactly PIN_LENGTH digits; login also accepts older PIN_LOGIN_MIN… digit PINs (src/lib/pin-rules.ts) */
+  PIN_LENGTH,
+  PIN_LOGIN_MIN,
 } as const;
 
 export const COOKIES = {

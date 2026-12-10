@@ -29,7 +29,7 @@ const DEMO_MEDIA = path.join(ROOT, "demo", "media");
 const STORAGE = path.resolve(ROOT, process.env.STORAGE_DIR ?? "./storage");
 
 const DEV_PASSWORD = "m15-dev-2026!";
-const DEV_PIN = "2580";
+const DEV_PIN = "258014";
 
 const OFFICE_ID = "seed_office_1";
 const STORE_ID = "seed_store_1";
@@ -211,7 +211,7 @@ async function main() {
   const customer = await db.user.upsert({
     where: { wechatId: "demo_wechat_01" },
     create: { role: "CUSTOMER", wechatId: "demo_wechat_01", nickname: "小王(dev)", pinHash },
-    update: { pinHash, status: "ACTIVE", failedAttempts: 0, lockedUntil: null },
+    update: { pinHash, mustChangePin: false, status: "ACTIVE", failedAttempts: 0, lockedUntil: null },
   });
 
   // Revenue-split rules (party types, fee rule v1 incl. the EXAMPLE Jeju bracket row, commerce templates) are DATA
