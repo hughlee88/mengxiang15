@@ -12,7 +12,9 @@
  *            override the refund with a reason). ADMIN may move a booking back to CONFIRMED with a reason.
  *  paid    — ADMIN: one full payment record (date, amount = commission due, method, reference); ADMIN may undo it with
  *            a reason. Recorded payment locks the booking for the agency.
- *  overdue — daily job: unpaid commission after the due date → notice to the agency + ADMIN once per KST day.
+ *  overdue — daily job: unpaid commission of a FINAL booking (이용 완료 / 노쇼 / 취소) after the due date → notice to the
+ *            agency + ADMIN once per KST day. A booking still CONFIRMED after its service date is not overdue (its
+ *            commission is provisional): it gets a daily 결과 입력 필요 notice instead (owner decision 2026-12-10).
  * Every change is written to audit_logs (target travel_booking). Customer personal data is never part of a booking.
  */
 import { z } from "zod";
@@ -26,9 +28,9 @@ import { getSetting, getSettingRow } from "../settings";
 import { freezeCommerceSnapshot } from "../commerce/orders";
 import type { CommerceSnapshot } from "../commerce/split";
 import { AccountKind } from "../db/generated/enums";
-import { notifyTravelCommissionOverdue } from "../notify/service";
+import { notifyTravelCommissionOverdue, notifyTravelResultNeeded } from "../notify/service";
 import {
-  bookingQty, cancellationRefund, commissionDueDate, commissionState, computeBookingCommission, isYmd, kstYmd, policyLines,
+  bookingQty, cancellationRefund, commissionDueDate, commissionState, computeBookingCommission, isYmd, kstYmd, policyLines, resultNeeded,
   type CommissionResult, type TravelBookingStatusValue, type TravelPolicySnapshot,
 } from "./policy";
 
@@ -100,7 +102,7 @@ export const listQuery = z.object({
   /** service month YYYY-MM */
   month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
   status: z.enum(["CONFIRMED", "COMPLETED", "CANCELLED", "NO_SHOW"]).optional(),
-  commission: z.enum(["unpaid", "overdue", "paid", "none"]).optional(),
+  commission: z.enum(["unpaid", "overdue", "provisional", "paid", "none"]).optional(),
   take: z.coerce.number().int().min(1).max(500).optional(),
 });
 
@@ -136,7 +138,7 @@ export function serializeBooking(b: BookingFull, actor: Actor, today: string) {
   const stored = b.commissionLines as unknown as StoredLines;
   const paid = b.commissionPaidAt !== null;
   const sup = isSupervisor(actor);
-  const state = commissionState({ due: b.commissionDue, paid, dueDate: ymdOf(b.dueDate), today });
+  const state = commissionState({ status: b.status, due: b.commissionDue, paid, dueDate: ymdOf(b.dueDate), today });
   const serviceReached = today >= ymdOf(b.serviceDate);
   const canAct = sup || !paid;
   return {
@@ -160,6 +162,8 @@ export function serializeBooking(b: BookingFull, actor: Actor, today: string) {
     completedAt: iso(b.completedAt),
     noShowAt: iso(b.noShowAt),
     confirmedAt: iso(b.confirmedAt),
+    /** 결과 입력 필요: still 예약 확정 after the service date (KST) */
+    resultNeeded: resultNeeded({ status: b.status, serviceDate: ymdOf(b.serviceDate), today }),
     policy: { tiers: policy.tiers, forfeitPlatformBp: policy.forfeitPlatformBp, textKo: policyLines(policy, "ko") },
     commission: {
       basis: stored.basis,
@@ -330,8 +334,10 @@ export async function listBookings(db: Db, actor: Actor, raw: unknown, now = new
   }
   if (q.commission === "paid") and.push({ commissionPaidAt: { not: null } });
   if (q.commission === "none") and.push({ commissionPaidAt: null, commissionDue: 0 });
-  if (q.commission === "unpaid") and.push({ commissionPaidAt: null, commissionDue: { gt: 0 } });
-  if (q.commission === "overdue") and.push({ commissionPaidAt: null, commissionDue: { gt: 0 }, dueDate: { lt: dateOf(today) } });
+  // unpaid / overdue: final bookings only; a CONFIRMED booking's commission is provisional (2026-12-10)
+  if (q.commission === "unpaid") and.push({ commissionPaidAt: null, commissionDue: { gt: 0 }, status: { in: [...FINAL_STATUSES] } });
+  if (q.commission === "overdue") and.push({ commissionPaidAt: null, commissionDue: { gt: 0 }, status: { in: [...FINAL_STATUSES] }, dueDate: { lt: dateOf(today) } });
+  if (q.commission === "provisional") and.push({ commissionPaidAt: null, commissionDue: { gt: 0 }, status: "CONFIRMED" });
   const rows = await db.travelBooking.findMany({ where: { AND: and }, include, orderBy: [{ dueDate: "asc" }, { bookingNo: "asc" }], take: q.take ?? 500 });
   const items = rows.map((b) => serializeBooking(b, actor, today));
   const sum = (f: (i: BookingView) => number) => items.reduce((a, i) => a + f(i), 0);
@@ -344,11 +350,17 @@ export async function listBookings(db: Db, actor: Actor, raw: unknown, now = new
       amount: sum((i) => i.amount),
       refund: sum((i) => i.refundAmount),
       kept: sum((i) => i.keptAmount),
-      commissionDue: sum((i) => i.commission.due),
+      /** commission of final bookings (이용 완료 / 노쇼 / 취소) — what is actually owed */
+      commissionDue: sum((i) => (i.status === "CONFIRMED" ? 0 : i.commission.due)),
       paid: sum((i) => (i.commission.paid ? (i.commission.paid.amount ?? 0) : 0)),
       unpaid: sum((i) => (i.commission.state === "UNPAID" || i.commission.state === "OVERDUE" ? i.commission.due : 0)),
       overdue: sum((i) => (i.commission.state === "OVERDUE" ? i.commission.due : 0)),
       overdueCount: items.filter((i) => i.commission.state === "OVERDUE").length,
+      /** 예상 수수료: bookings still 예약 확정 (not owed yet, never overdue) */
+      provisional: sum((i) => (i.commission.state === "PROVISIONAL" ? i.commission.due : 0)),
+      provisionalCount: items.filter((i) => i.commission.state === "PROVISIONAL").length,
+      /** 결과 입력 필요: still 예약 확정 after the service date */
+      resultNeededCount: items.filter((i) => i.resultNeeded).length,
     },
     agencies,
     bankGuidance: BANK_GUIDANCE,
@@ -493,18 +505,25 @@ export async function unmarkCommissionPaid(db: Db, actor: Actor, id: string, bod
   return getBooking(db, actor, id, now);
 }
 
-// ───────────────────────────── daily overdue job ─────────────────────────────
+// ───────────────────────────── daily overdue / result-needed jobs ─────────────────────────────
+
+/** a recorded result: only these bookings have a commission that can be overdue */
+export const FINAL_STATUSES = ["COMPLETED", "NO_SHOW", "CANCELLED"] as const;
 
 /**
- * Unpaid commission after its due date → TRAVEL_COMMISSION_OVERDUE_V1 to the agency + ADMIN users, once per booking per
- * KST day (overdue_notified_on is claimed atomically, so parallel workers never send twice).
+ * Unpaid commission of a FINAL booking (이용 완료 / 노쇼 / 취소) after its due date → TRAVEL_COMMISSION_OVERDUE_V1 to the
+ * agency + ADMIN users, once per booking per KST day (overdue_notified_on is claimed atomically, so parallel workers
+ * never send twice). CONFIRMED bookings are excluded (provisional commission) — see runTravelResultNeeded.
  */
 export async function runTravelCommissionOverdue(opts: { db?: Db; now?: Date; limit?: number } = {}): Promise<{ overdue: number; notified: number }> {
   const db = opts.db ?? getDb();
   const now = opts.now ?? new Date();
   const today = dateOf(kstYmd(now));
   const due = await db.travelBooking.findMany({
-    where: { commissionPaidAt: null, commissionDue: { gt: 0 }, dueDate: { lt: today }, OR: [{ overdueNotifiedOn: null }, { overdueNotifiedOn: { lt: today } }] },
+    where: {
+      status: { in: [...FINAL_STATUSES] }, commissionPaidAt: null, commissionDue: { gt: 0 }, dueDate: { lt: today },
+      OR: [{ overdueNotifiedOn: null }, { overdueNotifiedOn: { lt: today } }],
+    },
     include: { agency: { select: { name: true } } },
     orderBy: { dueDate: "asc" },
     take: Math.min(Math.max(opts.limit ?? 200, 1), 1000),
@@ -512,7 +531,10 @@ export async function runTravelCommissionOverdue(opts: { db?: Db; now?: Date; li
   let notified = 0;
   for (const b of due) {
     const done = await db.$transaction(async (tx) => {
-      const c = await tx.travelBooking.updateMany({ where: { id: b.id, commissionPaidAt: null, overdueNotifiedOn: b.overdueNotifiedOn }, data: { overdueNotifiedOn: today } });
+      const c = await tx.travelBooking.updateMany({
+        where: { id: b.id, status: { in: [...FINAL_STATUSES] }, commissionPaidAt: null, overdueNotifiedOn: b.overdueNotifiedOn },
+        data: { overdueNotifiedOn: today },
+      });
       if (c.count !== 1) return false;
       await notifyTravelCommissionOverdue(tx, {
         id: b.id, bookingNo: b.bookingNo, agencyId: b.agencyId, agencyName: b.agency.name, title: b.itemTitle, serviceDate: ymdOf(b.serviceDate),
@@ -523,6 +545,39 @@ export async function runTravelCommissionOverdue(opts: { db?: Db; now?: Date; li
     if (done) notified++;
   }
   return { overdue: due.length, notified };
+}
+
+/**
+ * 결과 입력 필요: bookings still 예약 확정 (CONFIRMED) whose service date has passed (from service date + 1, KST) →
+ * TRAVEL_RESULT_NEEDED_V1 to the agency + ADMIN users, once per booking per KST day (result_notified_on is claimed
+ * atomically, so parallel workers never send twice). No customer data in the notice.
+ */
+export async function runTravelResultNeeded(opts: { db?: Db; now?: Date; limit?: number } = {}): Promise<{ pending: number; notified: number }> {
+  const db = opts.db ?? getDb();
+  const now = opts.now ?? new Date();
+  const today = dateOf(kstYmd(now));
+  const rows = await db.travelBooking.findMany({
+    where: { status: "CONFIRMED", serviceDate: { lt: today }, OR: [{ resultNotifiedOn: null }, { resultNotifiedOn: { lt: today } }] },
+    include: { agency: { select: { name: true } } },
+    orderBy: [{ serviceDate: "asc" }, { bookingNo: "asc" }],
+    take: Math.min(Math.max(opts.limit ?? 200, 1), 1000),
+  });
+  let notified = 0;
+  for (const b of rows) {
+    const done = await db.$transaction(async (tx) => {
+      const c = await tx.travelBooking.updateMany({
+        where: { id: b.id, status: "CONFIRMED", serviceDate: { lt: today }, resultNotifiedOn: b.resultNotifiedOn },
+        data: { resultNotifiedOn: today },
+      });
+      if (c.count !== 1) return false;
+      await notifyTravelResultNeeded(tx, {
+        id: b.id, bookingNo: b.bookingNo, agencyId: b.agencyId, agencyName: b.agency.name, title: b.itemTitle, serviceDate: ymdOf(b.serviceDate), day: ymdOf(today),
+      });
+      return true;
+    });
+    if (done) notified++;
+  }
+  return { pending: rows.length, notified };
 }
 
 // ───────────────────────────── platform revenue (commerce settlement screen) ─────────────────────────────

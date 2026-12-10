@@ -138,13 +138,14 @@ d("帮我找 / 제휴 문의 / beauty — DB", () => {
     expect(det).toMatchObject({ kind: "FIND_REQUEST", wechatId: "wx_find_ok", phone: "010-1234-5678" });
     expect(det.sellPhotos?.map((p) => p.id)).toEqual([ph.id]);
 
-    // notification: ADMIN users only (every active admin), FIND_REQUEST_V1, key details, no contact values
-    const n = await recipientsOf(id, "FIND_REQUEST_V1");
+    // notification: ADMIN users only (every active admin), FIND_REQUEST_V2 — 2026-12-10: nothing the customer typed, no contact values
+    const n = await recipientsOf(id, "FIND_REQUEST_V2");
     expect(n.roles).toEqual(["ADMIN"]);
     expect(n.userIds).toEqual(adminIds);
-    expect(n.rows[0]!.payload).toMatchObject({ 분류: "화장품·건강보조식품", 브랜드: "雪花秀", 상품명: "润燥精华", 수량: "2개", 최고가: "350,000원", 연락수단: "위챗 ID · 전화번호" });
-    expect(JSON.stringify(n.rows.map((x) => x.payload))).not.toMatch(/wx_find_ok|1234-5678/);
-    expect(await db.notification.count({ where: { relatedId: id, template: { not: "FIND_REQUEST_V1" } } })).toBe(0);
+    for (const row of n.rows) expect(Object.keys(row.payload as object).sort()).toEqual(["링크", "응답기한분", "접수시각"].sort());
+    expect(String((n.rows[0]!.payload as Record<string, unknown>).링크)).toContain(`/admin/inquiries/${id}`);
+    expect(JSON.stringify(n.rows.map((x) => x.payload))).not.toMatch(/wx_find_ok|1234-5678|雪花秀|润燥精华|SWS-120|350|120ml|淘宝|12月20日/);
+    expect(await db.notification.count({ where: { relatedId: id, template: { not: "FIND_REQUEST_V2" } } })).toBe(0);
     expect(await db.notification.count({ where: { relatedId: id, recipientUserId: { in: [broker1.id, interp1.id] } } })).toBe(0);
 
     // RBAC: brokers / interpreters never see it (404 = id not confirmed), never get the photos

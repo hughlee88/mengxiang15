@@ -154,7 +154,7 @@ d("travel agency collects — DB", () => {
     bk.b1 = b.id;
     expect(b).toMatchObject({ status: "CONFIRMED", amount: 267_000, paymentReceivedOn: "2027-03-01", agency: { id: "seed_agency_1" }, locked: false });
     expect(b.bookingNo).toMatch(/^TB-\d+$/);
-    expect(b.commission).toMatchObject({ basis: "FEE_SPLIT", due: 29_370, dueDate: "2027-03-11", state: "UNPAID" });
+    expect(b.commission).toMatchObject({ basis: "FEE_SPLIT", due: 29_370, dueDate: "2027-03-11", state: "PROVISIONAL" });
     expect(b.commission.lines.every((l) => l.accountKind === null)).toBe(true); // other payees hidden from the agency
     expect(b.can).toMatchObject({ complete: false, noShow: false, cancel: true, markPaid: false, overrideRefund: false });
     expect(await code(book(agency1, inq.t1!, "2027-03-10", now))).toBe("BOOKING_EXISTS");
@@ -288,5 +288,55 @@ d("travel agency collects — DB", () => {
     const { commerceMonthOverview } = await import("@/server/commerce/settlement");
     const ov = await commerceMonthOverview(db, { month: "2027-03" }, at("2027-04-25T10:00:00"));
     expect(ov.revenue).toMatchObject({ travelCommission: 151_300, travelBookings: 2 });
+  });
+
+  it("2026-12-10: CONFIRMED after the service date → 결과 입력 필요 (daily, agency + ADMIN), never 수수료 연체; totals keep it provisional", async () => {
+    const id = await submitTour("t7");
+    const b = await book(agency1, id, "2027-06-10", at("2027-06-01T10:00:00"), { paymentReceivedOn: "2027-06-01" });
+    const due = b.commission.due;
+    expect(due).toBeGreaterThan(0);
+    const resultJob = async (kst: string) => TB.runTravelResultNeeded({ db, now: at(kst) });
+    const overdueJob = async (kst: string) => TB.runTravelCommissionOverdue({ db, now: at(kst) });
+    const count = (template: string) => db.notification.count({ where: { relatedId: b.id, template } });
+
+    // service date itself: not yet
+    await resultJob("2027-06-10T23:59:00");
+    expect(await count("TRAVEL_RESULT_NEEDED_V1")).toBe(0);
+    // service date + 1: notice to the agency + ADMIN (no customer data); never the overdue notice
+    await resultJob("2027-06-11T09:00:00");
+    const n = await db.notification.findMany({ where: { relatedId: b.id, template: "TRAVEL_RESULT_NEEDED_V1" } });
+    const who = new Set(n.map((x) => x.recipientUserId));
+    expect(who.has(agency1.id) && who.has(admin.id) && !who.has(agencyB.id)).toBe(true);
+    expect(n[0]!.payload).toMatchObject({ 예약번호: b.bookingNo, 이용일: "2027-06-10" });
+    expect(JSON.stringify(n.map((x) => x.payload))).toContain(`/admin/travel-bookings/${b.id}`);
+    expect(JSON.stringify(n.map((x) => x.payload))).not.toMatch(/wx_tb_t7/);
+    const c1 = n.length;
+    await resultJob("2027-06-11T20:00:00"); // same KST day → nothing new
+    expect(await count("TRAVEL_RESULT_NEEDED_V1")).toBe(c1);
+    await Promise.all([resultJob("2027-06-12T09:00:00"), resultJob("2027-06-12T09:00:01")]); // parallel workers: one claim
+    expect(await count("TRAVEL_RESULT_NEEDED_V1")).toBe(c1 * 2);
+    await overdueJob("2027-06-20T09:00:00");
+    expect(await count("TRAVEL_COMMISSION_OVERDUE_V1")).toBe(0);
+
+    // views / totals: provisional, not unpaid / overdue
+    const v = await TB.getBooking(db, agency1, b.id, at("2027-06-12T10:00:00"));
+    expect([v.commission.state, v.resultNeeded]).toEqual(["PROVISIONAL", true]);
+    const list = (q: Record<string, string>) => TB.listBookings(db, admin, { agencyId: "seed_agency_1", month: "2027-06", ...q }, at("2027-06-20T10:00:00"));
+    const all = await list({});
+    expect(all.totals).toMatchObject({ commissionDue: 0, unpaid: 0, overdue: 0, overdueCount: 0, provisional: due, provisionalCount: 1, resultNeededCount: 1 });
+    expect((await list({ commission: "overdue" })).items.map((i) => i.id)).not.toContain(b.id);
+    expect((await list({ commission: "unpaid" })).items.map((i) => i.id)).not.toContain(b.id);
+    expect((await list({ commission: "provisional" })).items.map((i) => i.id)).toEqual([b.id]);
+    const own = (await TB.listBookings(db, agency1, {}, at("2027-06-20T10:00:00"))).totals;
+    expect(own.provisionalCount).toBeGreaterThanOrEqual(1);
+
+    // result recorded → no more 결과 입력 필요; the commission is now final and (past its due date) overdue
+    await TB.changeBookingStatus(db, agency1, b.id, { to: "COMPLETED" }, "ip", at("2027-06-20T10:00:00"));
+    await resultJob("2027-06-21T09:00:00");
+    expect(await count("TRAVEL_RESULT_NEEDED_V1")).toBe(c1 * 2);
+    await overdueJob("2027-06-21T09:00:00");
+    expect(await count("TRAVEL_COMMISSION_OVERDUE_V1")).toBeGreaterThan(0);
+    const after = await list({});
+    expect(after.totals).toMatchObject({ commissionDue: due, unpaid: due, overdue: due, overdueCount: 1, provisional: 0, provisionalCount: 0, resultNeededCount: 0 });
   });
 });

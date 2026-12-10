@@ -5,7 +5,15 @@
  * Variables are written `#{name}` (Kakao syntax) and the payload keys are the same Korean names.
  * Payloads never contain customer personal data (WeChat ID, name, phone) — staff open the link (logged) to see it.
  */
-export const TEMPLATE_CODES = ["INQ_NEW_V1", "INQ_ASSIGNED_V1", "INQ_REMIND_V1", "CONTRACT_SUBMITTED_V1", "CONTRACT_REJECTED_V1", "INQ_COMMERCE_V1", "LISTING_IMPORT_REVIEW_V1", "FIND_REQUEST_V1", "PARTNERSHIP_V1", "INQ_TOUR_V1", "TRAVEL_COMMISSION_OVERDUE_V1"] as const;
+export const TEMPLATE_CODES = [
+  "INQ_NEW_V1", "INQ_NEW_BROKER_V1", "INQ_ASSIGNED_V1", "INQ_REMIND_V1", "CONTRACT_SUBMITTED_V1", "CONTRACT_REJECTED_V1", "INQ_COMMERCE_V1",
+  "LISTING_IMPORT_REVIEW_V1", "FIND_REQUEST_V2", "PARTNERSHIP_V1", "INQ_TOUR_V1", "TRAVEL_COMMISSION_OVERDUE_V1", "TRAVEL_RESULT_NEEDED_V1",
+] as const;
+/**
+ * Retired codes (owner decision 2026-12-10), kept here only as documentation. Queued rows with these codes fail as
+ * UNKNOWN_TEMPLATE instead of being sent: FIND_REQUEST_V1 carried customer-typed text (brand / product name).
+ */
+export const RETIRED_TEMPLATE_CODES = ["FIND_REQUEST_V1"] as const;
 export type TemplateCode = (typeof TEMPLATE_CODES)[number];
 
 export interface TemplateDef {
@@ -39,6 +47,30 @@ export const TEMPLATES: Record<TemplateCode, TemplateDef> = {
 
 접수 후 #{응답기한분}분 안에 고객에게 위챗으로 연락해 주세요.
 문의 내용 확인: #{링크}
+
+이 메일은 발신 전용입니다.`,
+  },
+  INQ_NEW_BROKER_V1: {
+    vars: ["물건번호", "문의종류", "접수시각", "링크"],
+    kakao: `[梦想15分钟] 문의 확인 안내
+
+우리 사무소 매물에 새 문의가 접수되었습니다.
+
+- 물건번호: #{물건번호}
+- 문의 종류: #{문의종류}
+- 접수 시각: #{접수시각}
+
+고객 첫 연락은 플랫폼 상담원(梦想15分钟 공식 위챗)이 합니다. 중개사무소에서는 고객에게 먼저 연락하지 마시고, 문의 내용만 확인해 주세요.
+문의 확인: #{링크}`,
+    emailSubject: "[梦想15分钟] 문의 확인 (#{물건번호})",
+    emailText: `우리 사무소 매물에 새 문의가 접수되었습니다.
+
+물건번호: #{물건번호}
+문의 종류: #{문의종류}
+접수 시각: #{접수시각}
+
+고객 첫 연락은 플랫폼 상담원(梦想15分钟 공식 위챗)이 합니다. 중개사무소에서는 고객에게 먼저 연락하지 마시고, 문의 내용만 확인해 주세요.
+문의 확인: #{링크}
 
 이 메일은 발신 전용입니다.`,
   },
@@ -158,31 +190,19 @@ export const TEMPLATES: Record<TemplateCode, TemplateDef> = {
 
 이 메일은 발신 전용입니다.`,
   },
-  FIND_REQUEST_V1: {
-    vars: ["분류", "브랜드", "상품명", "수량", "최고가", "연락수단", "접수시각", "응답기한분", "링크"],
+  FIND_REQUEST_V2: {
+    vars: ["접수시각", "응답기한분", "링크"],
     kakao: `[梦想15分钟] 구해 주세요 요청 접수
 
-고객이 상품을 구해 달라고 요청했습니다.
+새 구해 주세요 요청이 1건 접수되었습니다.
 
-- 분류: #{분류}
-- 브랜드: #{브랜드}
-- 상품명: #{상품명}
-- 수량: #{수량}
-- 최고 가격: #{최고가}
-- 남긴 연락처: #{연락수단}
 - 접수 시각: #{접수시각}
 
 접수 후 #{응답기한분}분 안에 고객에게 연락해 주세요.
 요청 내용 확인: #{링크}`,
-    emailSubject: "[梦想15分钟] 구해 주세요 요청 (#{분류} · #{상품명})",
-    emailText: `고객이 상품을 구해 달라고 요청했습니다.
+    emailSubject: "[梦想15分钟] 구해 주세요 요청 1건 (#{접수시각})",
+    emailText: `새 구해 주세요 요청이 1건 접수되었습니다.
 
-분류: #{분류}
-브랜드: #{브랜드}
-상품명: #{상품명}
-수량: #{수량}
-최고 가격: #{최고가}
-남긴 연락처: #{연락수단}
 접수 시각: #{접수시각}
 
 접수 후 #{응답기한분}분 안에 고객에게 연락해 주세요.
@@ -271,6 +291,32 @@ export const TEMPLATES: Record<TemplateCode, TemplateDef> = {
 
 플랫폼 계좌로 송금한 뒤 운영자가 확인하면 납부 완료로 바뀝니다.
 실적·수수료 확인: #{링크}
+
+이 메일은 발신 전용입니다.`,
+  },
+  TRAVEL_RESULT_NEEDED_V1: {
+    vars: ["예약번호", "여행사", "상품명", "이용일", "링크"],
+    kakao: `[梦想15分钟] 여행 예약 결과 입력 요청
+
+이용일이 지났는데 결과가 입력되지 않은 예약이 있습니다.
+
+- 예약번호: #{예약번호}
+- 여행사: #{여행사}
+- 상품명: #{상품명}
+- 이용일: #{이용일}
+
+이용 완료·노쇼·취소 중 하나로 결과를 입력해 주세요. 결과를 입력해야 수수료가 확정됩니다.
+예약 결과 입력: #{링크}`,
+    emailSubject: "[梦想15分钟] 여행 예약 결과 입력 요청 (#{예약번호})",
+    emailText: `이용일이 지났는데 결과가 입력되지 않은 예약이 있습니다.
+
+예약번호: #{예약번호}
+여행사: #{여행사}
+상품명: #{상품명}
+이용일: #{이용일}
+
+이용 완료·노쇼·취소 중 하나로 결과를 입력해 주세요. 결과를 입력해야 수수료가 확정됩니다.
+예약 결과 입력: #{링크}
 
 이 메일은 발신 전용입니다.`,
   },

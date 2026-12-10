@@ -28,7 +28,7 @@ import { hashIp } from "../tracking/ip";
 import { linkSellPhotos, sellPhotoLimits, sellPhotoViews } from "./sell-photos";
 import { isVisitorId, storeCandidates, type StoreCandidate } from "../tracking/scan";
 import {
-  allowedTransitions, checkPeople, checkStay, checkTransition, decideAttribution, maskWechat, stayDaysOf, INQUIRY_STATUSES,
+  allowedTransitions, canRecordFirstContact, checkPeople, checkStay, checkTransition, decideAttribution, maskWechat, stayDaysOf, INQUIRY_STATUSES,
   type InquiryStatusValue,
 } from "./rules";
 
@@ -341,7 +341,7 @@ export async function submitInquiry(body: unknown, ctx: SubmitCtx, db: Db = getD
       await notifyPartnershipCreated(tx, { id: inq.id, createdAt: inq.createdAt, sector: String(details?.sector ?? ""), hasPhone: !!inq.phone, hasWechat: !!wechatId, hasEmail: !!inq.email, photos: photoTokens.length }, now);
     else if (b.kind === "FIND_REQUEST")
       // ADMIN users only (never brokers / interpreters / suppliers)
-      await notifyFindRequestCreated(tx, { id: inq.id, createdAt: inq.createdAt, details: details ?? {}, hasWechat: !!wechatId, hasPhone: !!inq.phone }, now);
+      await notifyFindRequestCreated(tx, { id: inq.id, createdAt: inq.createdAt }, now);
     else if (agency && content)
       // agency's accounts (link: the inquiry itself — they contact the customer) + ADMIN users (oversight)
       await notifyTourInquiryCreated(tx, { id: inq.id, createdAt: inq.createdAt, title: content.titleKo, agencyId: agency.id, agencyName: agency.name, date: b.date ?? null, people: b.people ?? null }, now);
@@ -476,6 +476,8 @@ function itemView(actor: Actor, i: Inquiry, rel: Related, cutoff: Date, missing:
     /** contract submission summary (UI: link to /admin/inquiries/:id/contract) */
     contractSubmission: sub ? { id: sub.id, status: sub.status, payable: sub.payable, updatedAt: sub.updatedAt.toISOString() } : null,
     allowedTransitions: allowedTransitions(actor.role, i.status as InquiryStatusValue),
+    /** this account may record the first contact ("연락함") — platform side / agency, never BROKER (2026-12-10) */
+    canMarkContacted: canRecordFirstContact(actor.role),
     /** TOUR routed to a travel agency (2026-12-09): the agency handles contact, money and the booking record */
     agency: i.agencyId ? { id: i.agencyId, name: rel.agencies.get(i.agencyId)?.name ?? "" } : null,
     /** 여행 예약 실적 summary (UI: link to /admin/travel-bookings/:id) */
@@ -697,8 +699,11 @@ export async function patchInquiry(actor: Actor, id: string, body: unknown, ip: 
     if (b.consulted !== undefined) {
       if (b.consulted && !cur.consultedAt) Object.assign(data, { consultedAt: now, consultedBy: actor.id });
       if (!b.consulted && cur.consultedAt) Object.assign(data, { consultedAt: null, consultedBy: null });
-      // 상담 진행 implies the customer was contacted
-      if (b.consulted && !cur.firstResponseAt && !data.firstResponseAt) Object.assign(data, { firstResponseAt: now, firstResponseBy: actor.id });
+      // 상담 진행 implies the customer was contacted — the first contact itself is the platform side's (2026-12-10)
+      if (b.consulted && !cur.firstResponseAt && !data.firstResponseAt) {
+        if (!canRecordFirstContact(actor.role)) throw firstContactPending();
+        Object.assign(data, { firstResponseAt: now, firstResponseBy: actor.id });
+      }
       audit.consulted = { from: !!cur.consultedAt, to: b.consulted };
     }
     if (b.staffMemo !== undefined && b.staffMemo !== cur.staffMemo) {
@@ -713,9 +718,15 @@ export async function patchInquiry(actor: Actor, id: string, body: unknown, ip: 
   return getInquiry(actor, id, ip, db, "inquiry.update");
 }
 
-/** POST /api/inquiries/:id/contacted — "연락함": first response (NEW → CONTACTED). Idempotent. */
+const firstContactPending = () =>
+  new ApiError(409, "FIRST_CONTACT_BY_PLATFORM", "고객 첫 연락은 플랫폼 상담원(梦想15分钟 공식 위챗)이 합니다. 플랫폼 상담원이 연락함으로 기록한 뒤에 처리할 수 있습니다.");
+
+/**
+ * POST /api/inquiries/:id/contacted — "연락함": first response (NEW → CONTACTED). Idempotent. Platform side (ADMIN,
+ * assigned INTERPRETER) or the AGENCY for its own travel inquiries only — never BROKER (owner decision 2026-12-10).
+ */
 export async function markContacted(actor: Actor, id: string, ip: string | null, db: Db = getDb()) {
-  if (!can(actor.role, "inquiry:update")) throw forbidden();
+  if (!can(actor.role, "inquiry:update") || !canRecordFirstContact(actor.role)) throw forbidden("고객 첫 연락은 플랫폼 상담원(梦想15分钟 공식 위챗)이 기록합니다.");
   const cur = await loadScoped(db, actor, id);
   if (cur.status === "NEW") return patchInquiry(actor, id, { status: "CONTACTED" }, ip, db);
   if (!cur.firstResponseAt) {

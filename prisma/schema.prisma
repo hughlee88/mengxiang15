@@ -2219,6 +2219,8 @@ model TravelBooking {
   commissionPaidAt     DateTime?           @map("commission_paid_at")
   /// last KST date an overdue notice was queued (daily job)
   overdueNotifiedOn    DateTime?           @map("overdue_notified_on") @db.Date
+  /// last KST date a 결과 입력 필요 notice was queued (daily job; CONFIRMED after the service date)
+  resultNotifiedOn     DateTime?           @map("result_notified_on") @db.Date
   createdAt            DateTime            @default(now()) @map("created_at")
   updatedAt            DateTime            @updatedAt @map("updated_at")
 
@@ -2230,6 +2232,7 @@ model TravelBooking {
   @@index([agencyId, serviceDate])
   @@index([status, dueDate])
   @@index([commissionPaidAt, dueDate])
+  @@index([status, serviceDate])
   @@map("travel_bookings")
 }
 

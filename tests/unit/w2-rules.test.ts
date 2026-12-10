@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { afterEach, describe, expect, it } from "vitest";
-import { allowedTransitions, checkPeople, checkStay, checkTransition, decideAttribution, maskWechat, stayDaysOf, STATUS_TRANSITIONS } from "@/server/inquiries/rules";
+import { allowedTransitions, canRecordFirstContact, checkPeople, checkStay, checkTransition, decideAttribution, maskWechat, stayDaysOf, STATUS_TRANSITIONS } from "@/server/inquiries/rules";
 import { fill, formatKst, render, TEMPLATE_CODES, TEMPLATES } from "@/server/notify/templates";
 import { backoffMs, emailAddress, kakaoAddress } from "@/server/notify/service";
 import { clampQrSize, qrCardsPdf, qrPng, storeQrTarget } from "@/server/qr/render";
@@ -64,6 +64,14 @@ describe("stay / people (HANDOFF 3.3) — numbers come from the setting and the 
 describe("status transitions (신규 → 연락 → 계약 → 종료)", () => {
   it("interpreters only mark contacted; brokers also close; CONTRACTED manually only by ADMIN", () => {
     expect(checkTransition("INTERPRETER", "NEW", "CONTACTED")).toEqual({ ok: true });
+    // 2026-12-10: the platform consultant makes the first contact — brokers never mark it, nor close an untouched inquiry
+    expect(checkTransition("BROKER", "NEW", "CONTACTED")).toEqual({ ok: false, code: "TRANSITION_FORBIDDEN" });
+    expect(checkTransition("BROKER", "NEW", "CLOSED")).toEqual({ ok: false, code: "TRANSITION_FORBIDDEN" });
+    expect(allowedTransitions("BROKER", "NEW")).toEqual([]);
+    expect(allowedTransitions("BROKER", "CONTACTED")).toEqual(["CLOSED"]);
+    expect(canRecordFirstContact("BROKER")).toBe(false);
+    for (const r of ["ADMIN", "INTERPRETER", "AGENCY"] as const) expect(canRecordFirstContact(r)).toBe(true);
+    for (const r of ["STORE", "SELLER", "ADVERTISER", "CUSTOMER"] as const) expect(canRecordFirstContact(r)).toBe(false);
     expect(checkTransition("INTERPRETER", "CONTACTED", "CLOSED")).toEqual({ ok: false, code: "TRANSITION_FORBIDDEN" });
     expect(checkTransition("BROKER", "CONTACTED", "CLOSED")).toEqual({ ok: true });
     expect(checkTransition("BROKER", "CONTACTED", "CONTRACTED")).toEqual({ ok: false, code: "TRANSITION_FORBIDDEN" });
@@ -88,6 +96,14 @@ describe("notification templates ↔ docs/alimtalk-templates.md", () => {
       expect(doc).toContain(`## ${code}`);
       expect(doc).toContain(TEMPLATES[code].kakao);
     }
+  });
+  it("2026-12-10: brokers get an informational 문의 확인 without a contact deadline; admins keep the first-contact instruction", () => {
+    expect(TEMPLATES.INQ_NEW_BROKER_V1.vars).not.toContain("응답기한분");
+    expect(TEMPLATES.INQ_NEW_BROKER_V1.kakao).toContain("문의 확인");
+    expect(TEMPLATES.INQ_NEW_BROKER_V1.kakao).toContain("플랫폼 상담원");
+    expect(TEMPLATES.INQ_NEW_BROKER_V1.kakao).not.toMatch(/분 안에/);
+    expect(TEMPLATES.INQ_NEW_V1.kakao).toContain("#{응답기한분}분 안에 고객에게 위챗으로 연락해 주세요.");
+    expect(TEMPLATES.TRAVEL_RESULT_NEEDED_V1.vars).not.toContain("수수료");
   });
   it("texts use exactly the declared variables; no hardcoded minutes; no customer PII variables", () => {
     for (const code of TEMPLATE_CODES) {

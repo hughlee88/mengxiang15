@@ -266,6 +266,14 @@ d("W2 QR / inquiries / notifications — DB", () => {
     await svc.inq.assignInterpreter(admin, id, { interpreterId: interp1.id }, "ip");
     expect(await code(svc.inq.patchInquiry(interp1, id, { status: "CLOSED" }, "ip"))).toBe("FORBIDDEN");
     expect(await code(svc.inq.patchInquiry(broker1, id, { status: "CONTRACTED" }, "ip"))).toBe("FORBIDDEN");
+    // 2026-12-10: only the platform side makes / records the first contact — never the broker (server-enforced)
+    expect(await code(svc.inq.markContacted(broker1, id, "ip"))).toBe("FORBIDDEN");
+    expect(await code(svc.inq.patchInquiry(broker1, id, { status: "CONTACTED" }, "ip"))).toBe("FORBIDDEN");
+    expect(await code(svc.inq.patchInquiry(broker1, id, { status: "CLOSED" }, "ip"))).toBe("FORBIDDEN");
+    expect(await code(svc.inq.patchInquiry(broker1, id, { consulted: true }, "ip"))).toBe("FIRST_CONTACT_BY_PLATFORM");
+    const bv = await svc.inq.getInquiry(broker1, id, "ip");
+    expect([bv.canMarkContacted, bv.allowedTransitions, bv.firstResponseAt, bv.consultedAt]).toEqual([false, [], null, null]);
+    expect((await svc.inq.getInquiry(interp1, id, "ip")).canMarkContacted).toBe(true);
     const c = await svc.inq.markContacted(interp1, id, "ip");
     expect(c.status).toBe("CONTACTED");
     expect(c.firstResponseAt).not.toBeNull();
@@ -313,16 +321,25 @@ d("W2 QR / inquiries / notifications — DB", () => {
     expect((await svc.inq.listInquiries(admin, { storeId: "seed_store_2" })).items.find((i) => i.id === id)?.contractSubmission?.status).toBe("CONFIRMED");
   });
 
-  it("notifications: new inquiry → ADMIN + office brokers (EMAIL + KAKAO, SKIPPED without address); assignment → interpreter; delivery", async () => {
+  it("notifications: new inquiry → ADMIN (INQ_NEW_V1) + office brokers (INQ_NEW_BROKER_V1, EMAIL + KAKAO, SKIPPED without address); assignment → interpreter; delivery", async () => {
     const r = await svc.inq.submitInquiry(rentBody(), { visitorId: vid(), userId: null, ip: "3.3.3.3" });
     const rows = await db.notification.findMany({ where: { relatedType: "inquiry", relatedId: r.inquiry.id, template: "INQ_NEW_V1" } });
     const admins = await db.user.findMany({ where: { role: "ADMIN", status: "ACTIVE" } });
     const brokers = await db.user.findMany({ where: { role: "BROKER", status: "ACTIVE", officeId: "seed_office_1" } });
-    const expected = new Set([...admins, ...brokers].map((u) => u.id));
+    // 2026-12-10: the first-contact instruction (INQ_NEW_V1) goes to the platform side only
+    const expected = new Set(admins.map((u) => u.id));
     expect(new Set(rows.map((x) => x.recipientUserId))).toEqual(expected);
     expect(rows).toHaveLength(expected.size * 2);
+    // brokers get the informational 문의 확인 notice (no deadline, no customer data)
+    const brows = await db.notification.findMany({ where: { relatedType: "inquiry", relatedId: r.inquiry.id, template: "INQ_NEW_BROKER_V1" } });
+    expect(brokers.length).toBeGreaterThan(0);
+    expect(new Set(brows.map((x) => x.recipientUserId))).toEqual(new Set(brokers.map((u) => u.id)));
+    expect(brows).toHaveLength(brokers.length * 2);
+    expect(Object.keys(brows[0]!.payload as object).sort()).toEqual(["링크", "문의종류", "물건번호", "접수시각"].sort());
+    expect(JSON.stringify(brows.map((x) => x.payload))).not.toMatch(/wx_t/);
     expect(rows.filter((x) => x.recipientUserId === otherBroker.id)).toHaveLength(0);
-    const b2 = rows.filter((x) => x.recipientUserId === brokers.find((u) => !u.phone)?.id && x.channel === "KAKAO");
+    expect(brows.filter((x) => x.recipientUserId === otherBroker.id)).toHaveLength(0);
+    const b2 = brows.filter((x) => x.recipientUserId === brokers.find((u) => !u.phone)?.id && x.channel === "KAKAO");
     expect(b2.every((x) => x.status === "SKIPPED" && x.error === "NO_MOBILE_NUMBER")).toBe(true);
     const payload = rows[0]!.payload as Record<string, unknown>;
     expect(payload.물건번호).toBe("R-00001");
@@ -340,6 +357,10 @@ d("W2 QR / inquiries / notifications — DB", () => {
     expect(res.waiting).toEqual(["KAKAO"]);
     expect(res.sent).toBeGreaterThan(0);
     expect(email.sent.some((m) => m.text.includes("R-00001") && !m.text.includes("#{"))).toBe(true);
+    // broker mail: 문의 확인, no 15-minute contact instruction
+    const brokerMail = email.sent.filter((m) => m.template === "INQ_NEW_BROKER_V1");
+    expect(brokerMail.length).toBeGreaterThan(0);
+    expect(brokerMail.every((m) => m.text.includes("고객에게 먼저 연락하지 마시고") && !/\d+분 안에/.test(m.text))).toBe(true);
     expect(await db.notification.count({ where: { relatedId: r.inquiry.id, channel: "KAKAO", status: "PENDING" } })).toBeGreaterThan(0);
     const failing: Senders = { EMAIL: new FakeSender("down", true, true), KAKAO: new FakeSender("down-k", true, true) };
     const one = await db.notification.findFirstOrThrow({ where: { relatedId: r.inquiry.id, channel: "KAKAO", status: "PENDING" } });
@@ -366,7 +387,7 @@ d("W2 QR / inquiries / notifications — DB", () => {
     const old = await svc.inq.submitInquiry(rentBody(), { visitorId: vid(), userId: null, ip: "1.0.0.1", now: new Date(Date.now() - 20 * 60_000) });
     const fresh = await svc.inq.submitInquiry(rentBody(), { visitorId: vid(), userId: null, ip: "1.0.0.2" });
     const answered = await svc.inq.submitInquiry(rentBody(), { visitorId: vid(), userId: null, ip: "1.0.0.3", now: new Date(Date.now() - 30 * 60_000) });
-    await svc.inq.markContacted(broker1, answered.inquiry.id, "ip");
+    await svc.inq.markContacted(admin, answered.inquiry.id, "ip");
     const overdue = (await svc.inq.listInquiries(admin, { overdue: "1", take: 200 })).items;
     expect(overdue.map((i) => i.id)).toContain(old.inquiry.id);
     expect(overdue.map((i) => i.id)).not.toContain(fresh.inquiry.id);
