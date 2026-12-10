@@ -17,6 +17,7 @@ import { IconBack, IconClock, IconPin } from "./icons";
 import { FactsRow, OfficeBadge } from "./ListingBits";
 import { locationLine } from "./ListingPost";
 import { LangMenu } from "./LangMenu";
+import { MapButtons } from "./MapButtons";
 import { FavoriteSlot } from "./MyPageFavorite";
 import { priceLine, stayChip, subLabel, wonFor } from "./format";
 import type { PublicCard, PublicListing } from "./types";
@@ -231,6 +232,15 @@ export async function ListingDetail({ locale, id }: { locale: Locale; id: string
           defects={defects}
           s={{ photos: tr("detail.photos"), enlarge: tr("detail.enlarge"), close: tr("detail.closeViewer"), viewer: tr("detail.viewer"), defects: tr("detail.defects"), asIs: tr("detail.defectAsIs"), ref: tr("media.reference") }}
         />
+
+        {l.approxLocation && (
+          // approximate point only (snapped to ~500 m by the server); no copy-address button for listings
+          <section className="sec" aria-labelledby="approx-h">
+            <h2 id="approx-h">{tr("map.approxTitle")}</h2>
+            <MapButtons point={l.approxLocation} name={tr("map.approxPin")} locale={locale} approx />
+            <p className="fine" style={{ margin: "6px 0 0" }}>{tr("map.approxNote")}</p>
+          </section>
+        )}
 
         {l.sec === "estate" && (estRows.some(([, v]) => v) || E.km || maps.length > 0) && (
           <section className="sec">

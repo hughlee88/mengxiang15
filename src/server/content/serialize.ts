@@ -6,6 +6,7 @@ import type { ContentType } from "@/lib/content-fields";
 import { fromDbLang, isApiLang, type ApiLang } from "@/lib/lang";
 import { moneyToApi } from "@/lib/money";
 import { safeExternalHref } from "@/lib/external-link";
+import { pointOf, toLatLng } from "@/lib/geo";
 import type { ContentI18n, Media } from "../db";
 import { isPublicMedia } from "../media/rules";
 import { can, type Role } from "../rbac/permissions";
@@ -84,12 +85,25 @@ function typeFieldsOf(type: ContentType, r: ContentRow) {
     case "SHOP_ITEM":
       return { cat: r.cat, cond: r.cond, price: moneyToApi(r.price ?? null), stock: r.stock, soldOut: (r.stock ?? 0) <= 0, official: r.official, authCertified: r.authCertified, sellerType: r.sellerType, sellerId: r.sellerId ?? null };
     case "TOUR":
-      return { agencyId: r.agencyId ?? null, area: r.area, mapUrl: r.mapUrl, staffName: r.staffName, wechatId: r.wechatId };
+      return { agencyId: r.agencyId ?? null, area: r.area, mapUrl: r.mapUrl, location: locationOf(r), staffName: r.staffName, wechatId: r.wechatId };
     case "TRAVEL_PRODUCT":
       return { agencyId: r.agencyId ?? null, tourId: r.tourId ?? null, price: moneyToApi(r.price ?? null), unit: r.unit, capacity: r.capacity ?? null, minPeople: r.minPeople ?? null, days: r.days ?? null };
     case "PARTNER":
-      return { name: r.name, area: r.area, category: r.category, phone: r.phone, wechatId: r.wechatId, couponCode: r.couponCode, mapUrl: r.mapUrl };
+      return { name: r.name, area: r.area, category: r.category, phone: r.phone, wechatId: r.wechatId, couponCode: r.couponCode, mapUrl: r.mapUrl, location: locationOf(r) };
   }
+}
+
+/** tour / partner map point {lat, lng} (exact — business locations are public); null = not entered */
+export function locationOf(r: Pick<ContentRow, "lat" | "lng">) {
+  const p = pointOf(r);
+  return p ? toLatLng(p) : null;
+}
+
+/** Korean address (ko original `address` extra) for the customer "copy Korean address" button (taxi / Korean map apps) */
+export function koreanAddressOf(c: ContentFull): string | null {
+  const ko = c.i18n.find((x) => x.lang === "ko");
+  const v = ko ? cleanExtra(c.type, ko.extra).address : undefined;
+  return typeof v === "string" && v.trim() ? v.trim() : null;
 }
 
 /**
@@ -216,11 +230,11 @@ export function toPublicContent(c: ContentFull, lang: ApiLang, ctx: PublicCtx = 
         authCertified: !!r.authCertified,
       };
     case "TOUR":
-      return { ...base, area: r.area || null, mapUrl: r.mapUrl || null, agency, contact: r.staffName || r.wechatId ? { staffName: r.staffName || null, wechatId: r.wechatId || null } : null };
+      return { ...base, area: r.area || null, mapUrl: r.mapUrl || null, location: locationOf(r), addressKo: koreanAddressOf(c), agency, contact: r.staffName || r.wechatId ? { staffName: r.staffName || null, wechatId: r.wechatId || null } : null };
     case "TRAVEL_PRODUCT":
       return { ...base, tourId: r.tourId ?? null, price: moneyToApi(r.price ?? null), unit: r.unit, capacity: r.capacity ?? null, minPeople: r.minPeople ?? null, days: r.days ?? null, agency };
     case "PARTNER":
-      return { ...base, area: r.area || null, category: r.category, phone: r.phone || null, wechatId: r.wechatId || null, couponCode: r.couponCode || null, mapUrl: r.mapUrl || null };
+      return { ...base, area: r.area || null, category: r.category, phone: r.phone || null, wechatId: r.wechatId || null, couponCode: r.couponCode || null, mapUrl: r.mapUrl || null, location: locationOf(r), addressKo: koreanAddressOf(c) };
   }
 }
 

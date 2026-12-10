@@ -4,6 +4,7 @@ import { DEAL_TYPES, DIRECTIONS, OBJ_TYPES, RENT_AREAS, estFieldsFor, type Prope
 import { LANGS } from "@/lib/lang";
 import { TRANSLATABLE_KEYS } from "@/lib/translatable";
 import { normalizeExternalLink } from "@/lib/external-link";
+import { formatE6, parseLocationInput } from "@/lib/geo";
 
 const keys = <T extends Record<string, unknown>>(o: T) => Object.keys(o) as [keyof T & string, ...(keyof T & string)[]];
 
@@ -36,6 +37,20 @@ export const zExternalLink = z.unknown().transform((v, ctx) => {
     return z.NEVER;
   }
   return r.value;
+});
+
+/**
+ * Optional map point (src/lib/geo.ts): null / "" = none; {lat, lng} or pasted text ("33.489011, 126.498302", a Naver /
+ * Kakao map URL, DMS). Outside the Jeju box → 400 with a Korean message. Output: DECIMAL(9,6) strings for both columns.
+ * Shared by listings, tours and partners.
+ */
+export const zLocation = z.unknown().transform((v, ctx): { lat: string; lng: string } | null => {
+  const r = parseLocationInput(v);
+  if (!r.ok) {
+    ctx.addIssue({ code: "custom", message: r.error });
+    return z.NEVER;
+  }
+  return r.value ? { lat: formatE6(r.value.latE6), lng: formatE6(r.value.lngE6) } : null;
 });
 
 const int = (min: number, max: number) => z.number().int().min(min).max(max).nullable();
@@ -132,6 +147,8 @@ export const listingPatchSchema = z
     est: z.record(z.string(), z.union([z.string(), z.number(), z.null()])).optional(),
     /** optional external link (homepage / landing page of the office or the property); "" / null = none */
     linkUrl: zExternalLink.optional(),
+    /** map point (staff only exact; customers see it snapped to ~500 m); null = none. No re-approval. */
+    location: zLocation.optional(),
   })
   .strict();
 

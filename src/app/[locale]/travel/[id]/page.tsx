@@ -15,6 +15,7 @@ import { DetailSkeleton } from "@/components/customer/ListingDetail";
 import { IntentButton } from "@/components/customer/IntentButton";
 import { INQUIRY_KEYS } from "@/components/customer/inquiry-keys";
 import { ExternalLinkButton } from "@/components/customer/ExternalLink";
+import { MapButtons } from "@/components/customer/MapButtons";
 import { ContentHeader, Kv, Tags, extraText, slidesOf, type TravelItem } from "@/components/customer/content";
 
 export async function generateMetadata({ params }: PageProps<"/[locale]/travel/[id]">): Promise<Metadata> {
@@ -78,6 +79,13 @@ async function Detail({ params }: { params: PageProps<"/[locale]/travel/[id]">["
           <ExternalLinkButton url={x.linkUrl} locale={locale} />
           {x.agency?.linkUrl && x.agency.linkUrl !== x.linkUrl && <ExternalLinkButton url={x.agency.linkUrl} locale={locale} labelKey="link.agency" />}
         </section>
+        {x.tourPlace && (
+          <section className="sec">
+            <h2>{tr("travel.tourPlace")}</h2>
+            <p lang={x.tourPlace.lang} style={{ margin: 0 }}>{x.tourPlace.title}</p>
+            <MapButtons point={x.tourPlace.location} name={x.tourPlace.title} locale={locale} addressKo={x.tourPlace.addressKo} />
+          </section>
+        )}
         {SECTIONS.map((k) => {
           const v = extraText(x, k, tr);
           if (!v) return null;

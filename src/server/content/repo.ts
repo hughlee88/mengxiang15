@@ -39,6 +39,9 @@ export interface ContentRow {
   tourId?: string | null;
   area?: string;
   mapUrl?: string;
+  /** tour / partner map point (Prisma Decimal) */
+  lat?: { toString(): string } | null;
+  lng?: { toString(): string } | null;
   staffName?: string;
   wechatId?: string;
   unit?: string;

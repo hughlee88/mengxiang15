@@ -11,14 +11,15 @@ import { Carousel } from "@/components/customer/Carousel";
 import { CopyButton } from "@/components/customer/CopyButton";
 import { DetailSkeleton } from "@/components/customer/ListingDetail";
 import { ExternalLinkButton } from "@/components/customer/ExternalLink";
-import { ContentHeader, Kv, MapLink, Tags, extraText, slidesOf, type TourItem } from "@/components/customer/content";
+import { MapButtons } from "@/components/customer/MapButtons";
+import { ContentHeader, Kv, Tags, extraText, slidesOf, type TourItem } from "@/components/customer/content";
 
 export async function generateMetadata({ params }: PageProps<"/[locale]/tour/[id]">): Promise<Metadata> {
   const { locale } = await params;
   return isLocale(locale) ? { title: t(locale, "tour.detailTitle") } : {};
 }
 
-/** 景点 detail: photos, description, address / hours, map (image + external link), agency contact, travel products. */
+/** 景点 detail: photos, description, address / hours, map (image + open-in-map-app links), agency contact, travel products. */
 export default function TourDetailPage({ params }: PageProps<"/[locale]/tour/[id]">) {
   return (
     <Suspense fallback={<DetailSkeleton />}>
@@ -57,7 +58,7 @@ async function Detail({ params }: { params: PageProps<"/[locale]/tour/[id]">["pa
           <ExternalLinkButton url={x.linkUrl} locale={locale} />
         </section>
 
-        {(x.extra.address !== undefined || x.extra.openHours !== undefined || map || x.mapUrl) && (
+        {(x.extra.address !== undefined || x.extra.openHours !== undefined || map || x.mapUrl || x.location || x.addressKo) && (
           <section className="sec">
             <h2>{tr("tour.info")}</h2>
             <Kv rows={[[tr("tour.address"), extraText(x, "address", tr)], [tr("tour.openHours"), extraText(x, "openHours", tr)]]} />
@@ -65,7 +66,7 @@ async function Detail({ params }: { params: PageProps<"/[locale]/tour/[id]">["pa
               // eslint-disable-next-line @next/next/no-img-element -- own /api/media
               <img src={map.url} alt={tr("media.mapWide")} loading="lazy" decoding="async" style={{ width: "100%", borderRadius: 10, marginTop: 10 }} />
             )}
-            <MapLink url={x.mapUrl} label={tr("common.map")} />
+            <MapButtons point={x.location} name={x.text.title} locale={locale} otherUrl={x.mapUrl} addressKo={x.addressKo} />
           </section>
         )}
 

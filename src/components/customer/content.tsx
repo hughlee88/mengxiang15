@@ -36,9 +36,11 @@ interface CardBase extends PubBase {
   hasVideo: boolean;
 }
 export interface ShopFields { cat: ShopCategory; cond: "NEW" | "USED"; price: number | null; soldOut: boolean; seller: "PLATFORM" | "USER"; official: boolean; authCertified: boolean }
-export interface TourFields { area: string | null; mapUrl: string | null; agency: { name: string; linkUrl: string | null } | null; contact: { staffName: string | null; wechatId: string | null } | null }
+/** exact map point of a tour / partner ({lat, lng} WGS-84); null = not entered */
+export interface PlaceFields { location: { lat: number; lng: number } | null; addressKo: string | null }
+export interface TourFields extends PlaceFields { area: string | null; mapUrl: string | null; agency: { name: string; linkUrl: string | null } | null; contact: { staffName: string | null; wechatId: string | null } | null }
 export interface TravelFields { tourId: string | null; price: number | null; unit: string; capacity: number | null; minPeople: number | null; days: number | null; agency: { name: string; linkUrl: string | null } | null }
-export interface PartnerFields { area: string | null; category: string; phone: string | null; wechatId: string | null; couponCode: string | null; mapUrl: string | null }
+export interface PartnerFields extends PlaceFields { area: string | null; category: string; phone: string | null; wechatId: string | null; couponCode: string | null; mapUrl: string | null }
 
 export type ShopCard = CardBase & ShopFields;
 export type TourCard = CardBase & TourFields;
@@ -46,7 +48,11 @@ export type TravelCard = CardBase & TravelFields;
 export type PartnerCard = CardBase & PartnerFields;
 export type ShopItem = PubBase & ShopFields & { media: PubMedia[] };
 export type TourItem = PubBase & TourFields & { media: PubMedia[]; products: TravelCard[] };
-export type TravelItem = PubBase & TravelFields & { media: PubMedia[] };
+export type TravelItem = PubBase & TravelFields & {
+  media: PubMedia[];
+  /** the linked public tour's place (title in the customer language, exact point, Korean address); null = none */
+  tourPlace: ({ title: string; lang: string } & PlaceFields) | null;
+};
 export type PartnerItem = PubBase & PartnerFields & { media: PubMedia[] };
 
 const ID_RE = /^[\w-]{1,40}$/;
@@ -162,15 +168,5 @@ export function Kv({ rows }: { rows: [string, React.ReactNode][] }) {
         </div>
       ))}
     </dl>
-  );
-}
-
-/** external map link (Naver / Amap …) — plain link, opens a new tab, no embedded map script */
-export function MapLink({ url, label }: { url: string | null; label: string }) {
-  if (!url || !/^https:\/\//i.test(url)) return null;
-  return (
-    <a className="pill" href={url} target="_blank" rel="noopener noreferrer nofollow" style={{ marginTop: 10 }}>
-      {label} ↗
-    </a>
   );
 }

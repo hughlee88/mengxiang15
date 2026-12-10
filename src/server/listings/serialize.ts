@@ -1,4 +1,5 @@
 import { safeExternalHref } from "@/lib/external-link";
+import { approxPoint, pointOf, toLatLng } from "@/lib/geo";
 import { missingLegal, type LegalValues } from "@/lib/legal";
 import { fallbackOrder, fromDbLang, type ApiLang } from "@/lib/lang";
 import { moneyToApi } from "@/lib/money";
@@ -194,6 +195,21 @@ function rowMissing(l: ListingFull, lang: ApiLang, r: ListingI18n | undefined) {
   return translationMissingFor(l, lang, cleanFields(r?.fields), cleanFieldSources(r?.fieldSources));
 }
 
+/** exact map point (staff only) */
+export function staffLocationOf(l: Pick<Listing, "lat" | "lng">) {
+  const p = pointOf(l);
+  return p ? toLatLng(p) : null;
+}
+
+/**
+ * Public map point of a listing: the stored point snapped to the 0.005° grid (≈ 500 m). The exact point never leaves the
+ * server in any customer response / page (owner decision 2026-12-10).
+ */
+export function publicApproxLocation(l: Pick<Listing, "lat" | "lng">) {
+  const p = pointOf(l);
+  return p ? approxPoint(p) : null;
+}
+
 /** Staff (ADMIN/BROKER/INTERPRETER) view. */
 export function toStaffListing(l: ListingFull, viewerRole: Role) {
   const i18n: Partial<Record<ApiLang, ReturnType<typeof i18nOf>>> = {};
@@ -216,6 +232,8 @@ export function toStaffListing(l: ListingFull, viewerRole: Role) {
     est: (l.est as Record<string, string | number> | null) ?? {},
     /** optional external link (homepage / landing page); null = none */
     linkUrl: l.linkUrl ?? null,
+    /** 지도 좌표 — EXACT point, staff view only (customers get approxLocation); null = not entered */
+    location: staffLocationOf(l),
     i18n,
     /** non-empty free-text legal/est values of this listing (Korean source) that translators translate into i18n[lang].fields */
     translatableFields: translatableFields(textSourceOf(l)),
@@ -402,6 +420,8 @@ export function toPublicListing(l: ListingFull, requested: ApiLang) {
     untranslated: loc.untranslated,
     /** optional external link (normalized http(s) href, opened in a new tab); null = none */
     linkUrl: safeExternalHref(l.linkUrl),
+    /** APPROXIMATE map point ({lat, lng} snapped to ~500 m, radiusM); the exact point is staff-only. null = none */
+    approxLocation: publicApproxLocation(l),
     media,
     approvedAt: l.approvedAt?.toISOString() ?? null,
   };

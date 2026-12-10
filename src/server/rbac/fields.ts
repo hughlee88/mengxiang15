@@ -4,12 +4,15 @@
  *  - 구분(area), 소개글·태그 (Korean original i18n), 사진 배치(media): 플랫폼·중개사 공동 (ADMIN + BROKER)
  *  - 외부 링크 (linkUrl, optional homepage / landing page): 플랫폼·중개사 공동 (ADMIN + BROKER); a broker change on a
  *    published listing needs re-approval like the price / legal items (customer-visible, not translated)
+ *  - 지도 좌표 (location: lat/lng): 플랫폼·중개사 공동 (ADMIN + BROKER), no re-approval (not a legal display item).
+ *    The exact point is in the staff view only (ADMIN / BROKER / INTERPRETER, like the legal 소재지); customers get it
+ *    snapped to ~500 m (src/server/listings/serialize.ts toPublicListing.approxLocation)
  *  - 중국어 소개 (zh-CN i18n) and review status: 플랫폼 (ADMIN + INTERPRETER)
  */
 import type { ApiLang } from "@/lib/lang";
 import type { Role } from "./permissions";
 
-export type ListingFieldGroup = "area" | "property" | "link" | "legal" | "terms" | "est" | "media" | "i18n:original" | "i18n:translation" | "i18n:review";
+export type ListingFieldGroup = "area" | "property" | "link" | "location" | "legal" | "terms" | "est" | "media" | "i18n:original" | "i18n:translation" | "i18n:review";
 
 export const FIELD_GROUP_ROLES: Record<ListingFieldGroup, readonly Role[]> = {
   area: ["ADMIN", "BROKER"],
@@ -17,6 +20,8 @@ export const FIELD_GROUP_ROLES: Record<ListingFieldGroup, readonly Role[]> = {
   property: ["ADMIN", "BROKER"],
   /** 외부 링크 (linkUrl) */
   link: ["ADMIN", "BROKER"],
+  /** 지도 좌표 (lat/lng) — internal precision, no re-approval */
+  location: ["ADMIN", "BROKER"],
   legal: ["BROKER"],
   terms: ["BROKER"],
   est: ["BROKER"],
@@ -61,6 +66,8 @@ export function forbiddenListingFields(role: Role, patch: Record<string, unknown
       if (!canEditGroup(role, "property")) out.push(k);
     } else if (k === "linkUrl") {
       if (!canEditGroup(role, "link")) out.push(k);
+    } else if (k === "location") {
+      if (!canEditGroup(role, "location")) out.push(k);
     } else if (k === "legal" || k === "terms" || k === "est") {
       if (!may(k)) {
         const sub = v && typeof v === "object" ? Object.keys(v as object) : [];

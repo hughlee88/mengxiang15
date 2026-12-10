@@ -87,6 +87,12 @@ interface DemoListing {
   media: { cat: "main" | "room" | "living" | "view" | "defects" | "mapWide"; file: string; lv?: "minor" | "moderate"; note?: string }[];
 }
 
+/** SAMPLE map points (round numbers near Jeju city — not real locations); customers see them snapped to ~500 m */
+const TRIAL_COORDS: Record<string, { lat: string; lng: string }> = {
+  [`${TRIAL_DEMO_PREFIX}listing_r1`]: { lat: "33.482000", lng: "126.478000" },
+  [`${TRIAL_DEMO_PREFIX}listing_r2`]: { lat: "33.491000", lng: "126.492000" },
+};
+
 const LISTINGS: DemoListing[] = [
   {
     id: `${TRIAL_DEMO_PREFIX}listing_r1`, sec: "rent", area: "nohyeong",
@@ -243,7 +249,7 @@ export async function insertTrialDemo(db: Db, opts: { env?: Env; demoMediaDir: s
   };
 
   if (!(await db.partner.findUnique({ where: { id: ID.partner }, select: { id: true } }))) {
-    await db.partner.create({ data: { id: ID.partner, name: "[체험용] 흑돼지 식당", area: "new_jeju", category: "food", phone: "064-000-2222", wechatId: "", couponCode: "DEMO", mapUrl: "", status: "approved", sort: 0, createdBy: admin.id, updatedBy: admin.id, ...approvedMeta() } });
+    await db.partner.create({ data: { id: ID.partner, name: "[체험용] 흑돼지 식당", area: "new_jeju", category: "food", phone: "064-000-2222", wechatId: "", couponCode: "DEMO", mapUrl: "", lat: "33.486000", lng: "126.486000", status: "approved", sort: 0, createdBy: admin.id, updatedBy: admin.id, ...approvedMeta() } });
     await upsertText("PARTNER", ID.partner,
       { title: "[체험용] 흑돼지 식당", desc: "시험 운영용 예시 상점입니다.", extra: { address: "제주시 노형동 (예시)", openHours: "11:00~23:00", benefit: "예시 혜택: 음료 1병 무료 (실제 아님)", benefitShort: "예시 혜택 (실제 아님)" } },
       { title: "【演示】黑猪肉餐厅", desc: "测试运行用的示例商家。", extra: { address: "济州市 老衡洞（示例）", openHours: "11:00~23:00", benefit: "示例优惠：赠饮料一瓶（非真实）", benefitShort: "示例优惠（非真实）" } });
@@ -278,7 +284,7 @@ export async function insertTrialDemo(db: Db, opts: { env?: Env; demoMediaDir: s
     const now = new Date();
     const l = await db.listing.create({
       data: {
-        ...s.legal, id: s.id, listingNo: await nextListingNo(db, s.sec), sec: s.sec, ptype: s.ptype ?? null, est: s.est ?? undefined, area: s.area, officeId: ID.office,
+        ...s.legal, ...(TRIAL_COORDS[s.id] ?? {}), id: s.id, listingNo: await nextListingNo(db, s.sec), sec: s.sec, ptype: s.ptype ?? null, est: s.est ?? undefined, area: s.area, officeId: ID.office,
         status: "approved", createdBy: broker1.id, updatedBy: broker1.id, submittedAt: new Date(now.getTime() - 86_400_000), approvedAt: now, approvedBy: admin.id, firstApprovedAt: now,
       },
     });

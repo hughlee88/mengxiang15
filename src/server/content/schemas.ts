@@ -6,7 +6,7 @@ import { z } from "zod";
 import {
   PARTNER_AREAS, PARTNER_CATEGORIES, SHOP_CATEGORY_KEYS, TOUR_AREAS, TRAVEL_UNITS, extraKeysOf, type ContentType, type ShopCategory,
 } from "@/lib/content-fields";
-import { zExternalLink, zMoney } from "../listings/validate";
+import { zExternalLink, zLocation, zMoney } from "../listings/validate";
 
 const keys = (o: Record<string, unknown>) => Object.keys(o) as [string, ...string[]];
 
@@ -69,6 +69,8 @@ const shopFields = (type: ContentType = "SHOP_ITEM") => ({
 const tourFields = () => ({
   area: z.enum(keys(TOUR_AREAS)).or(z.literal("")),
   mapUrl: zMapUrl,
+  /** 지도 좌표 (exact, public): {lat, lng} or pasted text; null / "" = none */
+  location: zLocation,
   staffName: z.string().trim().max(40),
   wechatId: wechat,
   agencyId: z.string().max(40).nullable(),
@@ -96,6 +98,8 @@ const partnerFields = () => ({
   wechatId: wechat,
   couponCode: z.string().trim().max(40),
   mapUrl: zMapUrl,
+  /** 지도 좌표 (exact, public): {lat, lng} or pasted text; null / "" = none */
+  location: zLocation,
   ko: koTextSchema("PARTNER"),
   ...common,
 });

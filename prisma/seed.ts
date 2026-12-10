@@ -79,6 +79,17 @@ interface SeedListing {
 
 // Derived from demo/index.html seeds r1–r4. Raw free-text legal values are KOREAN (as brokers type them);
 // zh-CN translations live in listing_i18n.fields and are published with the zh-CN text.
+/**
+ * SAMPLE map points (round numbers near Jeju city — NOT real locations; public repo). Customers see listing points only
+ * snapped to ~500 m (src/lib/geo.ts). Listings without an entry have no point.
+ */
+const SAMPLE_COORDS: Record<string, { lat: string; lng: string }> = {
+  seed_r1: { lat: "33.480000", lng: "126.480000" },
+  seed_r2: { lat: "33.481000", lng: "126.482000" },
+  seed_r3: { lat: "33.490000", lng: "126.490000" },
+  seed_e1: { lat: "33.485000", lng: "126.475000" },
+};
+
 const LISTINGS: SeedListing[] = [
   {
     id: "seed_r1", property: "seed_prop_r1", status: "approved", area: "nohyeong",
@@ -242,6 +253,7 @@ async function main() {
     await db.listing.create({
       data: {
         ...s.legal, id: s.id, listingNo: prevNo.get(s.id) ?? (await nextListingNo(db, s.sec ?? "rent")), sec: s.sec ?? "rent", ptype: s.ptype ?? null, est: s.est ?? undefined,
+        ...(SAMPLE_COORDS[s.id] ?? {}),
         area: s.area, officeId: s.office ?? OFFICE_ID, status: s.status, createdBy: broker1.id, updatedBy: broker1.id, propertyId: s.property ?? null,
         submittedAt: new Date((s.approvedDaysAgo ? approvedAt.getTime() : now) - 86_400_000), approvedAt: approved ? approvedAt : null, approvedBy: approved ? admin.id : null,
         firstApprovedAt: approved ? approvedAt : null, hiddenAt: s.status === "hidden" ? new Date(now - 30 * 86_400_000) : null,

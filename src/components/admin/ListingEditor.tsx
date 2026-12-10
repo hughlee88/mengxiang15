@@ -11,6 +11,8 @@ import { formatWon } from "@/lib/money";
 import type { toStaffListing } from "@/server/listings/serialize";
 import type { propertySuggestions } from "@/server/properties/service";
 import { api, ApiErr } from "./api";
+import { CoordsField, coordsToApi } from "./CoordsField";
+import { formatPoint } from "@/lib/geo";
 import { ErrorBox, MissingList } from "./ErrorBox";
 import { SEC_KO, STATUS_KO, fmtDateTime } from "./labels";
 import { MediaManager } from "./MediaManager";
@@ -38,7 +40,7 @@ function initVals(l: StaffListing) {
   for (const f of TERMS_FIELDS) terms[f.key] = str(l.terms[f.key]);
   const est: Vals = {};
   if (l.sec === "estate") for (const f of estFieldsFor(l)) est[f.key] = str(l.est[f.key]);
-  return { area: l.area ?? "", linkUrl: l.linkUrl ?? "", legal, terms, est };
+  return { area: l.area ?? "", linkUrl: l.linkUrl ?? "", location: formatPoint(l.location), legal, terms, est };
 }
 
 class FormErr extends Error {}
@@ -127,7 +129,7 @@ function EditorBody({
 
   const set = (grp: "legal" | "terms" | "est", k: string, v: string) => setVals((s) => ({ ...s, [grp]: { ...s[grp], [k]: v } }));
 
-  const editableFieldGroups = ["area", "property", "link", "legal", "terms", "est"].filter(can);
+  const editableFieldGroups = ["area", "property", "link", "location", "legal", "terms", "est"].filter(can);
   const canReadProperty = me.permissions.includes("property:read");
   /** ADMIN editing legal / terms / est only because imported data awaits the platform review */
   const adminReviewEdit = me.role === "ADMIN" && l.importReview === "REQUIRED";
@@ -141,6 +143,15 @@ function EditorBody({
     try {
       if (can("area") && vals.area !== init.area) patch.area = vals.area || null;
       if (can("link") && vals.linkUrl.trim() !== init.linkUrl) patch.linkUrl = vals.linkUrl.trim() || null;
+      if (can("location")) {
+        let loc: ReturnType<typeof coordsToApi>;
+        try {
+          loc = coordsToApi(vals.location, init.location);
+        } catch (e) {
+          throw new FormErr((e as Error).message);
+        }
+        if (loc !== undefined) patch.location = loc;
+      }
       if (can("property")) Object.assign(patch, propertyPatch(prop, propInit, l.property?.id ?? null) ?? {});
       if (can("legal")) {
         const p: Record<string, unknown> = {};
@@ -334,6 +345,14 @@ function EditorBody({
         <p className="fine" id="f-link-h">
           중개사무소가 직접 만든 홈페이지·매물 소개 페이지 주소 (https:// 또는 http://). 고객 화면에 &lsquo;외부 사이트&rsquo; 버튼으로 새 창에서 열립니다. 비우면 표시하지 않습니다. 공개 중인 매물에서 중개사가 바꾸면 다시 승인을 받아야 합니다.
         </p>
+      </section>
+
+      <section className="asec" aria-labelledby="s-loc">
+        <h2 id="s-loc">지도 좌표 (선택) {lock("플랫폼·중개사")}</h2>
+        <CoordsField
+          id="f-loc" value={vals.location} disabled={!can("location")} name={title} onChange={(v) => setVals((s) => ({ ...s, location: v }))}
+          note="고객 화면에는 약 500m 범위의 대략적인 위치만 보이고, 정확한 좌표는 직원만 봅니다. 공개 중인 매물에서 바꿔도 다시 승인받지 않습니다."
+        />
       </section>
 
       <section className="asec" aria-labelledby="s-legal">

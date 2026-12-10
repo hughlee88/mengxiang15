@@ -11,7 +11,8 @@ import { ExternalLinkButton } from "@/components/customer/ExternalLink";
 import { DetailSkeleton } from "@/components/customer/ListingDetail";
 import { IntentButton } from "@/components/customer/IntentButton";
 import { INQUIRY_KEYS } from "@/components/customer/inquiry-keys";
-import { ContentHeader, Kv, MapLink, Tags, extraText, slidesOf, type PartnerItem } from "@/components/customer/content";
+import { MapButtons } from "@/components/customer/MapButtons";
+import { ContentHeader, Kv, Tags, extraText, slidesOf, type PartnerItem } from "@/components/customer/content";
 import { partnerAreaLabel } from "@/lib/content-fields";
 
 export async function generateMetadata({ params }: PageProps<"/[locale]/ad/[id]">): Promise<Metadata> {
@@ -95,7 +96,7 @@ async function Detail({ params }: { params: PageProps<"/[locale]/ad/[id]">["para
               <CopyButton value={x.wechatId} label={tr("ad.copyWechat")} done={tr("common.copied")} failed={tr("common.copyFail")} />
             </div>
           )}
-          <MapLink url={x.mapUrl} label={tr("common.map")} />
+          <MapButtons point={x.location} name={x.text.title} locale={locale} otherUrl={x.mapUrl} addressKo={x.addressKo} />
           <ExternalLinkButton url={x.linkUrl} locale={locale} />
         </section>
       </main>

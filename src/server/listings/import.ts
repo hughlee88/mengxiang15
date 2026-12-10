@@ -263,8 +263,11 @@ export async function importFromListing(actor: Actor, targetId: string, body: un
           }
           if (estKeys.length) data.est = merged;
         }
+        // 지도 좌표 (same unit / building → same point): filled only when the target has none yet
+        const copyLocation = source.lat !== null && source.lng !== null && target.lat === null;
+        if (copyLocation) Object.assign(data, { lat: source.lat, lng: source.lng });
         Object.assign(data, { legalImportedAt: now, legalConfirmedAt: null });
-        report.legal = { copied: keys, est: estKeys, needsBrokerConfirmation: true };
+        report.legal = { copied: keys, est: estKeys, location: copyLocation, needsBrokerConfirmation: true };
         imported.push("legalFixed");
       }
       // ── terms

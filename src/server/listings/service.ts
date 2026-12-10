@@ -22,13 +22,17 @@ import { findOrCreateProperty, propertySuggestions } from "../properties/service
 import { notifyListingImportReview } from "../notify/service";
 import type { z } from "zod";
 import { rankSimilar } from "@/lib/listing-picks";
+import { formatE6, pointOf } from "@/lib/geo";
 
 async function load(id: string): Promise<ListingFull | null> {
   return getDb().listing.findUnique({ where: { id }, include: listingInclude });
 }
 
 /** Convert a validated patch to Prisma column data. Returns changed groups. */
-function patchToData(patch: ListingPatch, current: { ptype: ListingFull["ptype"]; sec: ListingFull["sec"]; est: unknown; linkUrl?: string | null }) {
+function patchToData(
+  patch: ListingPatch,
+  current: { ptype: ListingFull["ptype"]; sec: ListingFull["sec"]; est: unknown; linkUrl?: string | null; lat?: { toString(): string } | null; lng?: { toString(): string } | null },
+) {
   const data: Prisma.ListingUncheckedUpdateInput = {};
   const groups: ListingFieldGroup[] = [];
   if (patch.property !== undefined || patch.propertyId !== undefined) groups.push("property");
@@ -41,6 +45,17 @@ function patchToData(patch: ListingPatch, current: { ptype: ListingFull["ptype"]
   if (patch.linkUrl !== undefined && patch.linkUrl !== (current.linkUrl ?? null)) {
     data.linkUrl = patch.linkUrl;
     groups.push("link");
+  }
+  // 지도 좌표: unchanged value → no edit. Never a re-approval group (status rules: src/server/listings/status.ts)
+  if (patch.location !== undefined) {
+    const cur = pointOf(current);
+    const next = patch.location;
+    const same = next === null ? cur === null : cur !== null && formatE6(cur.latE6) === next.lat && formatE6(cur.lngE6) === next.lng;
+    if (!same) {
+      data.lat = next?.lat ?? null;
+      data.lng = next?.lng ?? null;
+      groups.push("location");
+    }
   }
   if (patch.legal && Object.keys(patch.legal).length) {
     // HANDOFF 3.2: ★ items are for buildings only — a land listing cannot carry them (they would never be shown)

@@ -184,6 +184,9 @@ textarea{padding:10px 12px;resize:vertical}
 /* optional external business link (src/components/customer/ExternalLink.tsx): button + host / "external site" note */
 .xlink{display:grid;gap:6px;margin-top:12px;min-width:0}.xlink .go{min-height:48px;font-size:15px;padding:0 12px}
 .xlink .fine{margin:0;overflow-wrap:anywhere}.more.xl{max-width:100%;overflow-wrap:anywhere}
+/* open-in-map-app links (MapButtons): plain links, no embedded map */
+.maps{display:grid;gap:8px;margin-top:10px;min-width:0;justify-items:start}.maps .fine{margin:0}
+.maprow{display:flex;flex-wrap:wrap;gap:8px}.maprow .pill{padding:0 14px}
 
 /* ───── staff (Korean) ───── */
 .adm{font-family:"Apple SD Gothic Neo","Malgun Gothic","PingFang SC","Microsoft YaHei",system-ui,sans-serif}

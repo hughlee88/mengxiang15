@@ -9,7 +9,9 @@ import {
 } from "@/lib/content-fields";
 import { formatWon } from "@/lib/money";
 import type { toStaffContent } from "@/server/content/serialize";
+import { formatPoint, parseCoordinates, toLatLng, type LatLng } from "@/lib/geo";
 import { api } from "./api";
+import { CoordsField } from "./CoordsField";
 import { ContentMedia } from "./ContentMedia";
 import { ContentTranslation } from "./ContentTranslation";
 import { ErrorBox, MissingList } from "./ErrorBox";
@@ -22,7 +24,7 @@ import { useMe } from "./StaffShell";
 
 export type StaffContent = ReturnType<typeof toStaffContent>;
 
-type Kind = "text" | "money" | "int" | "select" | "bool" | "url";
+type Kind = "text" | "money" | "int" | "select" | "bool" | "url" | "coords";
 interface FieldDef {
   key: string;
   label: string;
@@ -55,7 +57,8 @@ const FIELDS: Record<ContentType, FieldDef[]> = {
   ],
   TOUR: [
     { key: "area", label: "지역", kind: "select", options: [["", "선택 안 함"], ...opts(TOUR_AREAS)] },
-    { key: "mapUrl", label: "지도 링크 (네이버·카카오·Amap 등 https)", kind: "url", hint: "Google 지도는 중국에서 열리지 않아 쓸 수 없습니다." },
+    { key: "location", label: "지도 좌표", kind: "coords" },
+    { key: "mapUrl", label: "지도 링크 (선택 · 네이버·카카오·Amap 등 https)", kind: "url", hint: "Google 지도는 중국에서 열리지 않아 쓸 수 없습니다. 좌표를 넣으면 고객 화면에 '기타 지도 링크'로 표시됩니다." },
     { key: "staffName", label: "중국어 상담원 이름", kind: "text", max: 40 },
     { key: "wechatId", label: "상담 위챗 ID", kind: "text", max: 40 },
     { key: "linkUrl", label: "외부 링크 (선택 · 홈페이지·상세페이지)", kind: "url", hint: LINK_HINT },
@@ -80,7 +83,8 @@ const FIELDS: Record<ContentType, FieldDef[]> = {
     { key: "phone", label: "전화", kind: "text", max: 30 },
     { key: "wechatId", label: "위챗 ID", kind: "text", max: 40 },
     { key: "couponCode", label: "쿠폰 코드", kind: "text", max: 40 },
-    { key: "mapUrl", label: "지도 링크 (https)", kind: "url", hint: "Google 지도는 중국에서 열리지 않아 쓸 수 없습니다." },
+    { key: "location", label: "지도 좌표", kind: "coords" },
+    { key: "mapUrl", label: "지도 링크 (선택 · https)", kind: "url", hint: "Google 지도는 중국에서 열리지 않아 쓸 수 없습니다. 좌표를 넣으면 고객 화면에 '기타 지도 링크'로 표시됩니다." },
     { key: "linkUrl", label: "외부 링크 (선택 · 홈페이지·상세페이지)", kind: "url", hint: LINK_HINT },
     { key: "sort", label: "정렬 순서 (작을수록 앞)", kind: "int", admin: true },
   ],
@@ -88,9 +92,9 @@ const FIELDS: Record<ContentType, FieldDef[]> = {
 
 const DEFAULTS: Record<ContentType, Record<string, string>> = {
   SHOP_ITEM: { cat: "living", cond: "USED", price: "", stock: "1", linkUrl: "", official: "false", authCertified: "false", sellerType: "PLATFORM", sellerId: "", sort: "0", purchase: "", unitCost: "" },
-  TOUR: { area: "", mapUrl: "", staffName: "", wechatId: "", linkUrl: "", agencyId: "", sort: "0" },
+  TOUR: { area: "", location: "", mapUrl: "", staffName: "", wechatId: "", linkUrl: "", agencyId: "", sort: "0" },
   TRAVEL_PRODUCT: { tourId: "", price: "", unit: "per_person", days: "", minPeople: "", capacity: "", linkUrl: "", agencyId: "", sort: "0" },
-  PARTNER: { name: "", category: "food", area: "", phone: "", wechatId: "", couponCode: "", mapUrl: "", linkUrl: "", sort: "0" },
+  PARTNER: { name: "", category: "food", area: "", phone: "", wechatId: "", couponCode: "", location: "", mapUrl: "", linkUrl: "", sort: "0" },
 };
 
 class FormErr extends Error {}
@@ -109,7 +113,7 @@ function valsOf(type: ContentType, c: StaffContent | null): Record<string, strin
   const r = c as unknown as Record<string, unknown>;
   for (const f of FIELDS[type]) {
     const v = r[f.key];
-    out[f.key] = v === null || v === undefined ? "" : String(v);
+    out[f.key] = f.kind === "coords" ? formatPoint(v as LatLng | null) : v === null || v === undefined ? "" : String(v);
   }
   // 플랫폼 매입 상품 (ADMIN only — the server sends `purchase` to ADMIN only)
   const p = (r.purchase ?? null) as { source: string | null; shopSupplierId: string | null; unitCost: number | null } | null;
@@ -143,6 +147,11 @@ function toApi(f: FieldDef, v: string): unknown {
       return Number(s);
     case "bool":
       return s === "true";
+    case "coords": {
+      const r = parseCoordinates(s);
+      if (!r.ok) throw new FormErr(`${f.label}: ${r.error}`);
+      return r.value ? toLatLng(r.value) : null;
+    }
     case "select":
       if (f.key === "sellerId" || f.key === "agencyId" || f.key === "tourId") return s || null;
       return s;
@@ -339,6 +348,12 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
         {f.admin && !admin ? <span className="lock">운영자 전용</span> : null}
       </>
     );
+    if (f.kind === "coords")
+      return (
+        <div key={f.key} style={{ gridColumn: "1 / -1" }}>
+          <CoordsField id={id} value={v} disabled={ro} name={ko.title || "위치"} onChange={set} note="고객 화면에 이 위치가 그대로 표시되고, 고객이 가오더(Amap)·바이두·네이버 지도로 열 수 있습니다." />
+        </div>
+      );
     if (f.kind === "bool")
       return (
         <label key={f.key} className="chkrow" htmlFor={id}>

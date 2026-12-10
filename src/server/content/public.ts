@@ -82,10 +82,13 @@ export async function getPublicContent(type: ContentType, id: string, langRaw: s
   const ctx = await ctxFor(db, [c, ...extraRows], lang);
   const out = toPublicContent(c, lang, ctx);
   if (!out) throw notFound();
-  if (type === "TRAVEL_PRODUCT" && c.row.tourId) {
-    // only expose the link when the tour itself is public
-    const t = await db.tour.count({ where: { AND: [{ id: c.row.tourId }, publicContentWhere("TOUR")] } });
-    if (!t) Object.assign(out, { tourId: null });
+  if (type === "TRAVEL_PRODUCT") {
+    // only expose the link (and the tour's map point / Korean address) when the tour itself is public
+    const t = c.row.tourId ? await db.tour.count({ where: { AND: [{ id: c.row.tourId }, publicContentWhere("TOUR")] } }) : 0;
+    const tour = t ? await loadContent(db, "TOUR", c.row.tourId!) : null;
+    const pub = tour ? (toPublicContent(tour, lang) as { text: { title: string; lang: string }; location: { lat: number; lng: number } | null; addressKo: string | null } | null) : null;
+    const place = pub ? { title: pub.text.title, lang: pub.text.lang, location: pub.location, addressKo: pub.addressKo } : null;
+    Object.assign(out, { tourId: t ? c.row.tourId : null, tourPlace: place && (place.location || place.addressKo) ? place : null });
   }
   if (type === "TOUR") return { ...out, products: products.map((p) => toPublicContentCard(p, lang, ctx)).filter(Boolean) };
   return out;

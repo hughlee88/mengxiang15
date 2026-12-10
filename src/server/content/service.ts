@@ -10,6 +10,7 @@
  *    Price changes return FEE_SPLIT_EXCEEDS_PRICE warnings (checkProductFeeSplitAgainstPrice).
  */
 import { z } from "zod";
+import { formatE6, pointOf } from "@/lib/geo";
 import { CONTENT_SLUGS, CONTENT_TYPES, SHOP_CATEGORIES, SHOP_CATEGORY_KEYS, SLUG_OF, isNewOnlyCategory, type ContentType, type ShopCategory } from "@/lib/content-fields";
 import { toDbLang, type ApiLang } from "@/lib/lang";
 import { writeAudit } from "../audit";
@@ -223,9 +224,9 @@ export async function createContent(actor: Actor, type: ContentType, body: unkno
   const denied = deniedFields(actor, type, body);
   if (denied.length) throw forbidden("이 항목은 운영자만 입력할 수 있습니다.", { fields: denied });
   const b = createSchema(type).parse(body) as Record<string, unknown> & { ko?: KoInput };
-  const { ko: koIn, ...fields } = b;
+  const { ko: koIn, location, ...fields } = b as typeof b & { location?: LocationInput };
   const ko = mergeKo(type, null, koIn).next;
-  const data: Record<string, unknown> = { ...fields };
+  const data: Record<string, unknown> = { ...fields, ...(location ? { lat: location.lat, lng: location.lng } : {}) };
   const manager = isManager(actor);
   let purchaseWarnings: string[] = [];
 
@@ -271,6 +272,15 @@ export async function createContent(actor: Actor, type: ContentType, body: unkno
   return { item: await view(db, actor, type, res.id), warnings: res.warnings };
 }
 
+type LocationInput = { lat: string; lng: string } | null;
+
+/** 지도 좌표 (tours / partners): lat / lng columns to write, {} when the stored point is the same */
+function locationChange(cur: ContentRow, next: LocationInput): Record<string, string | null> {
+  const p = pointOf(cur);
+  const same = next === null ? p === null : p !== null && formatE6(p.latE6) === next.lat && formatE6(p.lngE6) === next.lng;
+  return same ? {} : { lat: next?.lat ?? null, lng: next?.lng ?? null };
+}
+
 /** PATCH /api/content/:type/:id */
 export async function updateContent(actor: Actor, type: ContentType, id: string, body: unknown, ip: string, db: Db = getDb()) {
   assertMayWrite(actor, type);
@@ -279,13 +289,15 @@ export async function updateContent(actor: Actor, type: ContentType, id: string,
   const denied = deniedFields(actor, type, body);
   if (denied.length) throw forbidden("이 항목은 운영자만 수정할 수 있습니다.", { fields: denied });
   const b = patchSchema(type).parse(body) as Record<string, unknown> & { ko?: KoInput };
-  const { ko: koIn, ...fields } = b;
+  const { ko: koIn, location, ...fields } = b as typeof b & { location?: LocationInput };
   const cur = c!.row;
   const koRow = c!.i18n.find((r) => r.lang === "ko") ?? null;
   const { next: ko, changed: koChanged } = mergeKo(type, koRow, koIn);
 
   const data: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(fields)) if (v !== undefined && JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x)) !== JSON.stringify((cur as unknown as Record<string, unknown>)[k], (_k, x) => (typeof x === "bigint" ? x.toString() : x))) data[k] = v;
+
+  if (location !== undefined) Object.assign(data, locationChange(cur, location));
 
   let purchaseWarnings: string[] = [];
   if (type === "SHOP_ITEM") {
