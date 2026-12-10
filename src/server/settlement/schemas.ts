@@ -85,7 +85,11 @@ export const feeRuleContentSchema = z
   })
   .strict() satisfies z.ZodType<FeeRuleContent, unknown>;
 
-export const feeRuleCreateSchema = feeRuleContentSchema.extend({ reason: zReason, effectiveFrom: zEffectiveFrom }).strict();
+/** `draft: true` → saved as DRAFT (not in force; activate later via POST /api/admin/fee-rules/:version/activate) */
+export const feeRuleCreateSchema = feeRuleContentSchema.extend({ reason: zReason, effectiveFrom: zEffectiveFrom, draft: z.boolean().optional() }).strict();
+
+/** POST /api/admin/fee-rules/:version/activate — DRAFT → ACTIVE */
+export const feeRuleActivateSchema = z.object({ reason: zReason, effectiveFrom: zEffectiveFrom }).strict();
 
 /**
  * POST /api/admin/fee-rules/derive — copy a version (default: the one in force) and change only what is given.
@@ -97,6 +101,7 @@ export const feeRuleDeriveSchema = z
     from: z.number().int().min(1).optional(),
     reason: zReason,
     effectiveFrom: zEffectiveFrom,
+    draft: z.boolean().optional(),
     changes: z
       .object({
         splitGroups: z

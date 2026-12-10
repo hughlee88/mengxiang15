@@ -152,7 +152,7 @@ async function assertSellerUser(db: DbLike, userId: string | null | undefined) {
  *  - Saving without source or cost is allowed (legacy items) → warning PURCHASE_INFO_MISSING (badge in the editor /
  *    list; orders of such items record cost null and are flagged in settlement). Cost above the price → NEGATIVE_MARGIN.
  */
-async function resolvePurchase(
+export async function resolvePurchase(
   db: DbLike,
   sellerType: string,
   input: { purchaseSource?: string | null; shopSupplierId?: string | null; unitCost?: bigint | null },

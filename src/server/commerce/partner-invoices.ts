@@ -5,11 +5,14 @@
  * at issue and frozen in split_snapshot (PCT of the amount / FIXED, capped; remainder = platform). Phase 1: those
  * shares are informational (no automatic payouts — the AD template is empty by default).
  * One non-VOID invoice per partner and month (DB trigger). PAID / VOID are final.
+ *
+ * Platform revenue (owner decision 2026-12-10): only the PLATFORM's share of a PAID invoice counts, in the invoice's own
+ * month (invoice.month, not the paid month) — `adPlatformShare` / `adFeesByMonth`.
  */
 import { moneyToApi } from "@/lib/money";
 import { writeAudit } from "../audit";
 import { ApiError, notFound } from "../errors";
-import { Prisma, type Db, type Role } from "../db";
+import { Prisma, type Db, type Role, type Tx } from "../db";
 import { getSetting } from "../settings";
 import { applyRounding } from "../settlement/rounding";
 import { getProductSplitAt } from "../settlement/product-fee-splits";
@@ -106,4 +109,45 @@ export async function listPartnerInvoices(db: Db, q: unknown) {
     items: rows.map((r) => serializeInvoice(r)),
     totals: { amount: moneyToApi(sum((r) => r.amount)), vat: moneyToApi(sum((r) => r.vatAmount)), paidAmount: moneyToApi(sum((r) => r.amount, "PAID")), issuedAmount: moneyToApi(sum((r) => r.amount, "ISSUED")) },
   };
+}
+
+// ───────────────────────────── platform revenue (owner decision 2026-12-10) ─────────────────────────────
+
+/** split_snapshot of an invoice (amounts as API numbers) */
+interface AdSplitSnapshot {
+  shares?: { partyTypeId: string; accountId: string | null; amount: number }[];
+  platformRemainder?: number;
+}
+
+/**
+ * The platform's share of one ad invoice amount (공급가액, VAT excluded): no split snapshot → the whole amount;
+ * otherwise the snapshot's platformRemainder + the rows of PLATFORM-resolver party types without an account.
+ * Rows of other parties (e.g. a QR store) are not platform revenue, even while phase 1 pays them nothing.
+ */
+export function adPlatformShare(amount: bigint, snapshot: unknown, resolverOf: (partyTypeId: string) => string | undefined): bigint {
+  const s = snapshot as AdSplitSnapshot | null | undefined;
+  if (!s || typeof s !== "object" || s.platformRemainder === undefined) return amount;
+  let share = BigInt(s.platformRemainder);
+  for (const r of s.shares ?? []) if (!r.accountId && resolverOf(r.partyTypeId) === "PLATFORM") share += BigInt(r.amount);
+  return share;
+}
+
+/**
+ * PAID ad invoices of the months from..to, by INVOICE month: platform share (revenue), full amount and VAT.
+ * Used by the month overview and the monthly summary so both show the same figure (also for closed months).
+ */
+export async function adFeesByMonth(db: Db | Tx, from: string, to: string) {
+  const rows = await db.partnerAdInvoice.findMany({ where: { month: { gte: from, lte: to }, status: "PAID" }, select: { month: true, amount: true, vatAmount: true, splitSnapshot: true } });
+  const out = new Map<string, { platformShare: bigint; amount: bigint; vat: bigint; count: number }>();
+  if (!rows.length) return out;
+  const resolvers = new Map((await db.partyType.findMany({ select: { id: true, resolver: true } })).map((p) => [p.id, p.resolver as string]));
+  for (const r of rows) {
+    const x = out.get(r.month) ?? { platformShare: ZERO, amount: ZERO, vat: ZERO, count: 0 };
+    x.platformShare += adPlatformShare(r.amount, r.splitSnapshot, (id) => resolvers.get(id));
+    x.amount += r.amount;
+    x.vat += r.vatAmount;
+    x.count += 1;
+    out.set(r.month, x);
+  }
+  return out;
 }

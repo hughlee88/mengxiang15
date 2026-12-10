@@ -47,6 +47,7 @@ import { supplierPayee } from "./orders";
 import { UNRESOLVED_TO_PLATFORM } from "./split";
 import { platformShareOf, supplierStatementTotals } from "./purchase";
 import { travelCommissionByMonth } from "../travel/bookings";
+import { adFeesByMonth } from "./partner-invoices";
 
 type Actor = { id: string; role: Role };
 const ZERO = BigInt(0);
@@ -465,12 +466,14 @@ export async function commerceMonthOverview(db: Db, q: unknown, now = new Date()
   const names = await accountNames(db, [...payouts, ...stmts.map((s) => supplierPayee(s.sellerType, s.sellerId))]);
   const sum = (st?: string) => payouts.filter((p) => !st || p.status === st).reduce((a, p) => a + p.total, ZERO);
   const supplierStatements = await supplierStatementsOf(db, month, !!closing);
-  // platform revenue of the month (settlement month basis): seller-item fees + platform-item margins + PAID ad fees
+  const payoutDueDay = await getSetting(db, "payout.dueDay", now);
+  // platform revenue of the month (settlement month basis): seller-item fees + platform-item margins + ad fees (platform share)
   const acc = newRevenueAcc();
   const monthRows = await db.orderSplit.findMany({ where: { month }, include: rowInclude });
   for (const r of monthRows) addRevenueRow(acc, { ...r, resolver: r.partyType.resolver });
   acc.purchaseCost = (await db.orderPurchaseCost.aggregate({ where: { month }, _sum: { amount: true } }))._sum.amount ?? ZERO;
-  const ads = await db.partnerAdInvoice.aggregate({ where: { month, status: "PAID" }, _sum: { amount: true } });
+  // ad fees: platform share of PAID invoices of this invoice month (adFeesByMonth — same figure as the summary)
+  const ads = (await adFeesByMonth(db, month, month)).get(month);
   const travel = (await travelCommissionByMonth(db, month, month)).get(month);
   return {
     month,
@@ -478,34 +481,70 @@ export async function commerceMonthOverview(db: Db, q: unknown, now = new Date()
     statements: closing ? stmts.map((s) => statementView(s, names)) : preview,
     payouts: payouts.map((p) => payoutView(p, names)),
     totals: { all: moneyToApi(sum()), pending: moneyToApi(sum("PENDING")), paid: moneyToApi(sum("PAID")) },
+    /** payout due day (setting payout.dueDay): sellers and 상품 공급자 are paid by this day of the next month */
+    payoutDueDay,
     /** 상품 공급자 statements (stored once closed, else PREVIEW) */
     supplierStatements,
     supplierTotals: {
       payable: moneyToApi(supplierStatements.reduce((a, x) => a + BigInt(x.payable > 0 ? x.payable : 0), ZERO)),
       paid: moneyToApi(supplierStatements.filter((x) => x.status === "PAID").reduce((a, x) => a + BigInt(x.payable), ZERO)),
     },
-    revenue: revenueView(acc, ads._sum.amount ?? ZERO, travel?.commission ?? ZERO, travel?.count ?? 0),
+    /**
+     * 지급 대상 합계 (owner decision 2026-12-10): 판매자·당사자 payouts + 상품 공급자 statements of the closed month.
+     * Supplier statements: CONFIRMED = pending, PAID = paid (CARRIED / ≤ 0 are not payable). While the month is open
+     * nothing is payable yet → `preview` holds the positive payables of the preview statements instead.
+     */
+    payTotals: payTotalsOf(payouts, supplierStatements, closing ? null : (preview as { payable: number }[])),
+    revenue: revenueView(acc, ads?.platformShare ?? ZERO, travel?.commission ?? ZERO, travel?.count ?? 0),
+    /** PAID ad invoices of this invoice month: full amount (공급가액) vs the platform share counted as revenue */
+    ads: { invoices: ads?.count ?? 0, amount: moneyToApi(ads?.amount ?? ZERO), platformShare: moneyToApi(ads?.platformShare ?? ZERO), vat: moneyToApi(ads?.vat ?? ZERO) },
     awaitingFulfilment: await awaitingFulfilment(db, month, now),
+  };
+}
+
+/** 지급 대상 합계 = seller / party payouts + supplier statements (pure; see commerceMonthOverview.payTotals) */
+export function payTotalsOf(
+  payouts: { status: string; total: bigint }[],
+  supplierStatements: { status: string; payable: number }[],
+  sellerPreview: { payable: number }[] | null,
+) {
+  const po = (st?: string) => payouts.filter((p) => !st || p.status === st).reduce((a, p) => a + p.total, ZERO);
+  const sup = (st: string) => supplierStatements.filter((x) => x.status === st).reduce((a, x) => a + BigInt(x.payable), ZERO);
+  const positive = (l: { payable: number }[]) => l.reduce((a, x) => a + BigInt(x.payable > 0 ? x.payable : 0), ZERO);
+  const sellers = { all: po(), pending: po("PENDING"), paid: po("PAID") };
+  const suppliers = { pending: sup("CONFIRMED"), paid: sup("PAID") };
+  const supAll = suppliers.pending + suppliers.paid;
+  return {
+    all: moneyToApi(sellers.all + supAll),
+    pending: moneyToApi(sellers.pending + suppliers.pending),
+    paid: moneyToApi(sellers.paid + suppliers.paid),
+    /** 판매자·당사자 (seller / agency statements' payouts + other parties' payouts) */
+    sellers: { all: moneyToApi(sellers.all), pending: moneyToApi(sellers.pending), paid: moneyToApi(sellers.paid) },
+    /** 상품 공급자 (매입 대금 statements) */
+    suppliers: { all: moneyToApi(supAll), pending: moneyToApi(suppliers.pending), paid: moneyToApi(suppliers.paid) },
+    preview: sellerPreview
+      ? { sellers: moneyToApi(positive(sellerPreview)), suppliers: moneyToApi(positive(supplierStatements.filter((x) => x.status === "PREVIEW"))) }
+      : null,
   };
 }
 
 /**
  * GET /api/admin/commerce/settlement/summary?groupBy=month|supplier&from=YYYY-MM&to=YYYY-MM — by settlement month of the
  * rows (= fulfilment month; paid-but-unfulfilled orders are not included): gross, refunds, fees per party (+VAT),
- * supplier net, platform revenue (platform-resolver fees + platform-sold remainders), ad fees (PAID partner invoices of
- * the month, month grouping only). Refunds before fulfilment are netted into gross, as in the statements.
+ * supplier net, platform revenue (platform-resolver fees + platform-sold remainders), ad fees (platform share of the
+ * PAID partner invoices whose invoice month is that month, month grouping only). Refunds before fulfilment are netted into gross, as in the statements.
  */
 export async function commerceSummary(db: Db, actor: Actor, q: unknown) {
   if (!can(actor.role, "orders:manage")) throw forbidden();
   const b = summaryQuery.parse(q);
   if (b.from > b.to) throw new ApiError(400, "BAD_PERIOD", "기간이 올바르지 않습니다.");
   const rows = await db.orderSplit.findMany({ where: { month: { gte: b.from, lte: b.to } }, include: rowInclude });
-  const ads = b.groupBy === "month" ? await db.partnerAdInvoice.findMany({ where: { month: { gte: b.from, lte: b.to }, status: "PAID" }, select: { month: true, amount: true, vatAmount: true } }) : [];
-  type G = { key: string; sellerType?: string; sellerId?: string | null; gross: bigint; refunds: bigint; fees: Record<string, { code: string; nameKo: string; amount: bigint; vatAmount: bigint }>; supplierNet: bigint; platformRevenue: bigint; platformVat: bigint; adFees: bigint; adVat: bigint; orders: Set<string>; rev: RevenueAcc };
+  const ads = b.groupBy === "month" ? await adFeesByMonth(db, b.from, b.to) : new Map<string, { platformShare: bigint; amount: bigint; vat: bigint; count: number }>();
+  type G = { key: string; sellerType?: string; sellerId?: string | null; gross: bigint; refunds: bigint; fees: Record<string, { code: string; nameKo: string; amount: bigint; vatAmount: bigint }>; supplierNet: bigint; platformRevenue: bigint; platformVat: bigint; adFees: bigint; adGross: bigint; adVat: bigint; orders: Set<string>; rev: RevenueAcc };
   const groups = new Map<string, G>();
   const travel = b.groupBy === "month" ? await travelCommissionByMonth(db, b.from, b.to) : new Map<string, { commission: bigint; vat: bigint; count: number }>();
   const g = (key: string, extra: Partial<G> = {}) => {
-    const x = groups.get(key) ?? { key, gross: ZERO, refunds: ZERO, fees: {}, supplierNet: ZERO, platformRevenue: ZERO, platformVat: ZERO, adFees: ZERO, adVat: ZERO, orders: new Set<string>(), rev: newRevenueAcc(), ...extra };
+    const x = groups.get(key) ?? { key, gross: ZERO, refunds: ZERO, fees: {}, supplierNet: ZERO, platformRevenue: ZERO, platformVat: ZERO, adFees: ZERO, adGross: ZERO, adVat: ZERO, orders: new Set<string>(), rev: newRevenueAcc(), ...extra };
     groups.set(key, x);
     return x;
   };
@@ -533,10 +572,11 @@ export async function commerceSummary(db: Db, actor: Actor, q: unknown) {
     }
   }
   for (const [month] of travel) g(month); // a month with only agency bookings still gets a row
-  for (const a of ads) {
-    const x = g(a.month);
-    x.adFees += a.amount;
-    x.adVat += a.vatAmount;
+  for (const [month, a] of ads) {
+    const x = g(month);
+    x.adFees += a.platformShare;
+    x.adGross += a.amount;
+    x.adVat += a.vat;
   }
   // purchase cost rows (플랫폼 매입 상품) of the period: by month, or by supplier = the PLATFORM group
   const costs = await db.orderPurchaseCost.findMany({ where: { month: { gte: b.from, lte: b.to } }, select: { month: true, amount: true } });
@@ -563,7 +603,8 @@ export async function commerceSummary(db: Db, actor: Actor, q: unknown) {
         revenue: b.groupBy === "month"
           ? revenueView(x.rev, x.adFees, travel.get(x.key)?.commission ?? ZERO, travel.get(x.key)?.count ?? 0)
           : revenueView(x.rev),
-        ...(b.groupBy === "month" ? { adFees: moneyToApi(x.adFees), adVat: moneyToApi(x.adVat) } : {}),
+        /** adFees = platform share of PAID ad invoices of the month (invoice month); adGross = their full amount; adVat = their VAT */
+        ...(b.groupBy === "month" ? { adFees: moneyToApi(x.adFees), adGross: moneyToApi(x.adGross), adVat: moneyToApi(x.adVat) } : {}),
       };
     }),
   };

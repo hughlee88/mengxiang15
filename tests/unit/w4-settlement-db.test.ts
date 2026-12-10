@@ -314,6 +314,7 @@ d("W4 settlement engine (DB)", () => {
     expect(await code(FR.deriveFeeRuleVersionFromBody(db, { reason: "매매 규칙", changes: { splitGroups: [{ dealKind: "SALE", payerSide: "BUYER", rows: [{ partyTypeId: "pt_broker", ratioBp: 5000 }, { partyTypeId: "pt_platform", ratioBp: 4000 }] }] } }, admin))).toBe("SPLIT_SUM_INVALID");
     expect(await code(FR.deriveFeeRuleVersionFromBody(db, { reason: "x", changes: {} }, admin))).toMatch(/^ZodError/);
     const before = (await FR.getFeeRuleVersionAt(db))!;
+    const maxBefore = (await db.feeRuleVersion.aggregate({ _max: { version: true } }))._max.version!; // drafts take numbers too
     const v = await FR.deriveFeeRuleVersionFromBody(db, {
       reason: "매매 배분 규칙 입력 (운영자)",
       changes: {
@@ -323,7 +324,8 @@ d("W4 settlement engine (DB)", () => {
         ],
       },
     }, admin);
-    expect(v.version).toBe(before.version + 1);
+    expect(v.version).toBe(maxBefore + 1);
+    expect(v.status).toBe("ACTIVE");
     expect(v.saleRules.configured).toBe(true);
     expect(v.brackets).toHaveLength(14); // copied
     expect(v.splits.filter((s) => s.dealKind === "LEASE")).toEqual(before.splitRules.filter((s) => s.dealKind === "LEASE").map((s) => ({ dealKind: s.dealKind, payerSide: s.payerSide, partyTypeId: s.partyTypeId, ratioBp: s.ratioBp })));

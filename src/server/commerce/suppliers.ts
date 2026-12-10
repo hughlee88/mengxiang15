@@ -5,8 +5,8 @@
  *    List = masked contact; detail = full record, PII-logged (pii_access_logs). Create / update are audited
  *    (shop_supplier.create / shop_supplier.update, before / after). Never deleted — deactivate (active = false);
  *    an inactive supplier cannot be chosen for an item it is not already set on.
- *    List figures: items (all / approved / without cost), payable this month (purchase cost rows of the current KST
- *    month, any statement state) and not yet in a statement.
+ *    List figures: items (all / approved / without cost), purchase totals of last month and this month (purchase cost
+ *    rows of the KST month, fulfilments − returns, any statement state) and not yet in a statement.
  *  · 직접 판매자 (SELLER user accounts): read-only overview — items count, the platform fee of their items (current
  *    product fee split; rates are edited per item in the shop item editor), sales this month. Accounts are managed in
  *    '사무소·직원 계정'.
@@ -18,7 +18,8 @@ import { ApiError, forbidden, notFound } from "../errors";
 import type { Db, ShopSupplier } from "../db";
 import { can } from "../rbac/permissions";
 import type { Actor } from "../rbac/ownership";
-import { kstMonthOf } from "../settlement/months";
+import { kstMonthOf, prevMonth } from "../settlement/months";
+import { getSetting } from "../settings";
 
 const ZERO = BigInt(0);
 
@@ -57,7 +58,7 @@ function assertManager(actor: Actor) {
   if (!can(actor.role, "supplier:manage")) throw forbidden();
 }
 
-type Figures = { items: number; approvedItems: number; itemsWithoutCost: number; payableThisMonth: bigint; unsettled: bigint };
+type Figures = { items: number; approvedItems: number; itemsWithoutCost: number; payableThisMonth: bigint; payableLastMonth: bigint; unsettled: bigint };
 
 function listView(s: ShopSupplier, f: Figures | undefined) {
   return {
@@ -73,6 +74,8 @@ function listView(s: ShopSupplier, f: Figures | undefined) {
     itemsWithoutCost: f?.itemsWithoutCost ?? 0,
     /** purchase cost recognised this KST month (fulfilments − returns), in or out of a statement */
     payableThisMonth: moneyToApi(f?.payableThisMonth ?? ZERO),
+    /** the same for the previous KST month (지난달 매입) */
+    payableLastMonth: moneyToApi(f?.payableLastMonth ?? ZERO),
     /** recognised but not yet in a closed statement (all months) */
     unsettled: moneyToApi(f?.unsettled ?? ZERO),
     updatedAt: s.updatedAt.toISOString(),
@@ -87,14 +90,16 @@ async function figures(db: Db, ids: string[], now: Date): Promise<Map<string, Fi
   const out = new Map<string, Figures>();
   if (!ids.length) return out;
   const f = (id: string) => {
-    const x = out.get(id) ?? { items: 0, approvedItems: 0, itemsWithoutCost: 0, payableThisMonth: ZERO, unsettled: ZERO };
+    const x = out.get(id) ?? { items: 0, approvedItems: 0, itemsWithoutCost: 0, payableThisMonth: ZERO, payableLastMonth: ZERO, unsettled: ZERO };
     out.set(id, x);
     return x;
   };
   const month = kstMonthOf(now);
-  const [items, thisMonth, open] = await Promise.all([
+  const lastMonth = prevMonth(month);
+  const [items, thisMonth, prev, open] = await Promise.all([
     db.shopItem.findMany({ where: { shopSupplierId: { in: ids } }, select: { shopSupplierId: true, status: true, unitCost: true } }),
     db.orderPurchaseCost.groupBy({ by: ["shopSupplierId"], where: { shopSupplierId: { in: ids }, month }, _sum: { amount: true } }),
+    db.orderPurchaseCost.groupBy({ by: ["shopSupplierId"], where: { shopSupplierId: { in: ids }, month: lastMonth }, _sum: { amount: true } }),
     db.orderPurchaseCost.groupBy({ by: ["shopSupplierId"], where: { shopSupplierId: { in: ids }, statementId: null }, _sum: { amount: true } }),
   ]);
   for (const it of items) {
@@ -104,6 +109,7 @@ async function figures(db: Db, ids: string[], now: Date): Promise<Map<string, Fi
     if (it.unitCost === null) x.itemsWithoutCost += 1;
   }
   for (const r of thisMonth) f(r.shopSupplierId!).payableThisMonth = r._sum.amount ?? ZERO;
+  for (const r of prev) f(r.shopSupplierId!).payableLastMonth = r._sum.amount ?? ZERO;
   for (const r of open) f(r.shopSupplierId!).unsettled = r._sum.amount ?? ZERO;
   return out;
 }
@@ -117,6 +123,9 @@ export async function listSuppliers(db: Db, actor: Actor, now = new Date()) {
   const legacy = await db.shopItem.count({ where: { sellerType: "PLATFORM", OR: [{ purchaseSource: null }, { unitCost: null }] } });
   return {
     month: kstMonthOf(now),
+    lastMonth: prevMonth(kstMonthOf(now)),
+    /** supplier statements are paid by this day of the next month (setting payout.dueDay, same as sellers) */
+    payoutDueDay: await getSetting(db, "payout.dueDay", now),
     items: rows.map((r) => listView(r, figs.get(r.id))),
     /** 플랫폼 자체 재고 items / PLATFORM items without source or cost (매입가 미입력) */
     platformItems: { ownStock, withoutPurchaseInfo: legacy },

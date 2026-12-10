@@ -268,7 +268,7 @@ export async function dbChecks(db: Db, opts: { migrationsDir?: string | null; en
 
     // fee rule versions (real estate) — v1 → latest come from migrations
     const now = new Date();
-    const latest = await db.feeRuleVersion.findFirst({ where: { effectiveFrom: { lte: now } }, orderBy: [{ effectiveFrom: "desc" }, { version: "desc" }], select: { version: true } });
+    const latest = await db.feeRuleVersion.findFirst({ where: { status: "ACTIVE", effectiveFrom: { lte: now } }, orderBy: [{ effectiveFrom: "desc" }, { version: "desc" }], select: { version: true } });
     const versions = await db.feeRuleVersion.count();
     out.push(latest ? c("fee_rules", "ok", `부동산 요율·배분 규칙 ${versions}개 버전 (현재 v${latest.version})`, "") : c("fee_rules", "fail", "부동산 요율·배분 규칙 없음", "마이그레이션이 덜 적용되었습니다."));
 
