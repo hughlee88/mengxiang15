@@ -41,6 +41,13 @@ export function nextMonth(month: string): string {
   return mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, "0")}`;
 }
 
+export function prevMonth(month: string): string {
+  const m = MONTH_RE.exec(assertMonth(month))!;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  return mo === 1 ? `${y - 1}-12` : `${y}-${String(mo - 1).padStart(2, "0")}`;
+}
+
 /**
  * Payout due date: day `dueDay` (setting payout.dueDay) of the month after `month`. Weekends / holidays are NOT moved
  * (kept as configured) — `weekend` tells the UI to show a note.

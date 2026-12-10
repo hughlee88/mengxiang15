@@ -68,7 +68,7 @@ export function CommerceSettlement() {
     <>
       <h1 style={{ fontSize: 20, margin: "0 0 6px" }}>쇼핑·여행 정산</h1>
       <p className="fine" style={{ marginTop: 0 }}>
-        정산 월 = 이행(쇼핑: 고객 수령 / 여행: 이용 완료) 시각의 한국 시간 월. 결산하면 판매자·여행사별 정산서와 지급 대상이 만들어지고, 익월 지급 기한 전에 지급합니다.
+        정산 월 = 이행(쇼핑: 고객 수령 / 여행: 이용 완료) 시각의 한국 시간 월. 결산하면 판매자·여행사별 정산서, 상품 공급자 정산서와 지급 대상이 만들어지고, 익월 지급 기한(설정한 날짜)까지 지급합니다.
       </p>
       <div className="filters">
         <label>
@@ -96,10 +96,10 @@ export function CommerceSettlement() {
               : isCurrentOrFuture
                 ? "아직 끝나지 않은 달입니다. 아래는 지금까지의 미리보기입니다."
                 : "결산 전입니다. 아래 정산서는 미리보기(PREVIEW)이며 결산하면 확정됩니다."}
-            {" · "}지급 대상 합계 {won(ov.totals.all)} (대기 {won(ov.totals.pending)} · 지급 {won(ov.totals.paid)})
           </p>
+          <PayTotalsBox t={ov.payTotals} dueDay={ov.payoutDueDay} />
 
-          <RevenueBox r={ov.revenue} month={month} />
+          <RevenueBox r={ov.revenue} ads={ov.ads} month={month} />
 
           <section className="asec" aria-labelledby="cm-st">
             <h2 id="cm-st">판매자·여행사 정산서 {ov.closing ? "" : "(미리보기)"}</h2>
@@ -147,7 +147,7 @@ export function CommerceSettlement() {
           <section className="asec" aria-labelledby="cm-sup">
             <h2 id="cm-sup">상품 공급자 정산서 (매입 대금) {ov.closing ? "" : "(미리보기)"}</h2>
             <p className="fine" style={{ marginTop: 0 }}>
-              플랫폼 매입 상품을 고객이 받은 달에 매입가 × 수량을 공급자에게 줍니다. 수령 후 반품으로 상품이 돌아오면 반품 달에 차감합니다. 플랫폼 자체 재고는 정산서가 없습니다.
+              플랫폼 매입 상품을 고객이 받은 달에 매입가 × 수량을 공급자에게 줍니다. 수령 후 반품으로 상품이 돌아오면 반품 달에 차감합니다. 지급 기한은 판매자와 같은 익월 {ov.payoutDueDay}일까지입니다. 플랫폼 자체 재고는 정산서가 없습니다.
             </p>
             {ov.supplierStatements.length === 0 ? (
               <p className="fine">이 달에 정산할 상품 공급자 매입 대금이 없습니다.</p>
@@ -381,7 +381,7 @@ function CommerceSummary() {
         <label>시작 월<input type="month" value={from} max={to} onChange={(e) => setFrom(e.target.value)} /></label>
         <label>끝 월<input type="month" value={to} min={from} onChange={(e) => setTo(e.target.value)} /></label>
       </div>
-      <p className="fine" style={{ marginTop: 0 }}>정산 월(이행 월) 기준입니다. 결제됐지만 이행 전인 주문은 포함하지 않습니다. 플랫폼 수익 = 판매자 상품 수수료 + 플랫폼 매입 상품 매출이익(매입가 차감).{groupBy === "month" ? " 광고비는 그 달에 입금 완료된 청구만 합산합니다." : ""}</p>
+      <p className="fine" style={{ marginTop: 0 }}>정산 월(이행 월) 기준입니다. 결제됐지만 이행 전인 주문은 포함하지 않습니다. 플랫폼 수익 = 판매자 상품 수수료 + 플랫폼 매입 상품 매출이익(매입가 차감).{groupBy === "month" ? " 광고비는 입금 완료된 청구 중 플랫폼 몫만, 청구한 광고 월에 합산합니다." : ""}</p>
       <ErrorBox error={err} />
       {rows.length === 0 ? (
         <p className="fine">{res ? "기간 안에 정산 기록이 없습니다." : "불러오는 중…"}</p>
@@ -391,7 +391,7 @@ function CommerceSummary() {
             <thead>
               <tr>
                 <th scope="col">{isMonth ? "월" : "업체"}</th><th scope="col">주문</th><th scope="col">매출</th><th scope="col">환불</th><th scope="col">순매출</th>
-                <th scope="col">수수료 (당사자별)</th><th scope="col">판매자 몫</th><th scope="col">매입가</th><th scope="col">플랫폼 수익</th>{isMonth && <th scope="col">광고비</th>}
+                <th scope="col">수수료 (당사자별)</th><th scope="col">판매자 몫</th><th scope="col">매입가</th><th scope="col">플랫폼 수익</th>{isMonth && <th scope="col">광고비 (플랫폼 몫)</th>}
               </tr>
             </thead>
             <tbody>
@@ -410,7 +410,12 @@ function CommerceSummary() {
                     <div className="fine">수수료 {won(r.revenue.sellerItemFees)} · 매출이익 {won(r.revenue.platformItemMargin)}{r.revenue.travelCommission ? ` · 여행사 예약 ${won(r.revenue.travelCommission)}` : ""}</div>
                     {r.platformVat ? <div className="fine">부가세 {won(r.platformVat)}</div> : null}
                   </td>
-                  {isMonth && <td className="money nw">{won(("adFees" in r ? r.adFees : 0) as number)}</td>}
+                  {isMonth && (
+                    <td className="money nw">
+                      {won(("adFees" in r ? r.adFees : 0) as number)}
+                      {"adGross" in r && r.adGross !== r.adFees ? <div className="fine">청구액 {won(r.adGross as number)}</div> : null}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -424,7 +429,7 @@ function CommerceSummary() {
 type Revenue = Overview["revenue"];
 
 /** 플랫폼 수익 (owner decision 2026-12-09): 판매자 상품 수수료 + 매입 상품 매출이익 (+ 광고비) */
-function RevenueBox({ r, month }: { r: Revenue; month: string }) {
+function RevenueBox({ r, ads, month }: { r: Revenue; ads: Overview["ads"]; month: string }) {
   return (
     <section className="asec" aria-labelledby="cm-rev">
       <h2 id="cm-rev">플랫폼 수익 ({month}, 정산 월 기준)</h2>
@@ -438,7 +443,11 @@ function RevenueBox({ r, month }: { r: Revenue; month: string }) {
               <td className="money nw" style={r.platformItemMargin < 0 ? { color: "var(--errInk)" } : undefined}>{won(r.platformItemMargin)}</td>
               <td className="fine">플랫폼 몫 {won(r.platformItemShare)} − 매입가 {won(r.purchaseCost)} (QR매장 등 다른 당사자 몫은 이미 빠짐)</td>
             </tr>
-            <tr><th scope="row">광고비 (입금 완료)</th><td className="money nw">{won(r.adFees)}</td><td className="fine">부가세 별도</td></tr>
+            <tr>
+              <th scope="row">광고비 (입금 완료, 플랫폼 몫)</th>
+              <td className="money nw">{won(r.adFees)}</td>
+              <td className="fine">부가세 별도 · 이 달 광고비 청구 중 입금 완료된 {ads.invoices}건 (청구액 {won(ads.amount)}) 중 플랫폼 몫 · 입금한 달이 아니라 청구한 광고 월 기준</td>
+            </tr>
             <tr className="rs-total"><th scope="row">합계</th><td className="money nw"><b>{won(r.total)}</b></td><td /></tr>
           </tbody>
         </table>
@@ -449,5 +458,25 @@ function RevenueBox({ r, month }: { r: Revenue; month: string }) {
         </p>
       )}
     </section>
+  );
+}
+
+/** 지급 대상 합계 (owner decision 2026-12-10): 판매자·당사자 + 상품 공급자 */
+function PayTotalsBox({ t, dueDay }: { t: Overview["payTotals"]; dueDay: number }) {
+  if (t.preview)
+    return (
+      <p className="note">
+        지급 대상 합계는 결산하면 확정됩니다. 미리보기 지급액: 판매자·여행사 {won(t.preview.sellers)} · 상품 공급자 {won(t.preview.suppliers)}
+        {" "}(QR매장 등 다른 당사자 몫은 결산 때 계산) · 지급 기한 익월 {dueDay}일까지
+      </p>
+    );
+  return (
+    <div className="note" role="group" aria-label="지급 대상 합계">
+      <b>지급 대상 합계 {won(t.all)}</b> (대기 {won(t.pending)} · 지급 {won(t.paid)}) · 지급 기한 익월 {dueDay}일까지
+      <div className="fine">
+        판매자·당사자 {won(t.sellers.all)} (대기 {won(t.sellers.pending)} · 지급 {won(t.sellers.paid)})
+        {" / "}상품 공급자 {won(t.suppliers.all)} (대기 {won(t.suppliers.pending)} · 지급 {won(t.suppliers.paid)})
+      </div>
+    </div>
   );
 }

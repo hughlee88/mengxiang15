@@ -317,7 +317,7 @@ d("W4 settlement audit (DB)", () => {
         rentFormula: { monthlyMultiplier: 90 },
       },
     }, admin);
-    expect(v.version).toBe(5);
+    expect(v.version).toBe(6); // v4 = draft (2021 national caps, migration 20261222100000), v5 = test F
     // old contract: untouched rows, and an explicit rebuild still uses its own snapshot
     await C.setContractOverride(db, old.contractId, null, "재계산 확인", admin);
     const after = await db.feeSplit.findMany({ where: { fee: { contractId: old.contractId } }, select: { amount: true, partyTypeId: true } });

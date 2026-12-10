@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import Link from "next/link";
 import type { getSupplier, listSellers, listSuppliers } from "@/server/commerce/suppliers";
-import { api } from "./api";
+import type { listItemsWithoutCost } from "@/server/commerce/purchase-bulk";
+import { api, ApiErr } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import { OrderDialog } from "./OrderDialog";
 import { won } from "./OrderLabels";
@@ -11,6 +12,7 @@ import { won } from "./OrderLabels";
 type SupplierList = Awaited<ReturnType<typeof listSuppliers>>;
 type SupplierFull = Awaited<ReturnType<typeof getSupplier>>;
 type SellerList = Awaited<ReturnType<typeof listSellers>>;
+type MissingList = Awaited<ReturnType<typeof listItemsWithoutCost>>;
 
 const TABS = [
   { key: "sellers", label: "직접 판매자" },
@@ -167,14 +169,15 @@ function SuppliersTab() {
       </div>
       <p className="fine">
         플랫폼이 상품을 사 와서 파는 업체입니다 (로그인 계정 없음). 쇼핑 상품 편집에서 &lsquo;플랫폼 매입 상품&rsquo;을 고르고 공급자·매입가를 넣으면, 고객이 받은 달에
-        매입가 × 수량이 이 공급자에게 줄 돈으로 잡히고 월 결산 때 공급자 정산서가 만들어집니다. 연락처·사업자번호·계좌 메모는 운영자만 보며, 열람 기록이 남습니다.
+        매입가 × 수량이 이 공급자에게 줄 돈으로 잡히고 월 결산 때 공급자 정산서가 만들어집니다. 매입 대금은 판매자와 같이 익월 {data?.payoutDueDay ?? "—"}일까지 지급합니다.
+        연락처·사업자번호·계좌 메모는 운영자만 보며, 열람 기록이 남습니다.
       </p>
       {ok && <p className="msg-ok" role="status">{ok}</p>}
       <ErrorBox error={err} />
       {data && (
         <p className="note">
           플랫폼 자체 재고 상품 {data.platformItems.ownStock}개 · 공급자·매입가가 없는 플랫폼 상품 {data.platformItems.withoutPurchaseInfo}개
-          {data.platformItems.withoutPurchaseInfo > 0 && <> (<Link href="/admin/content/shop-items">쇼핑 상품 목록</Link>에서 &lsquo;매입가 미입력&rsquo; 표시)</>}
+          {data.platformItems.withoutPurchaseInfo > 0 && <> (아래 &lsquo;매입가 일괄 입력&rsquo;에서 한 번에 넣을 수 있습니다)</>}
         </p>
       )}
       {!data ? (
@@ -187,7 +190,8 @@ function SuppliersTab() {
             <thead>
               <tr>
                 <th scope="col">업체명</th><th scope="col">상태</th><th scope="col">담당자·연락처</th><th scope="col">상품</th>
-                <th scope="col">{data.month} 매입 대금</th><th scope="col">미정산</th><th scope="col">관리</th>
+                <th scope="col">지난달 매입<div className="fine">{data.lastMonth}</div></th><th scope="col">이번 달 매입<div className="fine">{data.month}</div></th>
+                <th scope="col">미정산</th><th scope="col">관리</th>
               </tr>
             </thead>
             <tbody>
@@ -197,6 +201,7 @@ function SuppliersTab() {
                   <td className="nw"><span className={`bd ${s.active ? "approved" : "hidden"}`}>{s.active ? "거래 중" : "거래 중지"}</span></td>
                   <td className="fine">{[s.contactName, s.phoneMasked, s.emailMasked].filter(Boolean).join(" · ") || "—"}</td>
                   <td className="nw">{s.items}개<div className="fine">공개 {s.approvedItems}{s.itemsWithoutCost ? ` · 매입가 없음 ${s.itemsWithoutCost}` : ""}</div></td>
+                  <td className="money nw">{won(s.payableLastMonth)}</td>
                   <td className="money nw">{won(s.payableThisMonth)}</td>
                   <td className="money nw">{won(s.unsettled)}</td>
                   <td className="nw"><button className="mini sm" type="button" onClick={() => setEdit(s.id)}>보기·수정</button></td>
@@ -206,7 +211,16 @@ function SuppliersTab() {
           </table>
         </div>
       )}
-      <p className="fine">매입 대금 = 그 달에 고객이 받은 주문의 매입가 × 수량 − 반품(수령 후 반품으로 상품이 돌아온 건). 미정산 = 아직 월 결산 정산서에 들어가지 않은 금액.</p>
+      <p className="fine">
+        매입 = 그 달(한국 시간)에 고객이 받은 주문의 매입가 × 수량 − 반품(수령 후 반품으로 상품이 돌아온 건). 미정산 = 아직 월 결산 정산서에 들어가지 않은 금액.
+        지급 기한은 익월 {data?.payoutDueDay ?? "—"}일까지입니다.
+      </p>
+      <BulkCostPanel
+        onSaved={(n) => {
+          setOk(`매입가 ${n}건을 저장했습니다.`);
+          load();
+        }}
+      />
       <OrderDialog open={edit !== null} title={edit === "new" ? "새 상품 공급자" : "상품 공급자"} onClose={() => setEdit(null)}>
         {edit && (
           <SupplierForm
@@ -293,5 +307,149 @@ function SupplierForm({ id, onDone }: { id: string | null; onDone: (msg: string)
       <ErrorBox error={err} />
       <button className="mini pri" type="submit" disabled={busy || !f.name.trim()}>{busy ? "저장 중…" : id ? "저장" : "등록"}</button>
     </form>
+  );
+}
+
+interface BulkRow { source: "" | "SUPPLIER" | "OWN_STOCK"; supplierId: string; cost: string }
+const CAT_KO: Record<string, string> = { luxury: "명품", living: "생활용품", beauty: "화장품·건강보조식품", special: "SPECIAL OFFER" };
+const ITEM_STATUS_KO: Record<string, string> = { draft: "작성 중", pending: "승인 대기", approved: "공개", hidden: "숨김" };
+
+/**
+ * 매입가 일괄 입력 (owner decision 2026-12-10): platform items without 매입처·매입가. Only filled rows are sent; the
+ * server saves all or nothing (400 BULK_INVALID → per-row messages shown next to the rows).
+ */
+function BulkCostPanel({ onSaved }: { onSaved: (n: number) => void }) {
+  const [open, setOpen] = useState(false);
+  const [data, setData] = useState<MissingList | null>(null);
+  const [rows, setRows] = useState<Record<string, BulkRow>>({});
+  const [rowErr, setRowErr] = useState<Record<string, string>>({});
+  const [err, setErr] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    try {
+      setData(await api<MissingList>("/api/admin/shop-suppliers/purchase-costs"));
+      setRows({});
+      setRowErr({});
+      setErr(null);
+    } catch (e) {
+      setErr(e);
+    }
+  }, []);
+  useEffect(() => {
+    if (!open) return;
+    const h = setTimeout(load, 0);
+    return () => clearTimeout(h);
+  }, [open, load]);
+  const row = (id: string): BulkRow => rows[id] ?? { source: "", supplierId: "", cost: "" };
+  const set = (id: string, patch: Partial<BulkRow>) => setRows({ ...rows, [id]: { ...row(id), ...patch } });
+  const filled = data ? data.items.filter((i) => row(i.id).source || row(i.id).cost) : [];
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    if (!data) return;
+    setErr(null);
+    const local: Record<string, string> = {};
+    const payload = filled.map((i) => {
+      const r = row(i.id);
+      if (!r.source) local[i.id] = "매입처를 고르세요.";
+      else if (r.source === "SUPPLIER" && !r.supplierId) local[i.id] = "공급자를 고르세요.";
+      else if (!/^\d{1,13}$/.test(r.cost)) local[i.id] = "매입가를 0 이상의 정수(원)로 입력하세요.";
+      return { itemId: i.id, purchaseSource: r.source, shopSupplierId: r.source === "SUPPLIER" ? r.supplierId : null, unitCost: Number(r.cost), updatedAt: i.updatedAt };
+    });
+    setRowErr(local);
+    if (!payload.length) return setErr(new Error("입력한 행이 없습니다."));
+    if (Object.keys(local).length) return setErr(new Error("표시된 행을 고친 뒤 다시 저장하세요. (아무것도 저장하지 않았습니다)"));
+    setBusy(true);
+    try {
+      const r = await api<{ saved: number }>("/api/admin/shop-suppliers/purchase-costs", { method: "POST", json: { rows: payload } });
+      onSaved(r.saved);
+      await load();
+    } catch (e2) {
+      const det = e2 instanceof ApiErr ? (e2.details as { rows?: { itemId: string; message: string }[] } | undefined) : undefined;
+      if (det?.rows) setRowErr(Object.fromEntries(det.rows.map((x) => [x.itemId, x.message])));
+      setErr(e2);
+    }
+    setBusy(false);
+  }
+
+  return (
+    <section className="asec" aria-labelledby="sp-bulk">
+      <div className="row" style={{ alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <h3 id="sp-bulk" style={{ margin: 0 }}>매입가 일괄 입력 (&lsquo;매입가 미입력&rsquo; 플랫폼 상품)</h3>
+        <span style={{ flex: 1 }} />
+        <button className="mini" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "닫기" : "열기"}</button>
+      </div>
+      {open && (
+        <>
+          <p className="fine">
+            매입처(공급자 또는 플랫폼 자체 재고)와 1개당 매입가를 넣은 행만 저장합니다. 한 행이라도 문제가 있으면 아무것도 저장하지 않고 문제 행을 표시합니다.
+            이미 들어온 주문의 매입가는 바뀌지 않습니다 (주문 때 고정). 저장 기록이 남습니다.
+          </p>
+          <ErrorBox error={err} />
+          {!data ? (
+            !err && <p className="fine" role="status">불러오는 중…</p>
+          ) : data.items.length === 0 ? (
+            <p className="fine">매입가가 없는 플랫폼 상품이 없습니다.</p>
+          ) : (
+            <form onSubmit={save}>
+              <div className="tblwrap">
+                <table className="tbl">
+                  <thead>
+                    <tr><th scope="col">상품</th><th scope="col">판매가</th><th scope="col">매입처</th><th scope="col">매입가 (원, 1개당)</th><th scope="col">매출이익</th></tr>
+                  </thead>
+                  <tbody>
+                    {data.items.map((i) => {
+                      const r = row(i.id);
+                      const cost = /^\d{1,13}$/.test(r.cost) ? Number(r.cost) : null;
+                      const margin = cost === null ? null : i.price - cost;
+                      const label = i.title || i.id;
+                      return (
+                        <tr key={i.id}>
+                          <td>
+                            <Link className="rowlink" href={`/admin/content/shop-items/${i.id}`}>{label}</Link>
+                            <div className="fine">{CAT_KO[i.cat] ?? i.cat} · {ITEM_STATUS_KO[i.status] ?? i.status}</div>
+                            {rowErr[i.id] && <div className="missing" role="alert">{rowErr[i.id]}</div>}
+                          </td>
+                          <td className="money nw">{won(i.price)}</td>
+                          <td>
+                            <label>
+                              <span className="sr-only">{label} 매입처</span>
+                              <select
+                                value={r.source === "SUPPLIER" ? `S:${r.supplierId}` : r.source}
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  if (v.startsWith("S:")) set(i.id, { source: "SUPPLIER", supplierId: v.slice(2) });
+                                  else set(i.id, { source: v as BulkRow["source"], supplierId: "" });
+                                }}
+                              >
+                                <option value="">선택 안 함</option>
+                                <option value="OWN_STOCK">플랫폼 자체 재고 (공급자 없음)</option>
+                                {data.suppliers.filter((x) => x.active).map((x) => <option key={x.id} value={`S:${x.id}`}>{x.name}</option>)}
+                              </select>
+                            </label>
+                          </td>
+                          <td>
+                            <label>
+                              <span className="sr-only">{label} 매입가</span>
+                              <input inputMode="numeric" className="money" value={r.cost} onChange={(e) => set(i.id, { cost: e.target.value.replace(/[^0-9]/g, "") })} style={{ width: 120 }} />
+                            </label>
+                          </td>
+                          <td className="money nw" style={margin !== null && margin < 0 ? { color: "var(--errInk)" } : undefined}>
+                            {margin === null ? "—" : <>{won(margin)}{margin < 0 ? <div className="fine">역마진</div> : null}</>}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <div className="acts-row" style={{ marginTop: 8 }}>
+                <button className="mini pri" type="submit" disabled={busy || filled.length === 0}>{busy ? "저장 중…" : `입력한 ${filled.length}건 저장`}</button>
+              </div>
+            </form>
+          )}
+        </>
+      )}
+    </section>
   );
 }

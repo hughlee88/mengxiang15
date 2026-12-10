@@ -264,6 +264,11 @@ enum FeePropertyClass {
   OTHER
 }
 
+enum FeeRuleVersionStatus {
+  DRAFT
+  ACTIVE
+}
+
 enum FeeDealKind {
   SALE // 매매·교환
   LEASE // 임대차 등
@@ -1105,12 +1110,18 @@ model PartyType {
 /// Real-estate fee rules (HANDOFF 3.6 A). IMMUTABLE: a change creates a new version (copy-then-modify).
 /// The version in force at time T = highest effectiveFrom <= T (ties → highest version).
 model FeeRuleVersion {
-  id            String   @id @default(cuid())
-  version       Int      @unique
-  effectiveFrom DateTime @map("effective_from")
-  changedBy     String?  @map("changed_by")
+  id            String               @id @default(cuid())
+  version       Int                  @unique
+  /// DRAFT (owner decision 2026-12-10): never in force; effectiveFrom is null until an ADMIN activates it (the only
+  /// allowed update of a version row — DB trigger). ACTIVE: in force from effectiveFrom.
+  status        FeeRuleVersionStatus @default(ACTIVE)
+  /// null exactly while DRAFT (DB check)
+  effectiveFrom DateTime?            @map("effective_from")
+  changedBy     String?              @map("changed_by")
   reason        String
-  createdAt     DateTime @default(now()) @map("created_at")
+  createdAt     DateTime             @default(now()) @map("created_at")
+  activatedAt   DateTime?            @map("activated_at")
+  activatedBy   String?              @map("activated_by")
 
   /// 임대차 거래금액 = 보증금 + 월세 × rentMonthlyMultiplier; < rentFallbackThreshold 이면 월세 × rentFallbackMultiplier
   rentMonthlyMultiplier  Int     @map("rent_monthly_multiplier")

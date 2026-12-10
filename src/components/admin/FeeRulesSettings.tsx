@@ -15,7 +15,8 @@ import { CLASS_KO, DEAL_KO, RsTabs, SIDE_KO, bpToInput, digitsOnly, fmtKst, pars
 interface Bracket { id: string; propertyClass: string; dealKind: string; minAmount: number; maxAmount: number | null; rateBp: number; capAmount: number | null; negotiable: boolean; note: string | null }
 interface SplitRule { dealKind: string; payerSide: string; partyTypeId: string; ratioBp: number }
 interface Version {
-  id: string; version: number; effectiveFrom: string; changedBy: string | null; reason: string; createdAt: string;
+  id: string; version: number; status: "DRAFT" | "ACTIVE"; effectiveFrom: string | null; changedBy: string | null; reason: string; createdAt: string;
+  activatedAt: string | null;
   brackets: Bracket[];
   rentFormula: { monthlyMultiplier: number; fallbackMultiplier: number; fallbackThreshold: number; annualRentDivisor: number };
   officetelMaxAreaM2: number | null;
@@ -27,8 +28,8 @@ interface Version {
   saleRules: unknown;
   warnings: string[];
 }
-interface Header { id: string; version: number; effectiveFrom: string; changedBy: string | null; reason: string; createdAt: string }
-interface Overview { current: Version | null; versions: Header[]; partyTypes: PartyType[] }
+interface Header { id: string; version: number; status: "DRAFT" | "ACTIVE"; effectiveFrom: string | null; changedBy: string | null; reason: string; createdAt: string; activatedAt: string | null }
+interface Overview { current: Version | null; versions: Header[]; drafts: number[]; partyTypes: PartyType[] }
 
 const CLASSES = ["HOUSING", "OFFICETEL", "OTHER"] as const;
 const DEALS = ["LEASE", "SALE"] as const;
@@ -206,6 +207,13 @@ function RatesTab({ ov, reload }: { ov: Overview; reload: () => Promise<void> })
     <>
       <section className="asec" aria-labelledby="r-cur">
         <h2 id="r-cur">중개보수 요율표 <span className="lock">운영자만 수정 · 바꾸면 새 버전</span></h2>
+        {ov.drafts.length > 0 && (
+          <div className="rs-banner" role="note">
+            <b>검토 대기 초안</b>
+            <span>아직 적용되지 않은 규칙 초안이 있습니다. 내용을 확인(조례 원문 대조)한 뒤 &lsquo;이 초안 적용&rsquo;을 눌러야 계약에 쓰입니다.</span>
+            {ov.drafts.map((n) => <button key={n} className="mini pri" onClick={() => openVersion(n)}>초안 v{n} 보기·적용</button>)}
+          </div>
+        )}
         <VersionMeta v={cur} />
         {cur.warnings.map((w) => <div key={w} className="missing"><WarnText w={w} /></div>)}
         {ok && <p className="msg-ok" role="status">{ok}</p>}
@@ -225,9 +233,9 @@ function RatesTab({ ov, reload }: { ov: Overview; reload: () => Promise<void> })
             cur={cur}
             ov={ov}
             onCancel={() => setEditing(false)}
-            onSaved={async (n, w) => {
+            onSaved={async (n, w, dr) => {
               setEditing(false);
-              setOk(`버전 ${n}을 만들었습니다.${w.length ? ` 경고: ${warnsText(w)}` : ""}`);
+              setOk(`${dr ? `초안 v${n}을 만들었습니다 (아직 적용 전 — 버전 이력에서 확인 후 적용).` : `버전 ${n}을 만들었습니다.`}${w.length ? ` 경고: ${warnsText(w)}` : ""}`);
               await reload();
             }}
           />
@@ -243,8 +251,12 @@ function RatesTab({ ov, reload }: { ov: Overview; reload: () => Promise<void> })
             <tbody>
               {ov.versions.map((h) => (
                 <tr key={h.id}>
-                  <td>v{h.version}{h.version === cur.version ? <span className="bd approved" style={{ marginLeft: 4 }}>적용 중</span> : null}</td>
-                  <td className="nw">{fmtKst(h.effectiveFrom)}</td>
+                  <td>
+                    v{h.version}
+                    {h.version === cur.version ? <span className="bd approved" style={{ marginLeft: 4 }}>적용 중</span> : null}
+                    {h.status === "DRAFT" ? <span className="bd pending" style={{ marginLeft: 4 }}>초안</span> : null}
+                  </td>
+                  <td className="nw">{h.status === "DRAFT" ? "적용 전" : fmtKst(h.effectiveFrom)}</td>
                   <td className="nw">{fmtKst(h.createdAt)}</td>
                   <td>{h.reason}</td>
                   <td><button className="mini sm" onClick={() => openVersion(h.version)} aria-label={`버전 ${h.version} 내용 보기`}>보기</button></td>
@@ -260,7 +272,18 @@ function RatesTab({ ov, reload }: { ov: Overview; reload: () => Promise<void> })
               <h3 style={{ margin: 0 }}>버전 {view.version} 내용</h3>
               <button className="mini" onClick={() => setView(null)}>닫기</button>
             </div>
-            <p className="fine">적용 시작 {fmtKst(view.effectiveFrom)} · 사유: {view.reason}</p>
+            <p className="fine">{view.status === "DRAFT" ? "초안 (적용 전)" : `적용 시작 ${fmtKst(view.effectiveFrom)}`} · 사유: {view.reason}</p>
+            {view.status === "DRAFT" && (
+              <DraftReview
+                draft={view}
+                cur={cur}
+                onActivated={async (n, w) => {
+                  setView(null);
+                  setOk(`초안 v${n}을 적용했습니다.${w.length ? ` 경고: ${warnsText(w)}` : ""}`);
+                  await reload();
+                }}
+              />
+            )}
             <BracketTables v={view} />
             <h3>환산식 · 끝수 처리</h3>
             <FormulaView v={view} ov={ov} />
@@ -273,7 +296,7 @@ function RatesTab({ ov, reload }: { ov: Overview; reload: () => Promise<void> })
   );
 }
 
-function RatesEditor({ cur, ov, onCancel, onSaved }: { cur: Version; ov: Overview; onCancel: () => void; onSaved: (version: number, warnings: string[]) => void }) {
+function RatesEditor({ cur, ov, onCancel, onSaved }: { cur: Version; ov: Overview; onCancel: () => void; onSaved: (version: number, warnings: string[], draft: boolean) => void }) {
   const initial = useMemo(() => {
     const m: Record<string, EditBracket[]> = {};
     for (const d of DEALS) for (const c of CLASSES) m[`${c}|${d}`] = cur.brackets.filter((b) => b.propertyClass === c && b.dealKind === d).map(toEdit);
@@ -292,6 +315,7 @@ function RatesEditor({ cur, ov, onCancel, onSaved }: { cur: Version; ov: Overvie
   const [note, setNote] = useState(cur.note ?? "");
   const [reason, setReason] = useState("");
   const [eff, setEff] = useState("");
+  const [draft, setDraft] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
 
@@ -335,13 +359,13 @@ function RatesEditor({ cur, ov, onCancel, onSaved }: { cur: Version; ov: Overvie
       if (areaNum !== cur.officetelMaxAreaM2) changes.officetelMaxAreaM2 = areaNum;
       if ((note.trim() || null) !== (cur.note ?? null)) changes.note = note.trim() || null;
       if (!Object.keys(changes).length) throw new Error("바뀐 내용이 없습니다.");
-      const effectiveFrom = effectiveIso(eff);
+      const effectiveFrom = draft ? undefined : effectiveIso(eff);
       setBusy(true);
       const r = await api<{ version: number; warnings: string[] }>("/api/admin/fee-rules/derive", {
         method: "POST",
-        json: { from: cur.version, reason: reason.trim(), ...(effectiveFrom ? { effectiveFrom } : {}), changes },
+        json: { from: cur.version, reason: reason.trim(), ...(effectiveFrom ? { effectiveFrom } : {}), ...(draft ? { draft: true } : {}), changes },
       });
-      onSaved(r.version, r.warnings ?? []);
+      onSaved(r.version, r.warnings ?? [], draft);
     } catch (e) {
       setErr(e);
     }
@@ -405,21 +429,85 @@ function RatesEditor({ cur, ov, onCancel, onSaved }: { cur: Version; ov: Overvie
         <label>오피스텔 주거용 면적 기준 (㎡ · 비우면 없음)<input inputMode="numeric" value={area} onChange={(e) => setArea(digitsOnly(e.target.value))} /></label>
       </div>
       <label style={{ marginTop: 8 }}>메모<textarea rows={2} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} /></label>
-      <ChangeFooter reason={reason} setReason={setReason} eff={eff} setEff={setEff} busy={busy} onSave={save} onCancel={onCancel} />
+      <ChangeFooter reason={reason} setReason={setReason} eff={eff} setEff={setEff} busy={busy} onSave={save} onCancel={onCancel} draft={draft} setDraft={setDraft} />
       <ErrorBox error={err} />
     </div>
   );
 }
 
-function ChangeFooter({ reason, setReason, eff, setEff, busy, onSave, onCancel }: { reason: string; setReason: (s: string) => void; eff: string; setEff: (s: string) => void; busy: boolean; onSave: () => void; onCancel: () => void }) {
+/** what a draft changes compared with the version in force (bracket groups, split groups, other settings) */
+function draftDiff(d: Version, cur: Version): string[] {
+  const out: string[] = [];
+  const key = (b: Bracket) => JSON.stringify([b.minAmount, b.maxAmount, b.rateBp, b.capAmount, b.negotiable]);
+  for (const dk of DEALS)
+    for (const c of CLASSES) {
+      const a = d.brackets.filter((b) => b.propertyClass === c && b.dealKind === dk).map(key).join();
+      const b = cur.brackets.filter((x) => x.propertyClass === c && x.dealKind === dk).map(key).join();
+      if (a !== b) out.push(`요율표 ${CLASS_KO[c]} · ${DEAL_KO[dk]}`);
+    }
+  for (const g of GROUPS) {
+    const f = (v: Version) => JSON.stringify(v.splits.filter((s) => s.dealKind === g.dealKind && s.payerSide === g.payerSide).map((s) => [s.partyTypeId, s.ratioBp]));
+    if (f(d) !== f(cur)) out.push(`배분 규칙 ${g.dealKind === "LEASE" ? "임대" : "매매"} · ${SIDE_KO[g.payerSide]}`);
+  }
+  if (JSON.stringify(d.rentFormula) !== JSON.stringify(cur.rentFormula)) out.push("임대차 환산식");
+  if (JSON.stringify(d.rounding) !== JSON.stringify(cur.rounding)) out.push("끝수 처리");
+  if (d.remainderPartyTypeId !== cur.remainderPartyTypeId) out.push("나머지 귀속 당사자");
+  if (d.unresolvedShareTo !== cur.unresolvedShareTo) out.push("받을 계정이 없는 몫");
+  if (d.officetelMaxAreaM2 !== cur.officetelMaxAreaM2) out.push("오피스텔 주거용 면적 기준");
+  return out;
+}
+
+/** 초안 검토·적용 (owner decision 2026-12-10): POST /api/admin/fee-rules/:version/activate */
+function DraftReview({ draft, cur, onActivated }: { draft: Version; cur: Version; onActivated: (version: number, warnings: string[]) => void }) {
+  const [reason, setReason] = useState("");
+  const [eff, setEff] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<unknown>(null);
+  const diff = draftDiff(draft, cur);
+  async function activate() {
+    setErr(null);
+    try {
+      if (!reason.trim()) throw new Error("적용 사유를 입력하세요 (예: 제주 조례 원문 대조 완료).");
+      const effectiveFrom = effectiveIso(eff);
+      setBusy(true);
+      const r = await api<{ version: number; warnings: string[] }>(`/api/admin/fee-rules/${draft.version}/activate`, {
+        method: "POST",
+        json: { reason: reason.trim(), ...(effectiveFrom ? { effectiveFrom } : {}) },
+      });
+      onActivated(r.version, r.warnings ?? []);
+    } catch (e) {
+      setErr(e);
+    }
+    setBusy(false);
+  }
+  return (
+    <div className="rs-banner" role="group" aria-label={`초안 v${draft.version} 검토·적용`} style={{ display: "grid", gap: 8 }}>
+      <b>초안 v{draft.version} — 아직 적용되지 않았습니다</b>
+      {draft.note && <span className="pre">메모: {draft.note}</span>}
+      <span>지금 적용 중인 v{cur.version}과 다른 곳: {diff.length ? diff.join(", ") : "없음"}</span>
+      <div className="grid2">
+        <label>적용 사유 *<input maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="예: 제주 조례 원문 대조 완료" aria-required="true" /></label>
+        <label>적용 시작 일시 (선택)<input type="datetime-local" value={eff} onChange={(e) => setEff(e.target.value)} /><span className="fine">비우면 바로 적용. 과거로는 지정할 수 없습니다. 이미 확인된 계약은 바뀌지 않습니다.</span></label>
+      </div>
+      <div className="acts-row"><button className="mini pri" disabled={busy} onClick={activate}>{busy ? "적용 중…" : "이 초안 적용"}</button></div>
+      <ErrorBox error={err} />
+    </div>
+  );
+}
+
+function ChangeFooter({ reason, setReason, eff, setEff, busy, onSave, onCancel, draft, setDraft }: { reason: string; setReason: (s: string) => void; eff: string; setEff: (s: string) => void; busy: boolean; onSave: () => void; onCancel: () => void; draft: boolean; setDraft: (b: boolean) => void }) {
   return (
     <>
       <div className="grid2" style={{ marginTop: 10 }}>
         <label>변경 사유 *<input maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="예: 제주도 조례 개정 반영" aria-required="true" /></label>
-        <label>적용 시작 일시 (선택)<input type="datetime-local" value={eff} onChange={(e) => setEff(e.target.value)} /><span className="fine">비우면 저장 즉시 적용. 과거로는 지정할 수 없습니다.</span></label>
+        {!draft && <label>적용 시작 일시 (선택)<input type="datetime-local" value={eff} onChange={(e) => setEff(e.target.value)} /><span className="fine">비우면 저장 즉시 적용. 과거로는 지정할 수 없습니다.</span></label>}
       </div>
+      <label className="chkrow" style={{ marginTop: 8 }}>
+        <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} />
+        <span>초안으로 저장 (바로 적용하지 않음 — 나중에 &lsquo;버전 이력&rsquo;에서 확인 후 적용)</span>
+      </label>
       <div className="acts-row" style={{ marginTop: 10 }}>
-        <button className="mini pri" disabled={busy} onClick={onSave}>{busy ? "저장 중…" : "새 버전으로 저장"}</button>
+        <button className="mini pri" disabled={busy} onClick={onSave}>{busy ? "저장 중…" : draft ? "초안으로 저장" : "새 버전으로 저장"}</button>
         <button className="mini" disabled={busy} onClick={onCancel}>취소</button>
       </div>
     </>
@@ -477,9 +565,9 @@ function SplitsTab({ ov, reload }: { ov: Overview; reload: () => Promise<void> }
           cur={cur}
           ov={ov}
           onCancel={() => setEditing(false)}
-          onSaved={async (n, w) => {
+          onSaved={async (n, w, dr) => {
             setEditing(false);
-            setOk(`버전 ${n}을 만들었습니다.${w.length ? ` 경고: ${warnsText(w)}` : ""}`);
+            setOk(`${dr ? `초안 v${n}을 만들었습니다 (아직 적용 전 — 버전 이력에서 확인 후 적용).` : `버전 ${n}을 만들었습니다.`}${w.length ? ` 경고: ${warnsText(w)}` : ""}`);
             await reload();
           }}
         />
@@ -488,7 +576,7 @@ function SplitsTab({ ov, reload }: { ov: Overview; reload: () => Promise<void> }
   );
 }
 
-function SplitsEditor({ cur, ov, onCancel, onSaved }: { cur: Version; ov: Overview; onCancel: () => void; onSaved: (version: number, warnings: string[]) => void }) {
+function SplitsEditor({ cur, ov, onCancel, onSaved }: { cur: Version; ov: Overview; onCancel: () => void; onSaved: (version: number, warnings: string[], draft: boolean) => void }) {
   const initial = useMemo(() => {
     const m: Record<string, EditSplit[]> = {};
     for (const g of GROUPS) m[`${g.dealKind}|${g.payerSide}`] = cur.splits.filter((s) => s.dealKind === g.dealKind && s.payerSide === g.payerSide).map((s) => ({ partyTypeId: s.partyTypeId, pct: bpToInput(s.ratioBp) }));
@@ -497,6 +585,7 @@ function SplitsEditor({ cur, ov, onCancel, onSaved }: { cur: Version; ov: Overvi
   const [groups, setGroups] = useState(initial);
   const [reason, setReason] = useState("");
   const [eff, setEff] = useState("");
+  const [draft, setDraft] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
   const parties = ov.partyTypes.filter((p) => p.active && p.resolver !== "PRODUCT_SUPPLIER");
@@ -523,13 +612,13 @@ function SplitsEditor({ cur, ov, onCancel, onSaved }: { cur: Version; ov: Overvi
         if (rows.length && sum !== 10000) throw new Error(`${label}: 합계가 ${pctBp(sum)}입니다. 100%가 되어야 저장됩니다.`);
         return { dealKind, payerSide, rows };
       });
-      const effectiveFrom = effectiveIso(eff);
+      const effectiveFrom = draft ? undefined : effectiveIso(eff);
       setBusy(true);
       const r = await api<{ version: number; warnings: string[] }>("/api/admin/fee-rules/derive", {
         method: "POST",
-        json: { from: cur.version, reason: reason.trim(), ...(effectiveFrom ? { effectiveFrom } : {}), changes: { splitGroups } },
+        json: { from: cur.version, reason: reason.trim(), ...(effectiveFrom ? { effectiveFrom } : {}), ...(draft ? { draft: true } : {}), changes: { splitGroups } },
       });
-      onSaved(r.version, r.warnings ?? []);
+      onSaved(r.version, r.warnings ?? [], draft);
     } catch (e) {
       setErr(e);
     }
@@ -575,7 +664,7 @@ function SplitsEditor({ cur, ov, onCancel, onSaved }: { cur: Version; ov: Overvi
           );
         })}
       </div>
-      <ChangeFooter reason={reason} setReason={setReason} eff={eff} setEff={setEff} busy={busy} onSave={save} onCancel={onCancel} />
+      <ChangeFooter reason={reason} setReason={setReason} eff={eff} setEff={setEff} busy={busy} onSave={save} onCancel={onCancel} draft={draft} setDraft={setDraft} />
       <ErrorBox error={err} />
       <p className="fine">저장하면 새 규칙 버전이 생깁니다. 이미 확인된 계약 중 &lsquo;규칙 미설정&rsquo;인 건은 정산 화면에서 &lsquo;현재 규칙 적용&rsquo;을 눌러야 반영됩니다.</p>
     </div>

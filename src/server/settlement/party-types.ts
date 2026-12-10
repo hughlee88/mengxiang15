@@ -40,7 +40,7 @@ export async function createPartyType(db: Db, body: unknown, actor: Actor, ip?: 
 /** Where a party type is referenced by the CURRENT rules (used for warnings on deactivation). */
 async function currentUsage(db: DbLike, id: string) {
   const now = new Date();
-  const current = await db.feeRuleVersion.findFirst({ where: { effectiveFrom: { lte: now } }, orderBy: [{ effectiveFrom: "desc" }, { version: "desc" }], include: { splitRules: true } });
+  const current = await db.feeRuleVersion.findFirst({ where: { status: "ACTIVE", effectiveFrom: { lte: now } }, orderBy: [{ effectiveFrom: "desc" }, { version: "desc" }], include: { splitRules: true } });
   const inFeeRules = !!current && (current.remainderPartyTypeId === id || current.splitRules.some((s) => s.partyTypeId === id));
   return { inFeeRules };
 }
