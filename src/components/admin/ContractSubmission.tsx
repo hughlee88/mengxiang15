@@ -664,7 +664,7 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
         <MoneyInput id="c-adfee" label="광고료 (부가세 별도, 원)" value={adFee} onChange={setAdFee} required />
         <div className="rs-sub" aria-live="polite" style={{ margin: 0 }}>
           {adFeeNum > 0 ? (
-            <dl className="rs-kv" style={{ margin: 0 }}>
+            <dl className="rs-kv" style={{ margin: 0, whiteSpace: "nowrap" }}>
               <dt>광고료</dt><dd className="money">{won(adFeeNum)}</dd>
               <dt>부가세{view.adFeeConfig ? ` (${pctBp(view.adFeeConfig.vatBp)})` : ""}</dt><dd className="money">{won(adVat)}</dd>
               <dt>보낼 합계</dt><dd className="money"><b>{won(adFeeNum + adVat)}</b></dd>
@@ -674,7 +674,7 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
           )}
         </div>
       </div>
-      <p className="fine">운영자가 계약을 확인한 뒤 합계(광고료 + 부가세)를 플랫폼 계좌로 보내 주세요. 부가세는 확인 시점 세율로 확정됩니다.</p>
+      <p className="fine">운영자가 계약을 확인한 뒤 합계(광고료 + 부가세)를 플랫폼 계좌로 보내 주세요(계좌 정보는 운영자에게 위챗·전화로 확인, 송금할 때 통장 표시에 물건 번호 R-… 적기). 부가세는 확인 시점 세율로 확정됩니다.</p>
 
       <label htmlFor="c-note" style={{ marginTop: 10 }}>메모 (선택)<textarea id="c-note" rows={3} maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} /></label>
 

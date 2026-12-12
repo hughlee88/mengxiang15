@@ -142,7 +142,7 @@ function BrokerAdFees() {
     <>
       <section className="asec" aria-labelledby="ad-h">
         <h2 id="ad-h">우리 사무소 광고료</h2>
-        <p className="fine" style={{ marginTop: 0 }}>계약마다 플랫폼에 내는 광고료입니다. 운영자가 계약을 확인하면 합계(광고료 + 부가세)를 플랫폼 계좌로 보내 주세요.</p>
+        <p className="fine" style={{ marginTop: 0 }}>계약마다 플랫폼에 내는 광고료입니다. 운영자가 계약을 확인하면 합계(광고료 + 부가세)를 플랫폼 계좌로 보내 주세요(계좌 정보는 운영자에게 위챗·전화로 확인, 송금할 때 통장 표시에 물건 번호 R-… 적기).</p>
         <PeriodPicker value={p} onChange={setP} />
         <ErrorBox error={err} />
         {d && (

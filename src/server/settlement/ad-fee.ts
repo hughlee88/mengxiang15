@@ -380,7 +380,7 @@ export async function brokerAdFees(db: Db, actor: Actor, q: { from?: string; to?
       awaiting: sum((i) => i.status === "AWAITING"),
       received: sum((i) => i.status === "RECEIVED"),
     },
-    note: "광고료는 부가세 별도이며, 운영자가 계약을 확인한 뒤 안내받은 계좌로 합계(광고료 + 부가세)를 보내 주세요. 기준일: 입금 확인일, 입금 전에는 계약일.",
+    note: "광고료는 부가세 별도이며, 운영자가 계약을 확인한 뒤 합계(광고료 + 부가세)를 운영자가 알려 준 계좌로 보내 주세요(송금할 때 통장 표시에 물건 번호). 기준일: 입금 확인일, 입금 전에는 계약일.",
   };
 }
 
