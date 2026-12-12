@@ -39,3 +39,11 @@ export const IconClock = () => (
 export const IconVerified = () => (
   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8l2.3 1.7 2.8-.2.9 2.7 2.3 1.6-.9 2.7.9 2.7-2.3 1.6-.9 2.7-2.8-.2L12 21.2l-2.3-1.7-2.8.2-.9-2.7-2.3-1.6.9-2.7-.9-2.7L6 7.4l.9-2.7 2.8.2z" /><path d="M8.5 12.2l2.4 2.3 4.6-4.8" /></svg>
 );
+
+/* 添加到桌面: phone with a plus · iOS share symbol (square + up arrow), shown next to the Safari step */
+export const IconAddHome = () => (
+  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.5" /><path d="M12 9v6M9 12h6" /></svg>
+);
+export const IconShareIOS = () => (
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 9H6.5A1.5 1.5 0 0 0 5 10.5v9A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5v-9A1.5 1.5 0 0 0 17.5 9H16M12 14V3M8.5 6.5 12 3l3.5 3.5" /></svg>
+);

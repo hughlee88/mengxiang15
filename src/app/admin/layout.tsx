@@ -14,6 +14,9 @@ export default function AdminRootLayout({ children }: LayoutProps<"/admin">) {
   return (
     <html lang="ko">
       <body className="adm">
+        {/* the customer manifest (src/app/manifest.ts) is linked on every page; staff screens are not the home-screen
+            app, so Chrome's own install mini-infobar is suppressed here */}
+        <script dangerouslySetInnerHTML={{ __html: "addEventListener('beforeinstallprompt',function(e){e.preventDefault()})" }} />
         <div className="app">{children}</div>
         <Suspense fallback={null}>
           <TrialBanner text={t("ko", "trial.banner")} />

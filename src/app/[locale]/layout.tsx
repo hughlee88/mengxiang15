@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { HTML_LANG, LOCALES, isLocale, t } from "@/i18n";
 import { PageViewBeacon } from "@/components/customer/PageViewBeacon";
 import { TrialBanner } from "@/components/shared/TrialBanner";
+import { BIP_CAPTURE } from "@/lib/install-env";
 import "../globals.css";
 
 export function generateStaticParams() {
@@ -18,6 +19,17 @@ export async function generateMetadata({ params }: LayoutProps<"/[locale]">): Pr
     description: t(locale, "app.metaDesc"),
     robots: { index: false },
     alternates: { languages: Object.fromEntries(LOCALES.map((l) => [l, `/${l}`])) },
+    // home-screen shortcut (src/app/manifest.ts is linked automatically): iOS reads these instead of the manifest
+    icons: {
+      icon: [
+        { url: "/icons/favicon-32.png", sizes: "32x32", type: "image/png" },
+        { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+      ],
+      apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+    },
+    appleWebApp: { capable: true, title: t(locale, "app.name"), statusBarStyle: "default" },
+    // Next emits the standard mobile-web-app-capable; older iOS Safari only knows the apple- prefixed one
+    other: { "apple-mobile-web-app-capable": "yes" },
   };
 }
 
@@ -37,6 +49,7 @@ export default async function CustomerRootLayout({ children, params }: LayoutPro
   return (
     <html lang={HTML_LANG[locale]}>
       <body>
+        <script dangerouslySetInnerHTML={{ __html: BIP_CAPTURE }} />
         <a className="skip" href="#main">{t(locale, "app.skipToContent")}</a>
         <div className="app">{children}</div>
         <Suspense fallback={null}>

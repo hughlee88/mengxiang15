@@ -71,6 +71,24 @@ a{color:inherit}
 .chips .pill[aria-current=true]{background:none;color:#fff;font-weight:700}
 .chips .pill[aria-current=true]::before{background:linear-gradient(135deg,#2f8f6c,#1d6650);border-color:transparent;box-shadow:0 2px 3px rgba(29,102,80,.30),0 4px 8px rgba(29,102,80,.38)}
 .note{margin:6px 12px 8px;padding:8px 10px;border-radius:8px;background:var(--card);font-size:var(--fs-cap);line-height:1.5;color:var(--soft)}
+/* 添加到桌面 (AddToHomeButton): small right-aligned pill under the note; 44px tap target around a 30px pill.
+   Hidden by CSS already before hydration on desktop (fine pointer + hover) and when opened from the home screen. */
+.a2hs-row{display:flex;justify-content:flex-end;margin:-6px 6px 2px}
+.a2hs{display:inline-flex;align-items:center;min-height:44px;padding:0 6px;border:0;background:none;color:var(--brand);font-size:var(--fs-cap);font-weight:700}
+.a2hs>span{display:inline-flex;align-items:center;gap:4px;height:30px;padding:0 11px 0 8px;border:1px solid var(--line);border-radius:15px;background:var(--bg);white-space:nowrap}
+.a2hs svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.8;flex:none}
+@media (hover:hover) and (pointer:fine){.a2hs-row{display:none}}
+@media (display-mode:standalone),(display-mode:fullscreen),(display-mode:minimal-ui){.a2hs-row{display:none}}
+.a2hs-sh{border-bottom:0}
+.a2hs-lead{margin-top:0!important;font-size:var(--fs-body)}
+.a2hs-steps{margin:12px 0;padding:0;list-style:none;counter-reset:a2hs;display:grid;gap:10px;font-size:var(--fs-body);line-height:1.55}
+.a2hs-steps li{counter-increment:a2hs;display:flex;align-items:flex-start;gap:10px}
+.a2hs-steps li::before{content:counter(a2hs);flex:none;width:24px;height:24px;border-radius:50%;background:var(--brand);color:var(--bg);display:grid;place-items:center;font-size:.75rem;font-weight:700;margin-top:1px}
+.a2hs-steps li>span:first-of-type{flex:1}
+.a2hs-ic{flex:none;width:32px;height:32px;border-radius:8px;background:var(--card);display:grid;place-items:center;color:#0a84ff}
+.a2hs-ic svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.8}
+.a2hs-act{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:14px}
+.a2hs-act .a2hs-ok{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:700}
 .warn{margin:8px 14px;padding:10px 12px;border-radius:10px;background:var(--warn);color:var(--warnInk);font-size:13px}
 /* feed post: header line · edge-to-edge 4:5 media · actions · price / title / tags */
 .post{padding-bottom:18px;margin-bottom:14px;border-bottom:1px solid var(--line)}
