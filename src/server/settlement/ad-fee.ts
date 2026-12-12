@@ -10,10 +10,14 @@
  * brokerage fees stay as `reference` rows without splits. The split values in force at confirmation are frozen in
  * contracts.fee_inputs.adFee (immutable).
  *
- * Payability: ADMIN records the ad fee as received (date, amount = ad fee + VAT, method, reference). AD_FEE shares are
- * payable from then on; their settlement month = month of the receipt date (a KST calendar date). Undo is allowed only
- * while no AD_FEE share of the contract is in a payout (also a DB trigger). Legacy contracts (no ad fee) keep their
- * splits and the payment-completion basis.
+ * Payments (owner decision 2026-12-12, partial payments): ADMIN records each payment the office makes as one row of
+ * ad_fee_receipts (KST date, amount > 0, method, reference). Σ amounts never exceeds the total due = ad fee + VAT (VAT
+ * frozen at confirm) — service + DB trigger. Payment status: 입금 대기 (0) / 일부 입금 / 입금 완료 (Σ = total). DB triggers
+ * keep contract_submissions.ad_fee_paid_amount and ad_fee_paid_in_full_on (= date of the receipt that completed the
+ * total, i.e. the latest receipt date once fully paid). AD_FEE shares are payable only once fully paid; settlement month
+ * = month of ad_fee_paid_in_full_on. Any single receipt may be deleted (undo, with a reason, audited) while no AD_FEE
+ * share of the contract is in a payout (service + DB trigger). Legacy contracts (no ad fee) keep their splits and the
+ * payment-completion basis. The single-receipt columns (ad_fee_received_*) are legacy and no longer used.
  */
 import { z } from "zod";
 import { BP_SCALE, BP_SCALE_BIG, moneyToApi } from "@/lib/money";
@@ -29,7 +33,8 @@ import { getSetting, getSettingRow } from "../settings";
 import { accountNames } from "./contract-settlement";
 import { splitFee, type FeeShare, type PayeeAccount } from "./engine";
 import { getFeeRuleVersionAt } from "./fee-rules";
-import { kstMonthOf } from "./months";
+import { csvDocument } from "../csv";
+import { assertMonth, kstMonthOf, kstMonthRange } from "./months";
 import { applyRounding, type RoundingRule } from "./rounding";
 
 type DbLike = Db | Tx;
@@ -134,16 +139,19 @@ export function adFeeLines(x: { amount: bigint; vatBp: number; vatAmount: bigint
 
 const ymd = (d: Date) => d.toISOString().slice(0, 10);
 
-/** Settlement basis of a share: ad fee receipt date (AD_FEE) / payment completion (legacy). null = not yet. */
-export function shareBasisAt(side: FeeSide | string, sub: { paymentCompletedAt: Date | null; adFeeReceivedOn?: Date | null } | null | undefined): Date | null {
+/** settlement basis facts of a submission: ad fee fully paid on (KST date) / payment completion (legacy) */
+export type BasisFacts = { paymentCompletedAt: Date | null; adFeePaidInFullOn?: Date | null };
+
+/** Settlement basis of a share: ad fee fully paid on (AD_FEE) / payment completion (legacy). null = not yet. */
+export function shareBasisAt(side: FeeSide | string, sub: BasisFacts | null | undefined): Date | null {
   if (!sub) return null;
-  return side === FeeSide.AD_FEE ? (sub.adFeeReceivedOn ?? null) : sub.paymentCompletedAt;
+  return side === FeeSide.AD_FEE ? (sub.adFeePaidInFullOn ?? null) : sub.paymentCompletedAt;
 }
 
-/** Settlement month (YYYY-MM) of a share; null while not payable. AD_FEE: month of the receipt date (already a KST date). */
-export function shareSettleMonth(side: FeeSide | string, sub: { paymentCompletedAt: Date | null; adFeeReceivedOn?: Date | null } | null | undefined): string | null {
+/** Settlement month (YYYY-MM) of a share; null while not payable. AD_FEE: month of the full-payment date (already a KST date). */
+export function shareSettleMonth(side: FeeSide | string, sub: BasisFacts | null | undefined): string | null {
   if (!sub) return null;
-  if (side === FeeSide.AD_FEE) return sub.adFeeReceivedOn ? ymd(sub.adFeeReceivedOn).slice(0, 7) : null;
+  if (side === FeeSide.AD_FEE) return sub.adFeePaidInFullOn ? ymd(sub.adFeePaidInFullOn).slice(0, 7) : null;
   return sub.paymentCompletedAt ? kstMonthOf(sub.paymentCompletedAt) : null;
 }
 
@@ -153,7 +161,7 @@ export function kstDateRange(start: Date, end: Date): { gte: Date; lt: Date } {
   return { gte: new Date(start.getTime() + H9), lt: new Date(end.getTime() + H9) };
 }
 
-// ───────────────────────────── receipt (ADMIN) ─────────────────────────────
+// ───────────────────────────── payments (ADMIN) ─────────────────────────────
 
 const zYmd = z.iso.date();
 const zWonPos = z.union([z.number(), z.string()]).transform((v, ctx) => {
@@ -167,7 +175,9 @@ const zWonPos = z.union([z.number(), z.string()]).transform((v, ctx) => {
 export const adFeeReceiptSchema = z
   .object({ receivedOn: zYmd, amount: zWonPos, method: z.enum(["TRANSFER", "CASH", "OTHER"]), reference: z.string().trim().max(200).optional() })
   .strict();
-export const adFeeReceiptUndoSchema = z.object({ reason: z.string().trim().min(1, "취소 사유를 입력하세요.").max(300) }).strict();
+export const adFeeReceiptUndoSchema = z
+  .object({ receiptId: z.string().trim().min(1).max(60), reason: z.string().trim().min(1, "취소 사유를 입력하세요.").max(300) })
+  .strict();
 
 const kstYmd = (now: Date) => new Date(now.getTime() + 9 * 3_600_000).toISOString().slice(0, 10);
 
@@ -184,76 +194,126 @@ async function adFeeRow(db: DbLike, contractId: string | null) {
   return db.brokerageFee.findUnique({ where: { contractId_side: { contractId, side: FeeSide.AD_FEE } }, select: { id: true, feeAmount: true, brokerVatAmount: true } });
 }
 
-/** amount the broker owes: ad fee + VAT (from the confirmed AD_FEE row) */
+/** amount the office owes: ad fee + VAT (from the confirmed AD_FEE row) */
 export const adFeeDue = (f: { feeAmount: bigint; brokerVatAmount: bigint | null }) => f.feeAmount + (f.brokerVatAmount ?? ZERO);
 
-export function serializeAdFeeReceipt(s: { adFeeReceivedOn: Date | null; adFeeReceivedAmount: bigint | null; adFeeReceivedMethod: string | null; adFeeReceivedRef: string | null; adFeeReceivedBy: string | null; adFeeReceivedAt: Date | null }) {
-  if (!s.adFeeReceivedOn) return null;
+/** 입금 대기 / 일부 입금 / 입금 완료 */
+export type AdFeePaymentStatus = "AWAITING" | "PARTIAL" | "PAID";
+export const adFeePaymentStatus = (paid: bigint, total: bigint): AdFeePaymentStatus => (paid <= ZERO ? "AWAITING" : paid >= total ? "PAID" : "PARTIAL");
+
+/** prisma include for serializeAdFeePayment: the receipts + the confirmed AD_FEE row (ad fee + VAT) */
+export const adFeePaymentInclude = {
+  adFeeReceipts: { orderBy: [{ receivedOn: "asc" }, { recordedAt: "asc" }, { id: "asc" }] },
+  contract: { select: { fees: { where: { side: FeeSide.AD_FEE }, select: { feeAmount: true, brokerVatAmount: true } } } },
+} satisfies Prisma.ContractSubmissionInclude;
+
+type ReceiptRow = { id: string; receivedOn: Date; amount: bigint; method: string; reference: string | null; recordedBy: string; recordedAt: Date };
+export type PaymentSource = {
+  status: string; adFeeAmount: bigint | null; adFeePaidAmount: bigint; adFeePaidInFullOn: Date | null;
+  adFeeReceipts?: ReceiptRow[]; contract?: { fees: { feeAmount: bigint; brokerVatAmount: bigint | null }[] } | null;
+};
+
+export const serializeReceipt = (r: ReceiptRow) => ({
+  id: r.id, receivedOn: ymd(r.receivedOn), amount: moneyToApi(r.amount), method: r.method, reference: r.reference, recordedBy: r.recordedBy, recordedAt: r.recordedAt.toISOString(),
+});
+
+/**
+ * Payment state of a CONFIRMED ad-fee submission (null otherwise): total due (ad fee + VAT), paid so far, remaining,
+ * status, full-payment date + settlement month, and the receipts (when loaded with adFeePaymentInclude).
+ */
+export function serializeAdFeePayment(s: PaymentSource) {
+  const fee = s.contract?.fees[0];
+  if (s.status !== "CONFIRMED" || s.adFeeAmount === null || !fee) return null;
+  const total = adFeeDue(fee);
+  const paid = s.adFeePaidAmount;
   return {
-    receivedOn: ymd(s.adFeeReceivedOn), amount: moneyToApi(s.adFeeReceivedAmount), method: s.adFeeReceivedMethod, reference: s.adFeeReceivedRef,
-    recordedBy: s.adFeeReceivedBy, recordedAt: s.adFeeReceivedAt?.toISOString() ?? null, settleMonth: ymd(s.adFeeReceivedOn).slice(0, 7),
+    status: adFeePaymentStatus(paid, total),
+    total: moneyToApi(total), paid: moneyToApi(paid), remaining: moneyToApi(total - paid),
+    /** date of the receipt that completed the total (KST) — null while not fully paid */
+    paidInFullOn: s.adFeePaidInFullOn ? ymd(s.adFeePaidInFullOn) : null,
+    /** settlement month of the QR store / interpreter shares = month of paidInFullOn */
+    settleMonth: s.adFeePaidInFullOn ? ymd(s.adFeePaidInFullOn).slice(0, 7) : null,
+    receipts: (s.adFeeReceipts ?? []).map(serializeReceipt),
   };
+}
+
+/** re-read the payment state of a submission (after a change) */
+async function paymentOf(db: DbLike, submissionId: string) {
+  return serializeAdFeePayment(await db.contractSubmission.findUniqueOrThrow({ where: { id: submissionId }, include: adFeePaymentInclude }));
 }
 
 /**
  * POST /api/inquiries/:id/contract-submission/ad-fee-receipt {receivedOn, amount, method, reference?} — ADMIN
- * ("settlement:manage"). Full payment only: amount = ad fee + VAT. Returns warnings MONTH_ALREADY_CLOSED:<month> when the
- * receipt month is already closed (its shares wait for a reopen of that month).
+ * ("settlement:manage"). One (partial) payment: amount > 0, date not in the future, Σ ≤ ad fee + VAT (400
+ * AMOUNT_EXCEEDS_REMAINING). Returns the payment state + `completed` (this receipt completed the total) and warnings
+ * MONTH_ALREADY_CLOSED:<month> when the completing receipt's month is already closed (shares wait for a reopen).
  */
 export async function recordAdFeeReceipt(db: Db, actor: Actor, inquiryId: string, body: unknown, ip?: string, now = new Date()) {
   if (!can(actor.role, "settlement:manage")) throw forbidden();
   const p = adFeeReceiptSchema.parse(body);
   if (p.receivedOn > kstYmd(now)) throw new ApiError(400, "RECEIVED_DATE_IN_FUTURE", "입금일은 오늘(한국 시간) 이후일 수 없습니다.");
   const warnings: string[] = [];
-  await withSerializationRetry(() => db.$transaction(async (tx) => {
+  let completed = false;
+  const submissionId = await withSerializationRetry(() => db.$transaction(async (tx) => {
+    warnings.length = 0;
+    completed = false;
     const s = await lockSubmission(tx, inquiryId);
     if (s.status !== "CONFIRMED" || !s.contractId) throw new ApiError(409, "SUBMISSION_NOT_CONFIRMED", "운영자가 확인한 계약에만 광고료 입금을 기록합니다.");
     if (s.adFeeAmount === null) throw new ApiError(409, "NOT_AD_FEE_CONTRACT", "광고료가 없는 이전 방식 계약입니다.");
-    if (s.adFeeReceivedOn) throw new ApiError(409, "ALREADY_RECEIVED", "이미 광고료 입금이 기록되어 있습니다.", { receivedOn: ymd(s.adFeeReceivedOn) });
     const fee = await adFeeRow(tx, s.contractId);
     if (!fee) throw new ApiError(409, "NOT_AD_FEE_CONTRACT", "광고료 정산 내역이 없는 계약입니다.");
     const due = adFeeDue(fee);
-    if (p.amount !== due) throw new ApiError(400, "AMOUNT_MISMATCH", "입금액은 광고료 합계(부가세 포함)와 같아야 합니다 (부분 입금은 기록하지 않습니다).", { due: moneyToApi(due) });
-    await tx.contractSubmission.update({
-      where: { id: s.id },
-      data: {
-        adFeeReceivedOn: new Date(`${p.receivedOn}T00:00:00.000Z`), adFeeReceivedAmount: p.amount, adFeeReceivedMethod: p.method, adFeeReceivedRef: p.reference || null,
-        adFeeReceivedBy: actor.id, adFeeReceivedAt: now,
-      },
+    const remaining = due - s.adFeePaidAmount;
+    if (remaining <= ZERO) throw new ApiError(409, "ALREADY_PAID_IN_FULL", "이미 광고료 전액 입금이 기록되어 있습니다.", { due: moneyToApi(due) });
+    if (p.amount > remaining)
+      throw new ApiError(400, "AMOUNT_EXCEEDS_REMAINING", "입금액이 남은 금액보다 많습니다. 받은 금액을 다시 확인하세요.", { due: moneyToApi(due), paid: moneyToApi(s.adFeePaidAmount), remaining: moneyToApi(remaining) });
+    const r = await tx.adFeeReceipt.create({
+      data: { submissionId: s.id, receivedOn: new Date(`${p.receivedOn}T00:00:00.000Z`), amount: p.amount, method: p.method, reference: p.reference || null, recordedBy: actor.id, recordedAt: now },
     });
-    const month = p.receivedOn.slice(0, 7);
-    if (await tx.settlementClosing.findUnique({ where: { month }, select: { id: true } })) warnings.push(`MONTH_ALREADY_CLOSED:${month}`);
+    // the DB trigger has derived the payment state
+    const after = await tx.contractSubmission.findUniqueOrThrow({ where: { id: s.id }, select: { adFeePaidAmount: true, adFeePaidInFullOn: true } });
+    if (after.adFeePaidInFullOn) {
+      completed = true;
+      const month = ymd(after.adFeePaidInFullOn).slice(0, 7);
+      if (await tx.settlementClosing.findUnique({ where: { month }, select: { id: true } })) warnings.push(`MONTH_ALREADY_CLOSED:${month}`);
+    }
     await writeAudit(tx, {
       actor, action: "contract.adFee.received", targetType: "contract_submission", targetId: s.id,
-      after: { receivedOn: p.receivedOn, amount: p.amount, method: p.method, reference: p.reference ?? null, due }, ip,
+      after: {
+        receiptId: r.id, receivedOn: p.receivedOn, amount: p.amount, method: p.method, reference: p.reference ?? null, due,
+        paidBefore: s.adFeePaidAmount, paidAfter: after.adFeePaidAmount, paidInFullOn: after.adFeePaidInFullOn ? ymd(after.adFeePaidInFullOn) : null,
+      },
+      ip,
     });
+    return s.id;
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }));
-  const s = await db.contractSubmission.findUniqueOrThrow({ where: { inquiryId } });
-  return { receipt: serializeAdFeeReceipt(s), warnings };
+  return { payment: await paymentOf(db, submissionId), completed, warnings };
 }
 
-/** POST …/ad-fee-receipt/undo {reason} — ADMIN: undo a wrong receipt record; 409 PAYOUT_LOCKED once a share is in a payout. */
+/**
+ * POST …/ad-fee-receipt/undo {receiptId, reason} — ADMIN: deletes one wrong receipt record (audited with the reason);
+ * 409 PAYOUT_LOCKED once an ad-fee share of the contract is in a payout (also a DB trigger).
+ */
 export async function undoAdFeeReceipt(db: Db, actor: Actor, inquiryId: string, body: unknown, ip?: string) {
   if (!can(actor.role, "settlement:manage")) throw forbidden();
   const p = adFeeReceiptUndoSchema.parse(body);
-  await withSerializationRetry(() => db.$transaction(async (tx) => {
+  const submissionId = await withSerializationRetry(() => db.$transaction(async (tx) => {
     const s = await lockSubmission(tx, inquiryId);
-    if (!s.adFeeReceivedOn) throw new ApiError(409, "NOT_RECEIVED", "광고료 입금 기록이 없습니다.");
+    const r = await tx.adFeeReceipt.findUnique({ where: { id: p.receiptId } });
+    if (!r || r.submissionId !== s.id) throw new ApiError(404, "RECEIPT_NOT_FOUND", "이 계약의 입금 기록이 아닙니다.");
     if (s.contractId) {
       await tx.$queryRaw`SELECT fs."id" FROM "fee_splits" fs JOIN "brokerage_fees" bf ON bf."id" = fs."fee_id" WHERE bf."contract_id" = ${s.contractId} ORDER BY fs."id" FOR UPDATE OF fs`;
       const locked = await tx.feeSplit.count({ where: { payoutId: { not: null }, fee: { contractId: s.contractId, side: FeeSide.AD_FEE } } });
       if (locked > 0) throw new ApiError(409, "PAYOUT_LOCKED", "이미 지급(월 결산)에 포함된 광고료라 입금 기록을 취소할 수 없습니다.", { paidShares: locked });
     }
-    await tx.contractSubmission.update({
-      where: { id: s.id },
-      data: { adFeeReceivedOn: null, adFeeReceivedAmount: null, adFeeReceivedMethod: null, adFeeReceivedRef: null, adFeeReceivedBy: null, adFeeReceivedAt: null },
-    });
+    await tx.adFeeReceipt.delete({ where: { id: r.id } });
     await writeAudit(tx, {
       actor, action: "contract.adFee.receiptUndone", targetType: "contract_submission", targetId: s.id,
-      before: serializeAdFeeReceipt(s), after: { reason: p.reason }, ip,
+      before: { ...serializeReceipt(r), paidBefore: s.adFeePaidAmount, paidInFullOnBefore: s.adFeePaidInFullOn ? ymd(s.adFeePaidInFullOn) : null }, after: { reason: p.reason }, ip,
     });
+    return s.id;
   }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }));
-  return { receipt: null };
+  return { payment: await paymentOf(db, submissionId) };
 }
 
 // ───────────────────────────── lists ─────────────────────────────
@@ -265,11 +325,12 @@ export async function undoAdFeeReceipt(db: Db, actor: Actor, inquiryId: string, 
 const periodParser = async () => (await import("../stores/stats")).parsePeriod;
 
 export const adminAdFeeQuery = z
-  .object({ status: z.enum(["awaiting", "received"]).optional(), from: z.iso.date().optional(), to: z.iso.date().optional() })
+  .object({ status: z.enum(["awaiting", "partial", "received"]).optional(), from: z.iso.date().optional(), to: z.iso.date().optional() })
   .strict();
 
 const adminInclude = {
   listing: { select: { listingNo: true } },
+  adFeeReceipts: adFeePaymentInclude.adFeeReceipts,
   contract: {
     select: {
       id: true, currentForInquiryId: true,
@@ -284,19 +345,24 @@ const adminInclude = {
   },
 } satisfies Prisma.ContractSubmissionInclude;
 
+/** confirmed, live ad-fee contracts */
+const liveAdFeeWhere: Prisma.ContractSubmissionWhereInput = { status: "CONFIRMED", adFeeAmount: { not: null }, contract: { is: { currentForInquiryId: { not: null } } } };
+
 /**
- * GET /api/admin/settlement/ad-fees?status=awaiting|received&from&to — ADMIN. awaiting: every confirmed live ad-fee
- * contract without a receipt (no period); received: receipts dated in the KST period.
+ * GET /api/admin/settlement/ad-fees?status=awaiting|partial|received&from&to — ADMIN. awaiting: every confirmed live
+ * ad-fee contract without any payment; partial: paid in part (no period); received: fully paid with the full-payment
+ * date in the KST period. Items carry paid so far / remaining and the receipts.
  */
 export async function listAdFees(db: Db, actor: Actor, q: unknown, now = new Date()) {
   if (!can(actor.role, "settlement:manage")) throw forbidden();
   const b = adminAdFeeQuery.parse(q);
   const status = b.status ?? "awaiting";
   const p = (await periodParser())(b, now);
-  const base: Prisma.ContractSubmissionWhereInput = { status: "CONFIRMED", adFeeAmount: { not: null }, contract: { is: { currentForInquiryId: { not: null } } } };
   const where: Prisma.ContractSubmissionWhereInput =
-    status === "awaiting" ? { ...base, adFeeReceivedOn: null } : { ...base, adFeeReceivedOn: { gte: new Date(`${p.from}T00:00:00.000Z`), lte: new Date(`${p.to}T00:00:00.000Z`) } };
-  const rows = await db.contractSubmission.findMany({ where, include: adminInclude, orderBy: status === "awaiting" ? { reviewedAt: "asc" } : { adFeeReceivedOn: "desc" }, take: 500 });
+    status === "awaiting" ? { ...liveAdFeeWhere, adFeePaidAmount: 0 }
+    : status === "partial" ? { ...liveAdFeeWhere, adFeePaidAmount: { gt: 0 }, adFeePaidInFullOn: null }
+    : { ...liveAdFeeWhere, adFeePaidInFullOn: { gte: new Date(`${p.from}T00:00:00.000Z`), lte: new Date(`${p.to}T00:00:00.000Z`) } };
+  const rows = await db.contractSubmission.findMany({ where, include: adminInclude, orderBy: status === "received" ? { adFeePaidInFullOn: "desc" } : { reviewedAt: "asc" }, take: 500 });
   const names = await accountNames(db, [
     ...rows.flatMap((r) => r.contract?.fees.flatMap((f) => f.splits) ?? []),
     ...rows.map((r) => ({ accountKind: AccountKind.OFFICE, accountId: r.officeId })),
@@ -305,10 +371,13 @@ export async function listAdFees(db: Db, actor: Actor, q: unknown, now = new Dat
     const fee = r.contract?.fees[0] ?? null;
     const amount = fee?.feeAmount ?? r.adFeeAmount ?? ZERO;
     const vat = fee?.brokerVatAmount ?? ZERO;
+    const pay = serializeAdFeePayment(r);
     return {
       inquiryId: r.inquiryId, submissionId: r.id, contractId: r.contractId, listingNo: r.listing.listingNo, officeId: r.officeId,
       officeName: names.get(`${AccountKind.OFFICE}:${r.officeId}`) ?? null, contractDate: ymd(r.contractDate), confirmedAt: r.reviewedAt?.toISOString() ?? null,
-      adFee: moneyToApi(amount), vat: moneyToApi(vat), total: moneyToApi(amount + vat), receipt: serializeAdFeeReceipt(r),
+      adFee: moneyToApi(amount), vat: moneyToApi(vat), total: moneyToApi(amount + vat),
+      payment: pay,
+      paid: pay?.paid ?? 0, remaining: pay?.remaining ?? moneyToApi(amount + vat),
       inPayout: !!fee?.splits.some((s) => s.payoutId),
       shares: (fee?.splits ?? []).map((s) => ({
         partyCode: s.partyType.code, partyName: s.partyType.nameKo, ratioBp: s.ratioBp, amount: moneyToApi(s.amount), isRemainder: s.isRemainder, note: s.note,
@@ -316,20 +385,22 @@ export async function listAdFees(db: Db, actor: Actor, q: unknown, now = new Dat
       })),
     };
   });
+  const sum = (f: (i: (typeof items)[number]) => number) => items.reduce((a, i) => a + f(i), 0);
   return {
     status,
     period: status === "received" ? { from: p.from, to: p.to } : null,
     items,
-    totals: { count: items.length, adFee: items.reduce((a, i) => a + i.adFee, 0), vat: items.reduce((a, i) => a + i.vat, 0), total: items.reduce((a, i) => a + i.total, 0) },
+    totals: { count: items.length, adFee: sum((i) => i.adFee), vat: sum((i) => i.vat), total: sum((i) => i.total), paid: sum((i) => i.paid), remaining: sum((i) => i.remaining) },
   };
 }
 
-export type BrokerAdFeeStatus = "REVIEW" | "REJECTED" | "AWAITING" | "RECEIVED";
+export type BrokerAdFeeStatus = "REVIEW" | "REJECTED" | AdFeePaymentStatus;
 
 /**
  * GET /api/broker/settlement — BROKER: the office's ad fees (광고료) per contract submission: 물건 번호, 계약일, 광고료, 부가세,
- * 합계, 상태 (확인 대기 / 반려 / 입금 대기 / 입금 확인). Basis date in the period: receipt date when received, else 계약일.
- * Never shows the QR store / interpreter shares or other offices. Unconfirmed submissions show the VAT at today's rate.
+ * 합계, 입금액, 남은 금액, 상태 (확인 대기 / 반려 / 입금 대기 / 일부 입금 / 입금 완료). Basis date in the period: the full-payment
+ * date when fully paid, else 계약일. Never shows the QR store / interpreter shares or other offices. Unconfirmed
+ * submissions show the VAT at today's rate.
  */
 export async function brokerAdFees(db: Db, actor: Actor, q: { from?: string; to?: string }, now = new Date()) {
   if (!can(actor.role, "settlement:read_own")) throw forbidden();
@@ -341,10 +412,10 @@ export async function brokerAdFees(db: Db, actor: Actor, q: { from?: string; to?
   const rows = await db.contractSubmission.findMany({
     where: {
       officeId: acc.accountId, adFeeAmount: { not: null },
-      OR: [{ adFeeReceivedOn: { gte: dfrom, lte: dto } }, { adFeeReceivedOn: null, contractDate: { gte: dfrom, lte: dto } }],
+      OR: [{ adFeePaidInFullOn: { gte: dfrom, lte: dto } }, { adFeePaidInFullOn: null, contractDate: { gte: dfrom, lte: dto } }],
     },
     select: {
-      id: true, inquiryId: true, status: true, contractDate: true, adFeeAmount: true, adFeeReceivedOn: true,
+      id: true, inquiryId: true, status: true, contractDate: true, adFeeAmount: true, adFeePaidAmount: true, adFeePaidInFullOn: true,
       listing: { select: { listingNo: true } },
       contract: { select: { fees: { where: { side: FeeSide.AD_FEE }, select: { feeAmount: true, brokerVatAmount: true } } } },
     },
@@ -359,49 +430,117 @@ export async function brokerAdFees(db: Db, actor: Actor, q: { from?: string; to?
     const fee = r.status === "CONFIRMED" ? (r.contract?.fees[0] ?? null) : null;
     const amount = fee?.feeAmount ?? r.adFeeAmount!;
     const vat = fee ? (fee.brokerVatAmount ?? ZERO) : adFeeVat(r.adFeeAmount!, vatBp, rounding);
-    const status: BrokerAdFeeStatus = r.status === "SUBMITTED" ? "REVIEW" : r.status === "REJECTED" ? "REJECTED" : r.adFeeReceivedOn ? "RECEIVED" : "AWAITING";
+    const paid = fee ? r.adFeePaidAmount : ZERO;
+    const status: BrokerAdFeeStatus = r.status === "SUBMITTED" ? "REVIEW" : r.status === "REJECTED" ? "REJECTED" : adFeePaymentStatus(paid, amount + vat);
     return {
       inquiryId: r.inquiryId, listingNo: r.listing.listingNo, contractDate: ymd(r.contractDate),
-      adFee: moneyToApi(amount), vat: moneyToApi(vat), total: moneyToApi(amount + vat), status, receivedOn: r.adFeeReceivedOn ? ymd(r.adFeeReceivedOn) : null,
+      adFee: moneyToApi(amount), vat: moneyToApi(vat), total: moneyToApi(amount + vat),
+      /** received so far / still to send (0 before confirmation: nothing to send yet) */
+      paid: moneyToApi(paid), remaining: fee ? moneyToApi(amount + vat - paid) : 0,
+      status, paidInFullOn: r.adFeePaidInFullOn ? ymd(r.adFeePaidInFullOn) : null,
       /** VAT not yet fixed (submission not confirmed) */
       estimated: !fee,
     };
   });
-  const sum = (f: (i: (typeof items)[number]) => boolean) => items.filter(f).reduce((a, i) => a + i.total, 0);
+  const sum = (f: (i: (typeof items)[number]) => boolean, g: (i: (typeof items)[number]) => number = (i) => i.total) => items.filter(f).reduce((a, i) => a + g(i), 0);
   return {
     period: { from: p.from, to: p.to },
     items,
     totals: {
       count: items.length,
-      adFee: items.reduce((a, i) => a + i.adFee, 0),
-      vat: items.reduce((a, i) => a + i.vat, 0),
-      total: items.reduce((a, i) => a + i.total, 0),
+      adFee: sum(() => true, (i) => i.adFee),
+      vat: sum(() => true, (i) => i.vat),
+      total: sum(() => true),
       review: sum((i) => i.status === "REVIEW"),
-      awaiting: sum((i) => i.status === "AWAITING"),
-      received: sum((i) => i.status === "RECEIVED"),
+      /** still to send: remaining of 입금 대기 + 일부 입금 */
+      remaining: sum((i) => i.status === "AWAITING" || i.status === "PARTIAL", (i) => i.remaining),
+      /** received so far (incl. partial payments) */
+      paid: sum(() => true, (i) => i.paid),
+      partialCount: items.filter((i) => i.status === "PARTIAL").length,
     },
-    note: "광고료는 부가세 별도이며, 운영자가 계약을 확인한 뒤 합계(광고료 + 부가세)를 운영자가 알려 준 계좌로 보내 주세요(송금할 때 통장 표시에 물건 번호). 기준일: 입금 확인일, 입금 전에는 계약일.",
+    note: "광고료는 부가세 별도이며, 운영자가 계약을 확인한 뒤 합계(광고료 + 부가세)를 운영자가 알려 준 계좌로 보내 주세요(송금할 때 통장 표시에 물건 번호). 나눠서 보내도 됩니다. 기준일: 전액 입금이 확인된 날, 그 전에는 계약일.",
   };
+}
+
+// ───────────────────────────── monthly totals for tax invoices ─────────────────────────────
+
+export const monthlyAdFeeQuery = z.object({ from: z.string().optional(), to: z.string().optional(), format: z.enum(["json", "csv"]).optional() }).strict();
+
+/**
+ * GET /api/admin/settlement/ad-fees/monthly?from=YYYY-MM&to=YYYY-MM[&format=csv] — ADMIN: 월별 광고료 합계 (세금계산서용).
+ * One row per office per month; basis month = KST month the ad-fee contract was confirmed by ADMIN (reviewedAt). Live
+ * confirmed ad-fee contracts only. Columns: contracts, ad fee (공급가액), VAT, total, received so far (any date), unpaid.
+ * Default: the current KST month; at most 24 months.
+ */
+export async function monthlyAdFeeSummary(db: Db, actor: Actor, q: unknown, now = new Date()) {
+  if (!can(actor.role, "settlement:manage")) throw forbidden();
+  const b = monthlyAdFeeQuery.parse(q);
+  const cur = kstMonthOf(now);
+  const from = assertMonth(b.from ?? b.to ?? cur);
+  const to = assertMonth(b.to ?? from);
+  if (to < from) throw new ApiError(400, "BAD_PERIOD", "기간이 올바르지 않습니다.");
+  const start = kstMonthRange(from).start;
+  const end = kstMonthRange(to).end;
+  if (end.getTime() - start.getTime() > 24 * 31 * 86_400_000) throw new ApiError(400, "PERIOD_TOO_LONG", "기간은 최대 24개월입니다.");
+  const rows = await db.contractSubmission.findMany({
+    where: { ...liveAdFeeWhere, reviewedAt: { gte: start, lt: end } },
+    select: { officeId: true, reviewedAt: true, adFeePaidAmount: true, contract: { select: { fees: { where: { side: FeeSide.AD_FEE }, select: { feeAmount: true, brokerVatAmount: true } } } } },
+  });
+  const names = await accountNames(db, rows.map((r) => ({ accountKind: AccountKind.OFFICE, accountId: r.officeId })));
+  const byKey = new Map<string, { month: string; officeId: string; count: number; adFee: bigint; vat: bigint; paid: bigint }>();
+  for (const r of rows) {
+    const fee = r.contract?.fees[0];
+    if (!fee || !r.reviewedAt) continue;
+    const month = kstMonthOf(r.reviewedAt);
+    const key = `${month}|${r.officeId}`;
+    const x = byKey.get(key) ?? { month, officeId: r.officeId, count: 0, adFee: ZERO, vat: ZERO, paid: ZERO };
+    x.count += 1;
+    x.adFee += fee.feeAmount;
+    x.vat += fee.brokerVatAmount ?? ZERO;
+    x.paid += r.adFeePaidAmount;
+    byKey.set(key, x);
+  }
+  const items = [...byKey.values()]
+    .map((x) => ({
+      month: x.month, officeId: x.officeId, officeName: names.get(`${AccountKind.OFFICE}:${x.officeId}`) ?? null, contracts: x.count,
+      adFee: moneyToApi(x.adFee), vat: moneyToApi(x.vat), total: moneyToApi(x.adFee + x.vat), paid: moneyToApi(x.paid), unpaid: moneyToApi(x.adFee + x.vat - x.paid),
+    }))
+    .sort((a, c) => a.month.localeCompare(c.month) || (a.officeName ?? "").localeCompare(c.officeName ?? "") || a.officeId.localeCompare(c.officeId));
+  const sum = (k: "contracts" | "adFee" | "vat" | "total" | "paid" | "unpaid") => items.reduce((a, i) => a + i[k], 0);
+  return {
+    from, to, basis: "CONFIRMED_MONTH" as const, items,
+    totals: { contracts: sum("contracts"), adFee: sum("adFee"), vat: sum("vat"), total: sum("total"), paid: sum("paid"), unpaid: sum("unpaid") },
+  };
+}
+
+export const MONTHLY_CSV_COLUMNS = ["기준월(계약 확인)", "사무소", "사무소 ID", "계약 건수", "광고료(공급가액)", "부가세", "합계", "입금액", "미수금"] as const;
+
+/** CSV of monthlyAdFeeSummary (same cell quoting / BOM / CRLF as the archive manifest.csv — server/csv.ts) */
+export function monthlyAdFeeCsv(s: Awaited<ReturnType<typeof monthlyAdFeeSummary>>): { filename: string; body: string } {
+  const rows = s.items.map((i) => [i.month, i.officeName ?? "", i.officeId, i.contracts, i.adFee, i.vat, i.total, i.paid, i.unpaid]);
+  const filename = s.from === s.to ? `ad-fee-monthly-${s.from}.csv` : `ad-fee-monthly-${s.from}_${s.to}.csv`;
+  return { filename, body: csvDocument([MONTHLY_CSV_COLUMNS, ...rows]) };
 }
 
 // ───────────────────────────── platform revenue ─────────────────────────────
 
 /**
- * 부동산 광고 수익 by receipt month (YYYY-MM): the platform's share (shares without a payee account: the platform row,
- * rounding remainder, UNRESOLVED_TO_PLATFORM) of RECEIVED ad fees of live confirmed contracts, VAT excluded. Also the
- * gross ad fee, its VAT and the number of contracts.
+ * 부동산 광고 수익 by full-payment month (YYYY-MM): the platform's share (shares without a payee account: the platform row,
+ * rounding remainder, UNRESOLVED_TO_PLATFORM) of FULLY PAID ad fees of live confirmed contracts, VAT excluded — the
+ * month the contract became fully paid (same month as the QR store / interpreter shares). Also the gross ad fee, its
+ * VAT and the number of contracts.
  */
 export async function realEstateAdRevenueByMonth(db: DbLike, fromMonth: string, toMonth: string) {
   const from = new Date(`${fromMonth}-01T00:00:00.000Z`);
   const [y, m] = toMonth.split("-").map(Number);
   const end = new Date(Date.UTC(y!, m!, 1));
   const fees = await db.brokerageFee.findMany({
-    where: { side: FeeSide.AD_FEE, contract: { currentForInquiryId: { not: null }, submission: { is: { status: "CONFIRMED", adFeeReceivedOn: { gte: from, lt: end } } } } },
-    select: { feeAmount: true, brokerVatAmount: true, splits: { where: { accountId: null }, select: { amount: true } }, contract: { select: { submission: { select: { adFeeReceivedOn: true } } } } },
+    where: { side: FeeSide.AD_FEE, contract: { currentForInquiryId: { not: null }, submission: { is: { status: "CONFIRMED", adFeePaidInFullOn: { gte: from, lt: end } } } } },
+    select: { feeAmount: true, brokerVatAmount: true, splits: { where: { accountId: null }, select: { amount: true } }, contract: { select: { submission: { select: { adFeePaidInFullOn: true } } } } },
   });
   const out = new Map<string, { platform: bigint; gross: bigint; vat: bigint; count: number }>();
   for (const f of fees) {
-    const month = ymd(f.contract.submission!.adFeeReceivedOn!).slice(0, 7);
+    const month = ymd(f.contract.submission!.adFeePaidInFullOn!).slice(0, 7);
     const x = out.get(month) ?? { platform: ZERO, gross: ZERO, vat: ZERO, count: 0 };
     x.platform += f.splits.reduce((a, s) => a + s.amount, ZERO);
     x.gross += f.feeAmount;

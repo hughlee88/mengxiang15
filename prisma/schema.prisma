@@ -1997,7 +1997,8 @@ model ContractSubmission {
   /// 광고료 (owner decision 2026-12-12): amount EXCLUDING VAT the broker pays the platform for this contract (VAT on
   /// top, setting tax.vat.bp). Required for every submission since 2026-12-12; null only on legacy submissions.
   adFeeAmount        BigInt?                  @map("ad_fee_amount")
-  /// 광고료 입금 확인 (ADMIN): one full payment record. Date of receipt (KST) = settlement month of the ad-fee shares.
+  /// 광고료 입금 확인 — LEGACY single full-payment record (until 2026-12-12 partial payments). No longer written or read:
+  /// migration 20261227090000 copied it into ad_fee_receipts. Kept (non-destructive) as history.
   adFeeReceivedOn     DateTime?               @map("ad_fee_received_on") @db.Date
   adFeeReceivedAmount BigInt?                 @map("ad_fee_received_amount")
   adFeeReceivedMethod String?                 @map("ad_fee_received_method")
@@ -2005,6 +2006,11 @@ model ContractSubmission {
   adFeeReceivedBy     String?                 @map("ad_fee_received_by")
   /// when the receipt was recorded
   adFeeReceivedAt     DateTime?               @map("ad_fee_received_at")
+  /// 광고료 입금 (DERIVED, maintained only by DB triggers from ad_fee_receipts): Σ receipt amounts (≤ ad fee + VAT)
+  adFeePaidAmount     BigInt                  @default(0) @map("ad_fee_paid_amount")
+  /// 광고료 전액 입금일 (DERIVED by DB triggers): KST date of the receipt that completed ad fee + VAT (= latest receipt
+  /// date once Σ = total); null while 입금 대기 / 일부 입금. Settlement basis of the ad-fee shares (month = its month).
+  adFeePaidInFullOn   DateTime?               @map("ad_fee_paid_in_full_on") @db.Date
   /// 계약서 사본: raw_assets row with purpose=contract, kind=document
   documentRawAssetId String?                  @map("document_raw_asset_id")
   note               String                   @default("")
@@ -2021,15 +2027,41 @@ model ContractSubmission {
   listing  Listing   @relation(fields: [listingId], references: [id], onDelete: Restrict)
   document RawAsset? @relation(fields: [documentRawAssetId], references: [id], onDelete: Restrict)
   contract Contract? @relation(fields: [contractId], references: [id], onDelete: Restrict)
+  adFeeReceipts AdFeeReceipt[]
 
   @@index([status, createdAt])
   @@index([officeId])
   @@index([listingId])
   /// 통계 (GET /api/admin/stats): confirmed contracts by 계약일
   @@index([status, contractDate])
-  /// 광고료 입금 대기 / settlement month of ad-fee shares
+  /// 광고료 입금 대기 / settlement month of ad-fee shares (legacy column)
   @@index([status, adFeeReceivedOn])
+  /// settlement month of ad-fee shares (전액 입금일)
+  @@index([status, adFeePaidInFullOn])
   @@map("contract_submissions")
+}
+
+/// 광고료 입금 기록 (ADMIN, owner decision 2026-12-12: partial payments). Several per ad-fee contract; Σ amount never
+/// exceeds ad fee + VAT (frozen at confirm). Insert / delete only (DB trigger); a delete (undo) is refused once an
+/// ad-fee share of the contract is in a payout. Triggers keep contract_submissions.ad_fee_paid_amount / _paid_in_full_on.
+model AdFeeReceipt {
+  id           String   @id @default(cuid())
+  submissionId String   @map("submission_id")
+  /// KST calendar date of the money arriving (not in the future)
+  receivedOn   DateTime @map("received_on") @db.Date
+  /// 원, > 0
+  amount       BigInt
+  /// TRANSFER / CASH / OTHER
+  method       String
+  reference    String?
+  recordedBy   String   @map("recorded_by")
+  recordedAt   DateTime @map("recorded_at")
+
+  submission ContractSubmission @relation(fields: [submissionId], references: [id], onDelete: Restrict)
+
+  @@index([submissionId, receivedOn])
+  @@index([receivedOn])
+  @@map("ad_fee_receipts")
 }
 
 /// Machine-translation queue (HANDOFF 2.8). Results are written as source=machine, reviewStatus=draft — never published

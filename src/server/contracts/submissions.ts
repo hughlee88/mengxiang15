@@ -5,7 +5,8 @@
  * A legacy contract of the inquiry (no confirmed submission) is superseded, never edited; a confirmed one is final.
  * Owner decision 2026-12-12: the broker also enters the 광고료 (advertising fee, VAT on top) he pays the platform; the
  * brokerage fee is only a REFERENCE (stored, never split). The ad fee is split QR store / interpreter / platform
- * (settlement/ad-fee.ts) and its shares become payable once ADMIN records the ad fee as received.
+ * (settlement/ad-fee.ts) and its shares become payable once ADMIN has recorded the ad fee + VAT as fully paid (one or
+ * several receipts).
  * Legacy contracts (confirmed before, no ad fee) keep their brokerage-fee splits paid on payment completion.
  */
 import { moneyToApi } from "@/lib/money";
@@ -18,7 +19,7 @@ import type { Actor } from "../rbac/ownership";
 import { serializeRawAsset } from "../raw/service";
 import { createContract, resolveContractPayees, type PayeeSnapshot } from "../settlement/contracts";
 import { accountNames, agreedRatesOf, assertFeeFields, buildFeeInputs, contractSettlement, persistContractSettlement, type ContractFeeInputs } from "../settlement/contract-settlement";
-import { adFeeRowsOf, adFeeVat, buildAdFeeInputs, serializeAdFeeReceipt, splitAdFee } from "../settlement/ad-fee";
+import { adFeePaymentInclude, adFeeRowsOf, adFeeVat, buildAdFeeInputs, serializeAdFeePayment, splitAdFee, type PaymentSource } from "../settlement/ad-fee";
 import { computeBrokerageFee, isOfficetel, resolvePayee, suggestOfficetelQualified, type FeeSnapshot } from "../settlement/engine";
 import { buildFeeRuleSnapshot, getFeeRuleVersionAt } from "../settlement/fee-rules";
 import { getSetting } from "../settings";
@@ -30,7 +31,7 @@ import {
 } from "./validate";
 
 type DbLike = Db | Tx;
-type SubmissionFull = ContractSubmission & { document: RawAsset | null };
+type SubmissionFull = ContractSubmission & { document: RawAsset | null } & Pick<PaymentSource, "adFeeReceipts" | "contract">;
 
 const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 
@@ -56,8 +57,8 @@ export function serializeSubmission(s: SubmissionFull) {
     paymentCompletedAt: s.paymentCompletedAt?.toISOString() ?? null,
     /** 광고료 excl. VAT (null: legacy submission) */
     adFeeAmount: moneyToApi(s.adFeeAmount),
-    /** 광고료 입금 확인 record (ADMIN) or null */
-    adFeeReceipt: serializeAdFeeReceipt(s),
+    /** 광고료 입금 (confirmed ad-fee contracts; else null): total due, paid so far, remaining, status, receipts */
+    adFeePayment: serializeAdFeePayment(s),
     document: s.document ? serializeRawAsset(s.document) : null,
     note: s.note,
     status: s.status,
@@ -65,8 +66,8 @@ export function serializeSubmission(s: SubmissionFull) {
     reviewedAt: s.reviewedAt?.toISOString() ?? null,
     rejectReason: s.rejectReason,
     contractId: s.contractId,
-    /** confirmed by ADMIN and ad fee received (legacy: payment completed) → split shares (QR store, interpreter) are payable */
-    payable: s.status === "CONFIRMED" && (s.adFeeAmount !== null ? s.adFeeReceivedOn !== null : s.paymentCompletedAt !== null),
+    /** confirmed by ADMIN and ad fee fully paid (legacy: payment completed) → split shares (QR store, interpreter) are payable */
+    payable: s.status === "CONFIRMED" && (s.adFeeAmount !== null ? s.adFeePaidInFullOn !== null : s.paymentCompletedAt !== null),
     /** broker may still edit (SUBMITTED / REJECTED) — UI hint; the server re-checks */
     editable: s.status !== "CONFIRMED",
     createdAt: s.createdAt.toISOString(),
@@ -96,7 +97,8 @@ async function loadInquiryScope(db: DbLike, actor: Actor, inquiryId: string) {
   return { inq, listing };
 }
 
-const include = { document: true } as const;
+export const submissionInclude = { document: true, ...adFeePaymentInclude } satisfies Prisma.ContractSubmissionInclude;
+const include = submissionInclude;
 
 /** CONTRACT_SUBMITTED_V1 → ADMIN users (outbox row in the same transaction) */
 async function notifySubmitted(tx: Tx, inquiryId: string, submissionId: string, listing: { listingNo: string; officeId: string }, at: Date) {

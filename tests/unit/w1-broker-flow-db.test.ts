@@ -385,7 +385,7 @@ d("broker workflow — DB", () => {
     const AF = await import("@/server/settlement/ad-fee");
     expect(await code(AF.recordAdFeeReceipt(db, broker1, "seed_inq_1", { receivedOn: "2026-12-11", amount: 330_000, method: "TRANSFER" }))).toBe("FORBIDDEN");
     await AF.recordAdFeeReceipt(db, admin, "seed_inq_1", { receivedOn: "2026-12-11", amount: 330_000, method: "TRANSFER" }, "ip", new Date("2026-12-12T01:00:00Z"));
-    expect((await S.getContractSubmission(db, broker1, "seed_inq_1")).submission).toMatchObject({ payable: true, adFeeReceipt: { receivedOn: "2026-12-11", amount: 330_000 } });
+    expect((await S.getContractSubmission(db, broker1, "seed_inq_1")).submission).toMatchObject({ payable: true, adFeePayment: { status: "PAID", paid: 330_000, remaining: 0, paidInFullOn: "2026-12-11", receipts: [{ receivedOn: "2026-12-11", amount: 330_000 }] } });
     // DB freeze trigger: a confirmed submission keeps its contract link and status (CHECK constraints sit behind it)
     expect(await code(db.$executeRawUnsafe(`UPDATE contract_submissions SET contract_id = NULL WHERE inquiry_id = 'seed_inq_1'`))).toBe("IMMUTABLE_CONFIRMED");
     expect(await code(db.$executeRawUnsafe(`UPDATE contract_submissions SET status = 'REJECTED', reject_reason = NULL WHERE inquiry_id = 'seed_inq_1'`))).toBe("IMMUTABLE_CONFIRMED");

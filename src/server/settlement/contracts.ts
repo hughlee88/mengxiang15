@@ -120,7 +120,7 @@ export async function createContract(tx: Tx, input: CreateContractInput & { supe
 export async function setContractOverride(db: Db, contractId: string, overrideBody: unknown | null, reason: string, actor: Actor, ip?: string) {
   const why = (reason ?? "").trim();
   if (!why) throw new ApiError(400, "OVERRIDE_REASON_REQUIRED", "예외 처리 사유를 입력하세요.");
-  const contract = await db.contract.findUnique({ where: { id: contractId }, include: { submission: { select: { adFeeReceivedOn: true } } } });
+  const contract = await db.contract.findUnique({ where: { id: contractId }, include: { submission: { select: { adFeePaidAmount: true } } } });
   if (!contract) throw notFound();
   if (contract.supersededAt) throw new ApiError(409, "CONTRACT_SUPERSEDED", "대체된 (이력) 계약은 바꿀 수 없습니다.");
   const adFee = !!(contract.feeInputs as ContractFeeInputs | null)?.adFee;
@@ -132,11 +132,11 @@ export async function setContractOverride(db: Db, contractId: string, overrideBo
     if (!adFee) feeWarnings.push(...overrideFeeWarnings(o, contract));
     next = toJsonSafe(o) as Prisma.InputJsonValue;
   }
-  // the receipt was checked against the ad fee + VAT: correct the amount only after undoing the receipt record
+  // receipts were checked against the ad fee + VAT: correct the amount only after undoing every receipt record
   const prevAd = (contract.override as { feeAmounts?: Record<string, unknown> } | null)?.feeAmounts?.AD_FEE ?? null;
   const nextAd = (next as { feeAmounts?: Record<string, unknown> } | null)?.feeAmounts?.AD_FEE ?? null;
-  if (adFee && contract.submission?.adFeeReceivedOn && String(prevAd) !== String(nextAd))
-    throw new ApiError(409, "AD_FEE_RECEIVED", "광고료 입금이 이미 기록되어 금액을 바꿀 수 없습니다. 입금 기록을 먼저 취소하세요.");
+  if (adFee && (contract.submission?.adFeePaidAmount ?? BigInt(0)) > BigInt(0) && String(prevAd) !== String(nextAd))
+    throw new ApiError(409, "AD_FEE_RECEIVED", "광고료 입금이 이미 기록되어 금액을 바꿀 수 없습니다. 입금 기록을 모두 취소한 뒤 바꾸세요.");
   const now = new Date();
   let warnings: string[] = [];
   const updated = await db.$transaction(async (tx) => {

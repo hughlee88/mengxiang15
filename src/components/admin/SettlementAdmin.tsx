@@ -5,12 +5,13 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { api } from "./api";
 import { ErrorBox } from "./ErrorBox";
+import { AD_PAY_KO, AD_PAY_RULE, AdFeePaymentEditor, type AdFeePaymentView } from "./AdFeePayment";
 import { PayoutMonth } from "./PayoutMonth";
 import type { PartyType } from "./PartyTypesPanel";
 import { periodFor, type Period } from "./StoreStats";
 import {
-  ACCOUNT_KIND_KO, AD_METHOD_KO, DEAL_KO, kstToday, FeeCard, RsTabs, SHARE_STATUS_KO, SIDE_KO, STATUS_ORDER, bpToInput, digitsOnly, fmtKst, parsePct, pctBp, persistedFeeView,
-  withCommas, won, type PersistedFee, type ShareStatus,
+  ACCOUNT_KIND_KO, AD_METHOD_KO, DEAL_KO, FeeCard, RsTabs, SHARE_STATUS_KO, SIDE_KO, STATUS_ORDER, bpToInput, digitsOnly, fmtKst, parsePct, pctBp, persistedFeeView,
+  kstThisMonth, withCommas, won, type PersistedFee, type ShareStatus,
 } from "./SettlementCommon";
 
 interface ContractItem {
@@ -19,7 +20,7 @@ interface ContractItem {
   dealKind: "LEASE" | "SALE"; deposit: number | null; monthlyRent: number | null; annualRent: number | null; salePrice: number | null;
   contractDate: string | null; paymentCompletedAt: string | null; settleMonth: string | null; feeRuleVersion: number; feeCollectedFrom: string | null;
   model?: "AD_FEE" | "LEGACY";
-  adFee?: { amount: number; vat: number; total: number; receipt: { receivedOn: string; amount: number; method: string } | null } | null;
+  adFee?: { amount: number; vat: number; total: number; payment: AdFeePaymentView | null } | null;
   override: { reason: string | null; by: string | null; at: string | null; value: unknown } | null;
   fees: PersistedFee[];
   totals: { fee: number; brokerVat: number; adFee?: number };
@@ -38,14 +39,15 @@ function appliedVersion(c: Pick<ContractItem, "override">): number | null {
   return typeof v === "number" ? v : null;
 }
 
-/** /admin/settlement — ADMIN: 광고료 입금 · 건별 · 기간별/업체별 · 월 결산 */
+/** /admin/settlement — ADMIN: 광고료 입금 · 월별 광고료 합계 (세금계산서용) · 건별 · 기간별/업체별 · 월 결산 */
 export function SettlementAdmin() {
-  const [tab, setTab] = useState<"adfees" | "contracts" | "summary" | "month">("adfees");
+  const [tab, setTab] = useState<"adfees" | "invoice" | "contracts" | "summary" | "month">("adfees");
   return (
     <>
       <h1 style={{ fontSize: 20, margin: "0 0 10px" }}>부동산 정산</h1>
-      <RsTabs label="정산 보기" value={tab} onChange={setTab} tabs={[["adfees", "광고료 입금"], ["contracts", "건별"], ["summary", "기간별·업체별"], ["month", "월 결산·지급"]]} />
+      <RsTabs label="정산 보기" value={tab} onChange={setTab} tabs={[["adfees", "광고료 입금"], ["invoice", "월별 광고료 합계"], ["contracts", "건별"], ["summary", "기간별·업체별"], ["month", "월 결산·지급"]]} />
       {tab === "adfees" && <AdFeesTab />}
+      {tab === "invoice" && <MonthlyInvoiceTab />}
       {tab === "contracts" && <ContractsTab />}
       {tab === "summary" && <SummaryTab />}
       {tab === "month" && <PayoutMonth />}
@@ -98,8 +100,8 @@ function ContractsTab() {
       <div className="filters">
         <label>기준일
           <select value={dateField} onChange={(e) => setDateField(e.target.value as typeof dateField)}>
-            <option value="basis">정산 기준일 (광고료 입금일, 없으면 계약일)</option>
-            <option value="receipt">광고료 입금 확인일</option>
+            <option value="basis">정산 기준일 (광고료 전액 입금일, 그 전이면 계약일)</option>
+            <option value="receipt">광고료 전액 입금일</option>
             <option value="payment">대금 집행 완료일 (참고)</option>
             <option value="contract">계약일</option>
           </select>
@@ -141,7 +143,8 @@ function ContractsTab() {
                       {c.contractDate ?? "—"}
                       <div className="fine">
                         {c.adFee
-                          ? c.adFee.receipt ? `광고료 입금 ${c.adFee.receipt.receivedOn}` : "광고료 입금 전"
+                          ? c.adFee.payment?.paidInFullOn ? `광고료 전액 입금 ${c.adFee.payment.paidInFullOn}`
+                            : c.adFee.payment && c.adFee.payment.paid > 0 ? `${AD_PAY_KO.PARTIAL} · 남은 금액 ${won(c.adFee.payment.remaining)}` : "광고료 입금 전"
                           : c.paymentCompletedAt ? `집행 ${fmtKst(c.paymentCompletedAt)}` : "대금 집행 전 (이전 방식)"}
                       </div>
                     </td>
@@ -506,7 +509,7 @@ function SummaryTab() {
           </table>
         </div>
       )}
-      <p className="fine">기준: 광고료 입금 확인일이 속한 달 (이전 방식 계약은 대금 집행 완료일). 그 전 건은 계약일 기준 &lsquo;예상&rsquo;. 플랫폼 보유는 지급하지 않는 몫입니다.</p>
+      <p className="fine">기준: 광고료 전액 입금이 확인된 달 (이전 방식 계약은 대금 집행 완료일). 그 전 건은 계약일 기준 &lsquo;예상&rsquo;. 플랫폼 보유는 지급하지 않는 몫입니다.</p>
     </section>
   );
 }
@@ -515,19 +518,22 @@ function SummaryTab() {
 
 interface AdItem {
   inquiryId: string; listingNo: string; officeName: string | null; contractDate: string; confirmedAt: string | null;
-  adFee: number; vat: number; total: number; inPayout: boolean;
-  receipt: { receivedOn: string; amount: number; method: string; reference: string | null; settleMonth: string } | null;
+  adFee: number; vat: number; total: number; paid: number; remaining: number; inPayout: boolean;
+  payment: AdFeePaymentView | null;
   shares: { partyCode: string; partyName: string; ratioBp: number; amount: number; isRemainder: boolean; note: string | null; accountName: string | null }[];
 }
-interface AdList { status: "awaiting" | "received"; items: AdItem[]; totals: { count: number; adFee: number; vat: number; total: number } }
+type AdTab = "awaiting" | "partial" | "received";
+interface AdList { status: AdTab; items: AdItem[]; totals: { count: number; adFee: number; vat: number; total: number; paid: number; remaining: number } }
+const AD_TAB_KO: Record<AdTab, string> = { awaiting: "입금 대기", partial: "일부 입금", received: "입금 완료" };
 
-/** 광고료 입금 대기 / 입금 확인 — record the receipt here or on the contract page */
+/** 광고료 입금 대기 / 일부 입금 / 입금 완료 — record (partial) payments and cancel a wrong record here or on the contract page */
 function AdFeesTab() {
-  const [status, setStatus] = useState<"awaiting" | "received">("awaiting");
+  const [status, setStatus] = useState<AdTab>("awaiting");
   const [period, setPeriod] = useState<Period>(() => periodFor("this"));
   const [d, setD] = useState<AdList | null>(null);
   const [err, setErr] = useState<unknown>(null);
   const [open, setOpen] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
   const load = useCallback(async () => {
     const q = new URLSearchParams({ status, ...(status === "received" ? { from: period.from, to: period.to } : {}) });
     try {
@@ -543,62 +549,87 @@ function AdFeesTab() {
   }, [load]);
   return (
     <section className="asec" aria-labelledby="ad-h">
-      <h2 id="ad-h">광고료 입금 <span className="lock">입금 확인일이 속한 달에 QR 매장·통역원 몫 정산</span></h2>
-      <RsTabs label="광고료 상태" value={status} onChange={setStatus} tabs={[["awaiting", "입금 대기"], ["received", "입금 확인"]]} />
+      <h2 id="ad-h">광고료 입금 <span className="lock">{AD_PAY_RULE}</span></h2>
+      <RsTabs label="광고료 상태" value={status} onChange={(t) => { setStatus(t); setOpen(null); setMsg(null); }} tabs={(["awaiting", "partial", "received"] as const).map((t) => [t, AD_TAB_KO[t]])} />
       {status === "received" && <PeriodFields value={period} onChange={setPeriod} />}
+      {status === "received" && <p className="fine" style={{ marginTop: 0 }}>기간: 전액 입금이 확인된 날(마지막 입금일) 기준</p>}
+      {msg && <p className="msg-ok" role="status">{msg}</p>}
       <ErrorBox error={err} />
-      {d && d.items.length === 0 && <p className="empty">{status === "awaiting" ? "입금을 기다리는 광고료가 없습니다." : "이 기간에 입금 확인한 광고료가 없습니다."}</p>}
+      {d && d.items.length === 0 && (
+        <p className="empty">{status === "awaiting" ? "입금을 기다리는 광고료가 없습니다." : status === "partial" ? "일부만 입금된 광고료가 없습니다." : "이 기간에 전액 입금된 광고료가 없습니다."}</p>
+      )}
       {d && d.items.length > 0 && (
         <div className="tblwrap">
           <table className="tbl">
-            <caption className="sr-only">광고료 {status === "awaiting" ? "입금 대기" : "입금 확인"} 목록</caption>
+            <caption className="sr-only">광고료 {AD_TAB_KO[status]} 목록</caption>
             <thead>
               <tr>
                 <th scope="col">물건 · 사무소</th><th scope="col">계약일</th><th scope="col">광고료</th><th scope="col">부가세</th><th scope="col">합계</th>
-                <th scope="col">{status === "awaiting" ? "확인일" : "입금"}</th><th scope="col"><span className="sr-only">처리</span></th>
+                <th scope="col">입금액</th><th scope="col">남은 금액</th>
+                <th scope="col">{status === "awaiting" ? "계약 확인" : status === "partial" ? "마지막 입금" : "전액 입금"}</th><th scope="col"><span className="sr-only">처리</span></th>
               </tr>
             </thead>
             <tbody>
-              {d.items.map((i) => (
-                <Fragment key={i.inquiryId}>
-                  <tr>
-                    <td className="nw"><b translate="no">{i.listingNo}</b><div className="fine">{i.officeName ?? "—"}</div></td>
-                    <td className="nw">{i.contractDate}</td>
-                    <td className="money nw">{won(i.adFee)}</td>
-                    <td className="money nw">{won(i.vat)}</td>
-                    <td className="money nw"><b>{won(i.total)}</b></td>
-                    <td className="nw">
-                      {i.receipt ? <>{i.receipt.receivedOn}<div className="fine">{AD_METHOD_KO[i.receipt.method] ?? i.receipt.method}{i.inPayout ? " · 지급에 포함" : ""}</div></> : fmtKst(i.confirmedAt)}
-                    </td>
-                    <td className="nw">
-                      <button className="mini sm" aria-expanded={open === i.inquiryId} onClick={() => setOpen(open === i.inquiryId ? null : i.inquiryId)}>
-                        {open === i.inquiryId ? "닫기" : i.receipt ? "배분 보기" : "입금 기록"}
-                      </button>
-                    </td>
-                  </tr>
-                  {open === i.inquiryId && (
+              {d.items.map((i) => {
+                const last = i.payment?.receipts.at(-1) ?? null;
+                return (
+                  <Fragment key={i.inquiryId}>
                     <tr>
-                      <td colSpan={7} className="rs-detail">
-                        <AdShares i={i} />
-                        {!i.receipt && <ReceiptForm i={i} onDone={() => { setOpen(null); void load(); }} />}
-                        <p className="fine"><Link href={`/admin/inquiries/${i.inquiryId}/contract`}>계약 내용 화면</Link>에서 입금 기록을 취소할 수 있습니다 (지급 전까지).</p>
+                      <td className="nw"><b translate="no">{i.listingNo}</b><div className="fine">{i.officeName ?? "—"}</div></td>
+                      <td className="nw">{i.contractDate}</td>
+                      <td className="money nw">{won(i.adFee)}</td>
+                      <td className="money nw">{won(i.vat)}</td>
+                      <td className="money nw"><b>{won(i.total)}</b></td>
+                      <td className="money nw">{won(i.paid)}{i.payment && i.payment.receipts.length > 1 && <div className="fine">{i.payment.receipts.length}회</div>}</td>
+                      <td className="money nw">{i.remaining > 0 ? <b>{won(i.remaining)}</b> : won(0)}</td>
+                      <td className="nw">
+                        {status === "awaiting" ? fmtKst(i.confirmedAt)
+                          : status === "partial" ? (last ? <>{last.receivedOn}<div className="fine">{AD_METHOD_KO[last.method] ?? last.method}</div></> : "—")
+                          : <>{i.payment?.paidInFullOn ?? "—"}<div className="fine">정산 월 {i.payment?.settleMonth ?? "—"}{i.inPayout ? " · 지급에 포함" : ""}</div></>}
+                      </td>
+                      <td className="nw">
+                        <button className="mini sm" aria-expanded={open === i.inquiryId} onClick={() => setOpen(open === i.inquiryId ? null : i.inquiryId)}>
+                          {open === i.inquiryId ? "닫기" : status === "received" ? "입금·배분 보기" : "입금 기록"}
+                        </button>
                       </td>
                     </tr>
-                  )}
-                </Fragment>
-              ))}
+                    {open === i.inquiryId && (
+                      <tr>
+                        <td colSpan={9} className="rs-detail">
+                          <AdShares i={i} />
+                          {i.payment && (
+                            <AdFeePaymentEditor
+                              key={`${i.payment.paid}:${i.payment.receipts.length}`}
+                              inquiryId={i.inquiryId}
+                              p={i.payment}
+                              locked={i.inPayout}
+                              onChanged={async (m) => { setMsg(`${i.listingNo}: ${m}`); await load(); }}
+                            />
+                          )}
+                          <p className="fine"><Link href={`/admin/inquiries/${i.inquiryId}/contract`}>계약 내용 화면</Link>에서도 입금을 기록하거나 취소할 수 있습니다 (지급 전까지).</p>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
               <tr className="rs-total">
                 <td colSpan={2}><b>합계 {d.totals.count}건</b></td>
                 <td className="money nw">{won(d.totals.adFee)}</td>
                 <td className="money nw">{won(d.totals.vat)}</td>
                 <td className="money nw"><b>{won(d.totals.total)}</b></td>
+                <td className="money nw">{won(d.totals.paid)}</td>
+                <td className="money nw"><b>{won(d.totals.remaining)}</b></td>
                 <td colSpan={2} />
               </tr>
             </tbody>
           </table>
         </div>
       )}
-      <p className="fine">광고료(부가세 제외)는 QR 매장 · 통역원 · 플랫폼으로 나눕니다. 받을 매장·통역원이 없으면 그 몫은 플랫폼이 가집니다.</p>
+      <p className="fine">
+        중개사가 광고료를 나눠서 보내면 받을 때마다 입금을 기록하세요. 합계(광고료 + 부가세)가 모두 들어오면 &lsquo;입금 완료&rsquo;가 되고, {AD_PAY_RULE}.
+        광고료(부가세 제외)는 QR 매장 · 통역원 · 플랫폼으로 나눕니다. 받을 매장·통역원이 없으면 그 몫은 플랫폼이 가집니다.
+      </p>
     </section>
   );
 }
@@ -624,43 +655,91 @@ function AdShares({ i }: { i: AdItem }) {
   );
 }
 
-function ReceiptForm({ i, onDone }: { i: AdItem; onDone: () => void }) {
-  const [today] = useState(kstToday);
-  const [on, setOn] = useState(today);
-  const [amount, setAmount] = useState(String(i.total));
-  const [method, setMethod] = useState("TRANSFER");
-  const [ref, setRef] = useState("");
-  const [busy, setBusy] = useState(false);
+// ───────────────────────────── 월별 광고료 합계 (세금계산서용) ─────────────────────────────
+
+interface MonthlyRow { month: string; officeId: string; officeName: string | null; contracts: number; adFee: number; vat: number; total: number; paid: number; unpaid: number }
+interface Monthly { from: string; to: string; items: MonthlyRow[]; totals: { contracts: number; adFee: number; vat: number; total: number; paid: number; unpaid: number } }
+
+/** per broker office per month: the figures for the monthly tax invoice (월합계 세금계산서) the platform issues */
+function MonthlyInvoiceTab() {
+  const [range, setRange] = useState(() => ({ from: kstThisMonth(), to: kstThisMonth() }));
+  const [from, setFrom] = useState(range.from);
+  const [to, setTo] = useState(range.to);
+  const [d, setD] = useState<Monthly | null>(null);
   const [err, setErr] = useState<unknown>(null);
-  async function save() {
-    setErr(null);
-    setBusy(true);
-    try {
-      await api(`/api/inquiries/${encodeURIComponent(i.inquiryId)}/contract-submission/ad-fee-receipt`, {
-        method: "POST", json: { receivedOn: on, amount, method, ...(ref.trim() ? { reference: ref.trim() } : {}) },
-      });
-      onDone();
-    } catch (e) {
-      setErr(e);
-    }
-    setBusy(false);
-  }
+  useEffect(() => {
+    let live = true;
+    api<Monthly>(`/api/admin/settlement/ad-fees/monthly?${new URLSearchParams(range)}`).then(
+      (x) => {
+        if (!live) return;
+        setD(x);
+        setErr(null);
+      },
+      (e) => live && setErr(e),
+    );
+    return () => {
+      live = false;
+    };
+  }, [range]);
+  const csvHref = `/api/admin/settlement/ad-fees/monthly?${new URLSearchParams({ ...range, format: "csv" })}`;
   return (
-    <div className="rs-sub">
-      <h3 style={{ marginTop: 0 }}>광고료 입금 확인 기록</h3>
-      <div className="filters">
-        <label>입금일 (한국 날짜)<input type="date" value={on} max={today} onChange={(e) => setOn(e.target.value)} /></label>
-        <label>입금액 (원)<input className="money" inputMode="numeric" value={withCommas(amount)} onChange={(e) => setAmount(digitsOnly(e.target.value))} /></label>
-        <label>입금 방법
-          <select value={method} onChange={(e) => setMethod(e.target.value)}>
-            {Object.entries(AD_METHOD_KO).map(([k, t]) => <option key={k} value={k}>{t}</option>)}
-          </select>
-        </label>
-        <label>참고 (선택)<input value={ref} maxLength={200} onChange={(e) => setRef(e.target.value)} placeholder="입금자명 등" /></label>
-        <button className="mini pri" disabled={busy || !on || !amount} onClick={save}>입금 확인 기록</button>
-      </div>
-      <p className="fine">입금액은 합계 {won(i.total)}(광고료 + 부가세)와 같아야 합니다.</p>
+    <section className="asec" aria-labelledby="inv-h">
+      <h2 id="inv-h">월별 광고료 합계 (세금계산서용) <span className="lock">기준: 운영자가 계약을 확인한 달</span></h2>
+      <p className="fine" style={{ marginTop: 0 }}>
+        광고료는 중개사가 최종 결정합니다(앱의 중개보수 계산은 참고값). 세금계산서는 플랫폼이 중개사무소별로 월 단위 발행합니다.
+        아래 금액을 보고 세금계산서를 따로 발행하세요(이 화면은 발행하지 않습니다).
+      </p>
+      <form
+        className="filters"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (from && to && from <= to) setRange({ from, to });
+        }}
+      >
+        <label>시작 월<input type="month" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+        <label>끝 월<input type="month" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+        <button className="mini" type="submit" disabled={!from || !to || from > to}>조회</button>
+        {d && d.items.length > 0 && <a className="mini" href={csvHref} download>CSV 내려받기</a>}
+      </form>
       <ErrorBox error={err} />
-    </div>
+      {d && d.items.length === 0 && <p className="empty">이 기간에 운영자가 확인한 광고료 계약이 없습니다.</p>}
+      {d && d.items.length > 0 && (
+        <div className="tblwrap">
+          <table className="tbl">
+            <caption className="sr-only">월별 광고료 합계 {d.from} ~ {d.to}</caption>
+            <thead>
+              <tr>
+                <th scope="col">월</th><th scope="col">중개사무소</th><th scope="col">계약 건수</th><th scope="col">광고료 (공급가액)</th><th scope="col">부가세</th>
+                <th scope="col">합계</th><th scope="col">입금액</th><th scope="col">미수금</th>
+              </tr>
+            </thead>
+            <tbody>
+              {d.items.map((r) => (
+                <tr key={`${r.month}|${r.officeId}`}>
+                  <td className="nw">{r.month}</td>
+                  <td>{r.officeName ?? r.officeId}</td>
+                  <td className="money">{r.contracts}건</td>
+                  <td className="money nw">{won(r.adFee)}</td>
+                  <td className="money nw">{won(r.vat)}</td>
+                  <td className="money nw"><b>{won(r.total)}</b></td>
+                  <td className="money nw">{won(r.paid)}</td>
+                  <td className="money nw">{r.unpaid > 0 ? <b>{won(r.unpaid)}</b> : won(0)}</td>
+                </tr>
+              ))}
+              <tr className="rs-total">
+                <td colSpan={2}><b>합계</b></td>
+                <td className="money">{d.totals.contracts}건</td>
+                <td className="money nw">{won(d.totals.adFee)}</td>
+                <td className="money nw">{won(d.totals.vat)}</td>
+                <td className="money nw"><b>{won(d.totals.total)}</b></td>
+                <td className="money nw">{won(d.totals.paid)}</td>
+                <td className="money nw"><b>{won(d.totals.unpaid)}</b></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="fine">입금액은 그 계약들에 지금까지 들어온 금액(입금 날짜와 관계없음), 미수금은 합계에서 입금액을 뺀 금액입니다. 운영자가 확인한 계약만 셉니다(확인 대기·반려 제외).</p>
+    </section>
   );
 }

@@ -26,6 +26,7 @@ import { Readable, Transform } from "node:stream";
 import type { ReadableStream as NodeWebReadableStream } from "node:stream/web";
 import { ZipFile } from "yazl";
 import { writeAudit } from "../audit";
+import { csvCell } from "../csv";
 import { ApiError, badRequest, forbidden, notFound } from "../errors";
 import { getDb, Prisma, type Db, type Tx } from "../db";
 import { can } from "../rbac/permissions";
@@ -338,13 +339,6 @@ export async function getArchiveBatch(actor: Actor, batchId: string, now = new D
   if (!b) throw notFound();
   const { purgeWindowDays } = await archiveSettings(db);
   return serializeBatch(b, purgeWindowDays, now);
-}
-
-/** CSV cell: quoted; formula-looking values are prefixed with ' (spreadsheet injection) */
-function csvCell(v: string | number): string {
-  let s = String(v);
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-  return `"${s.replace(/"/g, '""')}"`;
 }
 
 export const MANIFEST_COLUMNS = ["batchCode", "listingNo", "propertyNo", "address", "zipPath", "originalName", "sha256", "size", "uploadedAt", "uploader", "category", "rawAssetId"] as const;

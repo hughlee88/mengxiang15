@@ -9,7 +9,8 @@ import { fmtTime } from "./RawAssets";
 import { fmtDateTime } from "./labels";
 import { kstLocalInput, kstLocalToIso } from "./OrderLabels";
 import { normalizeWarnings, WarnText } from "./warnings";
-import { AD_METHOD_KO, FeeCard, SIDE_KO, CLASS_KO, COLLECTED_KO, kstToday, parsePct, pctBp, bpToInput, persistedFeeView, won, type FeeView, type PersistedFee } from "./SettlementCommon";
+import { AD_PAY_BD, AD_PAY_KO, AD_PAY_RULE, AdFeePaymentEditor, type AdFeePaymentView } from "./AdFeePayment";
+import { FeeCard, SIDE_KO, CLASS_KO, COLLECTED_KO, parsePct, pctBp, bpToInput, persistedFeeView, won, type FeeView, type PersistedFee } from "./SettlementCommon";
 import { useMe } from "./StaffShell";
 import { formatBytes, uploadErrorKo, uploadRawFile, type RawAsset } from "./upload";
 
@@ -32,7 +33,8 @@ interface Submission {
   paymentCompletedAt: string | null;
   /** 광고료 (부가세 별도); null = 이전 방식 계약 */
   adFeeAmount: number | null;
-  adFeeReceipt: AdFeeReceipt | null;
+  /** 광고료 입금 (confirmed ad-fee contracts): total / paid / remaining / receipts */
+  adFeePayment: AdFeePaymentView | null;
   document: RawAsset | null;
   note: string;
   status: "SUBMITTED" | "CONFIRMED" | "REJECTED";
@@ -44,7 +46,6 @@ interface Submission {
   editable: boolean;
   updatedAt: string;
 }
-interface AdFeeReceipt { receivedOn: string; amount: number; method: string; reference: string | null; recordedBy: string | null; recordedAt: string | null; settleMonth: string }
 type Side = "TENANT" | "LANDLORD" | "BUYER" | "SELLER";
 type Collected = Side | "BOTH";
 interface PreviewShare { partyTypeId: string; partyCode: string | null; partyName: string | null; ratioBp: number; amount: number; isRemainder: boolean; accountKind: string | null; accountId: string | null; accountName?: string | null; note: string | null }
@@ -232,8 +233,10 @@ export function ContractSubmissionPage({ inquiryId }: { inquiryId: string }) {
       <p className="badges" style={{ margin: "0 0 12px" }}>
         <span className="bd">물건 번호 <b translate="no">{v.listingNo}</b></span>
         {s ? <span className={`bd ${STATUS_BD[s.status]}`}>{STATUS_KO[s.status]}</span> : <span className="bd">아직 제출 안 함</span>}
-        {s?.payable && <span className="bd approved">{s.adFeeAmount !== null ? "광고료 입금 확인 · 배분 지급 대상" : "정산 지급 대상 (계약 확인 + 대금 집행 완료)"}</span>}
-        {s?.status === "CONFIRMED" && s.adFeeAmount !== null && !s.adFeeReceipt && <span className="bd pending">광고료 입금 대기</span>}
+        {s?.payable && <span className="bd approved">{s.adFeeAmount !== null ? "광고료 전액 입금 · 배분 지급 대상" : "정산 지급 대상 (계약 확인 + 대금 집행 완료)"}</span>}
+        {s?.adFeePayment && s.adFeePayment.status !== "PAID" && (
+          <span className={`bd ${AD_PAY_BD[s.adFeePayment.status]}`}>광고료 {AD_PAY_KO[s.adFeePayment.status]} · 남은 금액 {won(s.adFeePayment.remaining)}</span>
+        )}
         {s?.contractId && <span className="bd">계약 {s.contractId}</span>}
         {v?.contract && (
           <span className="bd" title="확인 시점에 저장된 요율표·광고료 배분 스냅샷">요율표 버전 {v.contract.feeRuleVersion} 적용 · 확인 {fmtDateTime(v.contract.createdAt)}</span>
@@ -284,10 +287,6 @@ export function ContractSubmissionPage({ inquiryId }: { inquiryId: string }) {
           s={s}
           locked={!!v.settlement?.some((f) => f.side !== "AD_FEE" && f.splits.some((x) => x.payout))}
           adLocked={!!v.settlement?.some((f) => f.side === "AD_FEE" && f.splits.some((x) => x.payout))}
-          adDue={(() => {
-            const f = v.settlement?.find((x) => x.side === "AD_FEE");
-            return f ? f.feeAmount + (f.brokerVatAmount ?? 0) : null;
-          })()}
           onSaved={onSaved}
           reload={load}
         />
@@ -362,7 +361,7 @@ function SettlementSection({ fees, broker }: { fees: PersistedFee[]; broker: boo
       </div>
       <p className="fine">
         {ad
-          ? "중개보수는 참고용이며 배분하지 않습니다. 광고료는 운영자가 입금을 확인하면 QR 매장·통역원 몫이 지급 대상이 됩니다 (정산 월 = 입금 확인일이 속한 달)."
+          ? "중개보수는 참고용이며 배분하지 않습니다. 광고료(합계: 광고료 + 부가세)가 모두 입금되면 QR 매장·통역원 몫이 지급 대상이 됩니다 (정산 월 = 전액 입금이 확인된 달)."
           : "상태: 예상(대금 집행 전) → 지급 대상(대금 집행 완료) → 지급 중(월 결산) → 지급 완료. 플랫폼 보유 몫은 지급하지 않습니다."}
       </p>
     </section>
@@ -387,7 +386,9 @@ function SubmissionView({ s }: { s: Submission }) {
     ...(Object.entries(s.agreedRateBp).map(([k, bp]) => [`${SIDE_KO[k] ?? k} 합의 요율`, pctBp(bp)]) as [string, string][]),
     ["부가세", s.brokerVatIncluded ? "별도 수령" : "별도 수령 안 함"],
     ...(s.adFeeAmount !== null ? ([["광고료 (부가세 별도)", won(s.adFeeAmount)]] as [string, string][]) : []),
-    ...(s.adFeeReceipt ? ([["광고료 입금 확인", `${s.adFeeReceipt.receivedOn} · ${won(s.adFeeReceipt.amount)} · ${AD_METHOD_KO[s.adFeeReceipt.method] ?? s.adFeeReceipt.method}`]] as [string, string][]) : []),
+    ...(s.adFeePayment
+      ? ([["광고료 입금", `${AD_PAY_KO[s.adFeePayment.status]} · 합계 ${won(s.adFeePayment.total)} 중 ${won(s.adFeePayment.paid)} 입금 · 남은 금액 ${won(s.adFeePayment.remaining)}${s.adFeePayment.paidInFullOn ? ` · 전액 입금 ${s.adFeePayment.paidInFullOn}` : ""}`]] as [string, string][])
+      : []),
     ["대금 집행 완료 (참고)", s.paymentCompletedAt ? fmtTime(s.paymentCompletedAt) : "아직 기록 없음"],
     ["메모", s.note || "-"],
   ];
@@ -715,10 +716,10 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
 
 /**
  * `locked`: a legacy share of this contract is already in a monthly payout → the payment date can no longer change.
- * `adLocked`: an ad-fee share is in a payout → the ad fee receipt can no longer be undone. `adDue`: ad fee + VAT.
+ * `adLocked`: an ad-fee share is in a payout → the ad fee receipts can no longer be undone.
  */
-function AdminActions({ inquiryId, s, locked, adLocked, adDue, onSaved, reload }: {
-  inquiryId: string; s: Submission; locked: boolean; adLocked: boolean; adDue: number | null; onSaved: (s: Submission, msg: string, w?: string[]) => void; reload: () => Promise<void>;
+function AdminActions({ inquiryId, s, locked, adLocked, onSaved, reload }: {
+  inquiryId: string; s: Submission; locked: boolean; adLocked: boolean; onSaved: (s: Submission, msg: string, w?: string[]) => void; reload: () => Promise<void>;
 }) {
   const [reason, setReason] = useState("");
   const [note, setNote] = useState("");
@@ -741,7 +742,7 @@ function AdminActions({ inquiryId, s, locked, adLocked, adDue, onSaved, reload }
   const confirm = () =>
     run(async () => {
       const r = await api<{ submission: Submission; contract: { id: string; feeRuleVersion: number }; warnings: string[] }>(`${base}/confirm`, { method: "POST", json: note.trim() ? { note: note.trim() } : {} });
-      onSaved(r.submission, `계약을 확인했습니다. 지금 적용 중인 광고료 배분과 요율표(버전 ${r.contract.feeRuleVersion})가 이 계약에 고정 저장되었습니다. 광고료 입금을 확인하면 아래에서 기록하세요.`, r.warnings);
+      onSaved(r.submission, `계약을 확인했습니다. 지금 적용 중인 광고료 배분과 요율표(버전 ${r.contract.feeRuleVersion})가 이 계약에 고정 저장되었습니다. 광고료가 들어오면 아래에서 입금을 기록하세요(나눠서 받으면 받을 때마다).`, r.warnings);
     });
   const reject = () => {
     if (!reason.trim()) {
@@ -783,14 +784,14 @@ function AdminActions({ inquiryId, s, locked, adLocked, adDue, onSaved, reload }
       )}
       {s.status === "REJECTED" && <p className="fine">반려된 계약입니다. 중개사가 수정해서 다시 제출하면 확인할 수 있습니다.</p>}
       {s.status === "CONFIRMED" && s.adFeeAmount !== null && (
-        <AdFeeReceiptBox inquiryId={inquiryId} s={s} adLocked={adLocked} adDue={adDue} reload={reload} />
+        <AdFeeReceiptBox inquiryId={inquiryId} s={s} adLocked={adLocked} reload={reload} />
       )}
       {s.status === "CONFIRMED" && (
         <>
           <p style={{ margin: "0 0 8px" }}>
             확인 완료 {s.reviewedAt ? fmtTime(s.reviewedAt) : ""} ·{" "}
             {s.adFeeAmount !== null ? (
-              <span>잔금(대금 집행) 날짜는 참고 기록입니다. 정산은 광고료 입금 기준입니다.</span>
+              <span>잔금(대금 집행) 날짜는 참고 기록입니다. 정산은 광고료 전액 입금 기준입니다.</span>
             ) : s.payable ? <b>정산 지급 대상</b> : <span>대금 집행 완료일이 기록되면 정산 지급 대상이 됩니다.</span>}
           </p>
           <div className="grid2">
@@ -814,91 +815,28 @@ function AdminActions({ inquiryId, s, locked, adLocked, adDue, onSaved, reload }
   );
 }
 
-/** 광고료 입금 확인 (ADMIN): record date / amount (= ad fee + VAT) / method / reference; undo while not in a payout. */
-function AdFeeReceiptBox({ inquiryId, s, adLocked, adDue, reload }: { inquiryId: string; s: Submission; adLocked: boolean; adDue: number | null; reload: () => Promise<void> }) {
-  const [on, setOn] = useState(kstToday());
-  const [amount, setAmount] = useState(adDue !== null ? String(adDue) : "");
-  const [method, setMethod] = useState("TRANSFER");
-  const [ref, setRef] = useState("");
-  const [why, setWhy] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<unknown>(null);
+/** 광고료 입금 (ADMIN): one or more receipts (partial payments) up to ad fee + VAT; undo a receipt while not in a payout. */
+function AdFeeReceiptBox({ inquiryId, s, adLocked, reload }: { inquiryId: string; s: Submission; adLocked: boolean; reload: () => Promise<void> }) {
   const [msg, setMsg] = useState<string | null>(null);
-  const url = `/api/inquiries/${encodeURIComponent(inquiryId)}/contract-submission/ad-fee-receipt`;
-  async function run(fn: () => Promise<string>) {
-    setErr(null);
-    setBusy(true);
-    try {
-      setMsg(await fn());
-      await reload();
-    } catch (e) {
-      setErr(e);
-    }
-    setBusy(false);
-  }
-  const r = s.adFeeReceipt;
+  const p = s.adFeePayment;
   return (
     <div className="rs-sub" style={{ marginBottom: 10 }}>
-      <h3 style={{ marginTop: 0 }}>광고료 입금 확인</h3>
+      <h3 style={{ marginTop: 0 }}>광고료 입금 <span className="lock">{AD_PAY_RULE}</span></h3>
       {msg && <p className="msg-ok" role="status">{msg}</p>}
-      {r ? (
-        <>
-          <p style={{ margin: "0 0 6px" }}>
-            <b>입금 확인 {r.receivedOn}</b> · {won(r.amount)} · {AD_METHOD_KO[r.method] ?? r.method}{r.reference ? ` · ${r.reference}` : ""} · 정산 월 {r.settleMonth}
-          </p>
-          {adLocked ? (
-            <p className="rs-note">이 광고료의 배분 몫이 이미 월 결산(지급)에 포함되어 입금 기록을 취소할 수 없습니다.</p>
-          ) : (
-            <div className="acts-row">
-              <label style={{ flex: 1, minWidth: 220 }}>취소 사유<input value={why} maxLength={300} onChange={(e) => setWhy(e.target.value)} placeholder="예: 다른 계약의 입금을 잘못 기록함" /></label>
-              <button
-                className="mini"
-                disabled={busy}
-                onClick={() => {
-                  if (!why.trim()) return setErr(new Error("취소 사유를 입력하세요."));
-                  return run(async () => {
-                    await api(`${url}/undo`, { method: "POST", json: { reason: why.trim() } });
-                    return "입금 기록을 취소했습니다.";
-                  });
-                }}
-              >
-                입금 기록 취소
-              </button>
-            </div>
-          )}
-        </>
+      {p ? (
+        <AdFeePaymentEditor
+          key={`${p.paid}:${p.receipts.length}`}
+          inquiryId={inquiryId}
+          p={p}
+          locked={adLocked}
+          onChanged={async (m) => {
+            setMsg(m);
+            await reload();
+          }}
+        />
       ) : (
-        <>
-          <p className="fine" style={{ marginTop: 0 }}>중개사가 보낸 합계 {adDue !== null ? won(adDue) : ""}(광고료 + 부가세)가 들어오면 기록하세요. 기록한 날짜가 속한 달에 QR 매장·통역원 몫을 정산합니다.</p>
-          <div className="grid2">
-            <label htmlFor="ad-on">입금일 (한국 날짜) *<input id="ad-on" type="date" value={on} max={kstToday()} onChange={(e) => setOn(e.target.value)} /></label>
-            <MoneyInput id="ad-amt" label="입금액 (원)" value={amount} onChange={setAmount} required />
-            <label htmlFor="ad-m">입금 방법 *
-              <select id="ad-m" value={method} onChange={(e) => setMethod(e.target.value)}>
-                {Object.entries(AD_METHOD_KO).map(([k, t]) => <option key={k} value={k}>{t}</option>)}
-              </select>
-            </label>
-            <label htmlFor="ad-ref">참고 (선택)<input id="ad-ref" maxLength={200} value={ref} onChange={(e) => setRef(e.target.value)} placeholder="예: 입금자명, 통장 거래 메모" /></label>
-          </div>
-          <div className="acts-row" style={{ marginTop: 8 }}>
-            <button
-              className="mini pri"
-              disabled={busy}
-              onClick={() => {
-                if (!on || !amount) return setErr(new Error("입금일과 입금액을 입력하세요."));
-                return run(async () => {
-                  const x = await api<{ warnings: string[] }>(url, { method: "POST", json: { receivedOn: on, amount, method, ...(ref.trim() ? { reference: ref.trim() } : {}) } });
-                  const closed = x.warnings.find((w) => w.startsWith("MONTH_ALREADY_CLOSED:"));
-                  return `광고료 입금을 기록했습니다.${closed ? ` ${closed.split(":")[1]}은 이미 결산한 달이라 '다시 결산'을 해야 지급 건에 들어갑니다.` : ""}`;
-                });
-              }}
-            >
-              광고료 입금 확인 기록
-            </button>
-          </div>
-        </>
+        <p className="fine">광고료 정산 내역이 없는 계약입니다.</p>
       )}
-      <ErrorBox error={err} />
     </div>
   );
 }

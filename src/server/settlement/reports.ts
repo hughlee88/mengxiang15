@@ -5,7 +5,7 @@
  *    Real-estate shares only — commerce (shop / travel / ads) lives in order_splits and is never read here, so a
  *    STORE response can never contain shop / travel figures. Allow-listed fields per role.
  *
- * Period: from / to = KST calendar dates (inclusive). A contract's basis date = the ad fee receipt date (광고료 계약,
+ * Period: from / to = KST calendar dates (inclusive). A contract's basis date = the ad fee full-payment date (광고료 계약,
  * 2026-12-12) or the payment completion (legacy contracts); before that the contract date (ESTIMATED). Settlement month of
  * a share: see ad-fee.ts shareSettleMonth.
  */
@@ -17,7 +17,7 @@ import { AccountKind } from "../db/generated/enums";
 import { ownPayeeAccount, type Actor } from "../rbac/ownership";
 import { can } from "../rbac/permissions";
 import { parsePeriod } from "../stores/stats";
-import { serializeAdFeeReceipt, shareBasisAt, shareSettleMonth } from "./ad-fee";
+import { serializeAdFeePayment, shareBasisAt, shareSettleMonth } from "./ad-fee";
 import { accountNames, feeInclude, serializeFee } from "./contract-settlement";
 import { shareStatus, type ShareStatus } from "./engine";
 import { kstDateOf } from "./months";
@@ -32,8 +32,8 @@ const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 export type DateField = "basis" | "contract" | "payment" | "receipt";
 
 /**
- * live, ADMIN-confirmed contracts whose basis date lies in the period: ad-fee contracts — ad fee receipt date, else
- * contract date; legacy contracts — payment completion, else contract date. "receipt": ad fee receipt date only.
+ * live, ADMIN-confirmed contracts whose basis date lies in the period: ad-fee contracts — date the ad fee + VAT was fully
+ * paid, else contract date; legacy contracts — payment completion, else contract date. "receipt": full-payment date only.
  */
 function contractBasisWhere(p: Period, dateField: DateField): Prisma.ContractWhereInput {
   const pay = { gte: p.start, lt: p.end };
@@ -41,11 +41,11 @@ function contractBasisWhere(p: Period, dateField: DateField): Prisma.ContractWhe
   const sub: Prisma.ContractSubmissionWhereInput =
     dateField === "payment" ? { paymentCompletedAt: pay }
     : dateField === "contract" ? { contractDate: cdate }
-    : dateField === "receipt" ? { adFeeReceivedOn: cdate }
+    : dateField === "receipt" ? { adFeePaidInFullOn: cdate }
     : {
         OR: [
-          { adFeeAmount: { not: null }, adFeeReceivedOn: cdate },
-          { adFeeAmount: { not: null }, adFeeReceivedOn: null, contractDate: cdate },
+          { adFeeAmount: { not: null }, adFeePaidInFullOn: cdate },
+          { adFeeAmount: { not: null }, adFeePaidInFullOn: null, contractDate: cdate },
           { adFeeAmount: null, paymentCompletedAt: pay },
           { adFeeAmount: null, paymentCompletedAt: null, contractDate: cdate },
         ],
@@ -54,7 +54,7 @@ function contractBasisWhere(p: Period, dateField: DateField): Prisma.ContractWhe
 }
 
 /** settlement month of the contract: AD_FEE basis for ad-fee contracts, payment month for legacy ones; null while not reached */
-const settleMonthOf = (sub: { adFeeAmount: bigint | null; paymentCompletedAt: Date | null; adFeeReceivedOn: Date | null } | null) =>
+const settleMonthOf = (sub: { adFeeAmount: bigint | null; paymentCompletedAt: Date | null; adFeePaidInFullOn: Date | null } | null) =>
   sub ? shareSettleMonth(sub.adFeeAmount !== null ? "AD_FEE" : "TENANT", sub) : null;
 
 // ───────────────────────────── ADMIN: per contract ─────────────────────────────
@@ -68,7 +68,7 @@ const contractInclude = {
   submission: {
     select: {
       id: true, officeId: true, contractDate: true, paymentCompletedAt: true, feeCollectedFrom: true, brokerVatIncluded: true, listing: { select: { id: true, listingNo: true } },
-      adFeeAmount: true, adFeeReceivedOn: true, adFeeReceivedAmount: true, adFeeReceivedMethod: true, adFeeReceivedRef: true, adFeeReceivedBy: true, adFeeReceivedAt: true,
+      status: true, adFeeAmount: true, adFeePaidAmount: true, adFeePaidInFullOn: true, adFeeReceipts: { orderBy: [{ receivedOn: "asc" }, { recordedAt: "asc" }, { id: "asc" }] },
     },
   },
   inquiry: { select: { id: true, kind: true, storeId: true, interpreterId: true } },
@@ -113,7 +113,7 @@ async function serializeContracts(db: Db, rows: ContractRow[]) {
       settleMonth: settleMonthOf(sub),
       /** AD_FEE: 광고료 contract (2026-12-12); LEGACY: confirmed under the old brokerage-fee split */
       model: ad ? "AD_FEE" : "LEGACY",
-      adFee: ad && sub ? { amount: ad.feeAmount, vat: ad.brokerVatAmount ?? 0, total: ad.feeAmount + (ad.brokerVatAmount ?? 0), receipt: serializeAdFeeReceipt(sub) } : null,
+      adFee: ad && sub ? { amount: ad.feeAmount, vat: ad.brokerVatAmount ?? 0, total: ad.feeAmount + (ad.brokerVatAmount ?? 0), payment: serializeAdFeePayment({ ...sub, contract: { fees: c.fees.filter((f) => f.side === "AD_FEE") } }) } : null,
       feeRuleVersion: c.feeRuleVersion.version,
       feeCollectedFrom: c.submission?.feeCollectedFrom ?? null,
       override: c.override ? { reason: c.overrideReason, by: c.overriddenBy, at: c.overriddenAt?.toISOString() ?? null, value: c.override } : null,
@@ -174,7 +174,7 @@ export async function adminSettlementSummary(db: Db, actor: Actor, q: unknown, n
       include: {
         partyType: { select: { code: true, nameKo: true, resolver: true, sort: true } },
         payout: { select: { status: true } },
-        fee: { select: { side: true, contract: { select: { submission: { select: { contractDate: true, paymentCompletedAt: true, adFeeReceivedOn: true } } } } } },
+        fee: { select: { side: true, contract: { select: { submission: { select: { contractDate: true, paymentCompletedAt: true, adFeePaidInFullOn: true } } } } } },
       },
     }),
     db.brokerageFee.findMany({ where: { status: { not: "OK" }, reference: false, contract: contractWhere }, select: { status: true, feeAmount: true, contractId: true } }),
@@ -232,7 +232,7 @@ export const ownQuery = z.object({ from: ymd.optional(), to: ymd.optional() }).s
 
 export type OwnStatus = "ESTIMATED" | "PAYABLE" | "PAID";
 
-/** Own shares + totals. Status: ESTIMATED (ad fee not received / payment not completed) / PAYABLE (incl. in a pending payout) / PAID. */
+/** Own shares + totals. Status: ESTIMATED (ad fee not fully paid / payment not completed) / PAYABLE (incl. in a pending payout) / PAID. */
 export async function ownSettlement(db: Db, actor: Actor, q: unknown, now = new Date()) {
   if (!can(actor.role, "settlement:read_own")) throw forbidden();
   const acc = ownPayeeAccount(actor);
@@ -246,7 +246,7 @@ export async function ownSettlement(db: Db, actor: Actor, q: unknown, now = new 
       fee: {
         select: {
           side: true, transactionAmount: true, feeAmount: true, rateAppliedBp: true, contractId: true,
-          contract: { select: { dealKind: true, inquiryId: true, submission: { select: { contractDate: true, paymentCompletedAt: true, adFeeReceivedOn: true, listing: { select: { listingNo: true } } } } } },
+          contract: { select: { dealKind: true, inquiryId: true, submission: { select: { contractDate: true, paymentCompletedAt: true, adFeePaidInFullOn: true, listing: { select: { listingNo: true } } } } } },
         },
       },
     },
@@ -265,8 +265,8 @@ export async function ownSettlement(db: Db, actor: Actor, q: unknown, now = new 
       payerSide: s.fee.side,
       contractDate: day(sub?.contractDate ?? null),
       paymentCompletedAt: paid?.toISOString() ?? null,
-      /** ad fee receipt date (AD_FEE shares) — the settlement basis since 2026-12-12 */
-      adFeeReceivedOn: s.fee.side === "AD_FEE" && sub?.adFeeReceivedOn ? day(sub.adFeeReceivedOn) : null,
+      /** date the ad fee + VAT was fully paid (AD_FEE shares) — the settlement basis since 2026-12-12 (null: not fully paid yet) */
+      adFeeReceivedOn: s.fee.side === "AD_FEE" && sub?.adFeePaidInFullOn ? day(sub.adFeePaidInFullOn) : null,
       settleMonth: shareSettleMonth(s.fee.side, sub),
       ratioBp: s.ratioBp,
       amount: moneyToApi(s.amount),
@@ -284,6 +284,6 @@ export async function ownSettlement(db: Db, actor: Actor, q: unknown, now = new 
     accountKind: acc.accountKind,
     items,
     totals: { estimated: sum("ESTIMATED"), payable: sum("PAYABLE"), paid: sum("PAID"), count: items.length },
-    note: `금액은 원 단위 정수입니다. 기준일: 광고료 입금 확인일(정산 월), 입금 전 건은 계약일. 이전 방식 계약은 대금 집행 완료일. 조회 기준 ${kstDateOf(now)}.`,
+    note: `금액은 원 단위 정수입니다. 기준일: 광고료 전액 입금이 확인된 날(정산 월), 그 전 건은 계약일. 이전 방식 계약은 대금 집행 완료일. 조회 기준 ${kstDateOf(now)}.`,
   };
 }

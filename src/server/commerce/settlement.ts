@@ -248,7 +248,7 @@ export function revenueView(acc: RevenueAcc, adFees = ZERO, travelCommission = Z
     /** 여행사 예약(travel_bookings) 플랫폼 수수료, VAT excluded (travel/bookings.ts travelCommissionByMonth) */
     travelCommission: moneyToApi(travelCommission),
     travelBookings,
-    /** 부동산 광고 수익 (2026-12-12): platform share of RECEIVED broker ad fees by receipt month, VAT excluded (settlement/ad-fee.ts) */
+    /** 부동산 광고 수익 (2026-12-12): platform share of FULLY PAID broker ad fees by the month they became fully paid, VAT excluded (settlement/ad-fee.ts) */
     realEstateAd: moneyToApi(reAd),
     realEstateAdContracts: realEstateAd?.count ?? 0,
     costMissing: { orders: acc.costMissingOrders.size, platformShare: moneyToApi(acc.costMissingShare) },

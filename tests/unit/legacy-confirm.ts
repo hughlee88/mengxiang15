@@ -35,7 +35,7 @@ export async function confirmLegacy(db: Db, actor: Actor, inquiryId: string) {
     return { contractId: r.contract.id, warnings };
   });
   const c = await db.contract.findUniqueOrThrow({ where: { id: out.contractId }, include: { feeRuleVersion: { select: { version: true } } } });
-  const sub = await db.contractSubmission.findUniqueOrThrow({ where: { inquiryId }, include: { document: true } });
+  const sub = await db.contractSubmission.findUniqueOrThrow({ where: { inquiryId }, include: S.submissionInclude });
   return {
     submission: S.serializeSubmission(sub),
     contract: { id: c.id, feeRuleVersion: c.feeRuleVersion.version },

@@ -228,9 +228,9 @@ export const feeInclude = {
 export type FeeWithSplits = Prisma.BrokerageFeeGetPayload<{ include: typeof feeInclude }>;
 
 /** settlement basis facts of the contract's submission (null: none) */
-export type SubmissionBasis = { paymentCompletedAt: Date | null; adFeeReceivedOn?: Date | null } | null;
+export type SubmissionBasis = { paymentCompletedAt: Date | null; adFeePaidInFullOn?: Date | null } | null;
 
-/** `basisAt`: the share's settlement basis (ad fee receipt for AD_FEE, payment completion for legacy) — see shareBasisAt */
+/** `basisAt`: the share's settlement basis (ad fee fully paid for AD_FEE, payment completion for legacy) — see shareBasisAt */
 export function serializeShare(s: FeeWithSplits["splits"][number], basisAt: Date | null, accountName?: string | null) {
   return {
     id: s.id,

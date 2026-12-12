@@ -438,7 +438,7 @@ function RevenueBox({ r, ads, month }: { r: Revenue; ads: Overview["ads"]; month
           <tbody>
             <tr><th scope="row">판매자 상품 수수료</th><td className="money nw">{won(r.sellerItemFees)}</td><td className="fine">부가세 별도 (12월 9일 이전에 받은 여행 상품 주문 포함)</td></tr>
             <tr><th scope="row">여행사 예약 수수료</th><td className="money nw">{won(r.travelCommission)}</td><td className="fine">부가세 별도 · 이용 완료·노쇼는 이용일, 취소는 취소일이 속한 달 ({r.travelBookings}건) · 받을 돈 기준 — 실제 입금은 「여행 예약 실적」에서 확인</td></tr>
-            <tr><th scope="row">부동산 광고 수익</th><td className="money nw">{won(r.realEstateAd)}</td><td className="fine">부가세 별도 · 중개사무소 광고료 중 플랫폼 몫 (QR 매장·통역원 몫 제외) · 광고료 입금 확인일이 속한 달 ({r.realEstateAdContracts}건) · 자세한 내용은 「부동산 정산」</td></tr>
+            <tr><th scope="row">부동산 광고 수익</th><td className="money nw">{won(r.realEstateAd)}</td><td className="fine">부가세 별도 · 중개사무소 광고료 중 플랫폼 몫 (QR 매장·통역원 몫 제외) · 광고료 전액 입금이 확인된 달 ({r.realEstateAdContracts}건) · 자세한 내용은 「부동산 정산」</td></tr>
             <tr>
               <th scope="row">플랫폼 매입 상품 매출이익</th>
               <td className="money nw" style={r.platformItemMargin < 0 ? { color: "var(--errInk)" } : undefined}>{won(r.platformItemMargin)}</td>
