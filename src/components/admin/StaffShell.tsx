@@ -1,7 +1,8 @@
 "use client";
 
-import { createContext, use, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, use, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { api, type Me } from "./api";
 import { PASSWORD_PAGE, ROLE_KO } from "./labels";
 import { STORE_HOME, SUPPLIER_ROLES, contentHome, isCurrent, navModel, type NavGroupKey, type NavItem, type ShellPage } from "./nav";
@@ -102,10 +103,16 @@ function NavLink({ item, current }: { item: NavItem; current: ShellPage }) {
  * Staff menu (src/components/admin/nav.ts). Small menus: one flat row. ADMIN: two levels — group buttons (disclosure
  * pattern: aria-expanded / aria-controls; ←/→/Home/End move between groups) and the open group's links. The group of
  * the current page is open on load and marked "현재"; the current link has aria-current="page".
+ * Clicking another group goes to that group's first page (2026-12-12 owner report: the previous page's content stayed
+ * under a newly opened group, e.g. 매물 관리 under 상담).
  */
 function StaffNav({ me, current }: { me: Me; current: ShellPage }) {
   const model = navModel(me, current);
   const [open, setOpen] = useState<NavGroupKey | null>(null);
+  const router = useRouter();
+  // pages stay mounted but hidden (cacheComponents → Activity): forget the group picked on this page when it is hidden,
+  // so coming back shows the page's own group, not the one that was clicked before leaving
+  useLayoutEffect(() => () => setOpen(null), []);
   const btns = useRef<(HTMLButtonElement | null)[]>([]);
   if (model.mode === "flat")
     return (
@@ -136,7 +143,10 @@ function StaffNav({ me, current }: { me: Me; current: ShellPage }) {
               aria-expanded={x.key === g.key}
               aria-controls="anav-items"
               title={x.hint}
-              onClick={() => setOpen(x.key)}
+              onClick={() => {
+                setOpen(x.key);
+                if (!x.current && x.items[0]) router.push(x.items[0].href);
+              }}
               onKeyDown={(e) => onKey(e, idx)}
             >
               {x.label}
