@@ -233,12 +233,11 @@ export async function ListingDetail({ locale, id }: { locale: Locale; id: string
           s={{ photos: tr("detail.photos"), enlarge: tr("detail.enlarge"), close: tr("detail.closeViewer"), viewer: tr("detail.viewer"), defects: tr("detail.defects"), asIs: tr("detail.defectAsIs"), ref: tr("media.reference") }}
         />
 
-        {l.approxLocation && (
-          // approximate point only (snapped to ~500 m by the server); no copy-address button for listings
-          <section className="sec" aria-labelledby="approx-h">
-            <h2 id="approx-h">{tr("map.approxTitle")}</h2>
-            <MapButtons point={l.approxLocation} name={tr("map.approxPin")} locale={locale} approx />
-            <p className="fine" style={{ margin: "6px 0 0" }}>{tr("map.approxNote")}</p>
+        {(l.location || l.addressKo) && (
+          // exact point (staff-entered or geocoded from 소재지) + Korean map search / copy-address buttons (2026-12-12)
+          <section className="sec" aria-labelledby="map-h">
+            <h2 id="map-h">{tr("map.title")}</h2>
+            <MapButtons point={l.location} name={title} locale={locale} addressKo={l.addressKo} addressZh={l.addressZh} />
           </section>
         )}
 

@@ -1,5 +1,6 @@
 import { safeExternalHref } from "@/lib/external-link";
-import { approxPoint, pointOf, toLatLng } from "@/lib/geo";
+import { pointOf, toLatLng } from "@/lib/geo";
+import { coordsStatusOf } from "../geo/geocode";
 import { missingLegal, type LegalValues } from "@/lib/legal";
 import { fallbackOrder, fromDbLang, type ApiLang } from "@/lib/lang";
 import { moneyToApi } from "@/lib/money";
@@ -195,19 +196,25 @@ function rowMissing(l: ListingFull, lang: ApiLang, r: ListingI18n | undefined) {
   return translationMissingFor(l, lang, cleanFields(r?.fields), cleanFieldSources(r?.fieldSources));
 }
 
-/** exact map point (staff only) */
-export function staffLocationOf(l: Pick<Listing, "lat" | "lng">) {
+/** map point {lat, lng} — exact, staff and customers alike (owner decision 2026-12-12); null = none */
+export function listingLocationOf(l: Pick<Listing, "lat" | "lng">) {
   const p = pointOf(l);
   return p ? toLatLng(p) : null;
 }
 
 /**
- * Public map point of a listing: the stored point snapped to the 0.005° grid (≈ 500 m). The exact point never leaves the
- * server in any customer response / page (owner decision 2026-12-10).
+ * Addresses for the customer location block: the legal 소재지 as the broker wrote it (Korean) and its published zh-CN
+ * translation (null when not published, when the Korean value changed since it was translated, or when the value has
+ * no Hangul — then the Korean text is the address).
  */
-export function publicApproxLocation(l: Pick<Listing, "lat" | "lng">) {
-  const p = pointOf(l);
-  return p ? approxPoint(p) : null;
+export function listingAddresses(l: Pick<Listing, "addr"> & { i18n: Pick<ListingI18n, "lang" | "fields" | "fieldSources" | "reviewStatus">[] }) {
+  const ko = l.addr?.trim() || null;
+  if (!ko || !hasHangul(ko)) return { addressKo: ko, addressZh: null };
+  const zh = l.i18n.find((r) => r.lang === "zh_CN" && r.reviewStatus === "published");
+  const t = zh ? cleanFields(zh.fields).addr : undefined;
+  const from = zh ? cleanFieldSources(zh.fieldSources).addr : undefined;
+  const fresh = from === undefined || from.trim() === ko;
+  return { addressKo: ko, addressZh: t && fresh ? t : null };
 }
 
 /** Staff (ADMIN/BROKER/INTERPRETER) view. */
@@ -232,8 +239,10 @@ export function toStaffListing(l: ListingFull, viewerRole: Role) {
     est: (l.est as Record<string, string | number> | null) ?? {},
     /** optional external link (homepage / landing page); null = none */
     linkUrl: l.linkUrl ?? null,
-    /** 지도 좌표 — EXACT point, staff view only (customers get approxLocation); null = not entered */
-    location: staffLocationOf(l),
+    /** 지도 좌표 (exact, also public); null = none */
+    location: listingLocationOf(l),
+    /** "manual" (staff entered) | "geocoded" (found from 소재지) | "notFound" (automatic search failed) | "none" */
+    coordsStatus: coordsStatusOf(l, l.addr),
     i18n,
     /** non-empty free-text legal/est values of this listing (Korean source) that translators translate into i18n[lang].fields */
     translatableFields: translatableFields(textSourceOf(l)),
@@ -420,8 +429,10 @@ export function toPublicListing(l: ListingFull, requested: ApiLang) {
     untranslated: loc.untranslated,
     /** optional external link (normalized http(s) href, opened in a new tab); null = none */
     linkUrl: safeExternalHref(l.linkUrl),
-    /** APPROXIMATE map point ({lat, lng} snapped to ~500 m, radiusM); the exact point is staff-only. null = none */
-    approxLocation: publicApproxLocation(l),
+    /** map point {lat, lng} (exact; staff-entered or geocoded from 소재지); null = none */
+    location: listingLocationOf(l),
+    /** legal 소재지 (Korean original) + its published zh-CN translation, for map search / copy buttons */
+    ...listingAddresses(l),
     media,
     approvedAt: l.approvedAt?.toISOString() ?? null,
   };

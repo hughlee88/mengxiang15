@@ -9,6 +9,7 @@ import { runTranslationJobs } from "./translate/jobs";
 import { runMediaJobs } from "./media/pipeline";
 import { cleanupSellPhotos } from "./inquiries/sell-photos";
 import { runTravelCommissionOverdue, runTravelResultNeeded } from "./travel/bookings";
+import { runGeocodeBackfill } from "./geo/sync";
 
 export interface JobsTick {
   translations: unknown;
@@ -22,6 +23,8 @@ export interface JobsTick {
   travelCommission: unknown;
   /** travel bookings still 예약 확정 after the service date → 결과 입력 필요 notice, once per booking per KST day */
   travelResult: unknown;
+  /** missing map points of listings / tours / partners from their Korean address (Kakao; skipped without KAKAO_REST_API_KEY) */
+  geocode: unknown;
   errors: string[];
   ms: number;
 }
@@ -45,11 +48,12 @@ export async function runJobsOnce(db: Db = getDb()): Promise<JobsTick> {
   const travelResult = await safe("travelResult", () => runTravelResultNeeded({ db }));
   const notifications = await safe("notifications", () => sendPendingNotifications({ db }));
   const sellPhotos = await safe("sellPhotos", () => cleanupSellPhotos({ db }));
+  const geocode = await safe("geocode", () => runGeocodeBackfill({ db }));
   const media = await safe("media", async () => {
     const r = await runMediaJobs({ db });
     // per-item failures are recorded on the row / audit log; surface them in the tick report too
     for (const e of r.errors) errors.push(`media ${e}`);
     return { videos: r.videos, photos: r.photos };
   });
-  return { translations, reminders, travelCommission, travelResult, notifications, sellPhotos, media, errors, ms: Date.now() - t0 };
+  return { translations, reminders, travelCommission, travelResult, notifications, sellPhotos, geocode, media, errors, ms: Date.now() - t0 };
 }

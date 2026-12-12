@@ -96,7 +96,7 @@ async function Detail({ params }: { params: PageProps<"/[locale]/ad/[id]">["para
               <CopyButton value={x.wechatId} label={tr("ad.copyWechat")} done={tr("common.copied")} failed={tr("common.copyFail")} />
             </div>
           )}
-          <MapButtons point={x.location} name={x.text.title} locale={locale} otherUrl={x.mapUrl} addressKo={x.addressKo} />
+          <MapButtons point={x.location} name={x.text.title} locale={locale} otherUrl={x.mapUrl} addressKo={x.addressKo} addressZh={x.addressZh} />
           <ExternalLinkButton url={x.linkUrl} locale={locale} />
         </section>
       </main>

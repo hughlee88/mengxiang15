@@ -11,7 +11,7 @@ import { formatWon } from "@/lib/money";
 import type { toStaffContent } from "@/server/content/serialize";
 import { formatPoint, parseCoordinates, toLatLng, type LatLng } from "@/lib/geo";
 import { api } from "./api";
-import { CoordsField } from "./CoordsField";
+import { CoordsField, type CoordsStatus } from "./CoordsField";
 import { ContentMedia } from "./ContentMedia";
 import { ContentTranslation } from "./ContentTranslation";
 import { ErrorBox, MissingList } from "./ErrorBox";
@@ -351,7 +351,10 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
     if (f.kind === "coords")
       return (
         <div key={f.key} style={{ gridColumn: "1 / -1" }}>
-          <CoordsField id={id} value={v} disabled={ro} name={ko.title || "위치"} onChange={set} note="고객 화면에 이 위치가 그대로 표시되고, 고객이 가오더(Amap)·바이두·네이버 지도로 열 수 있습니다." />
+          <CoordsField
+            id={id} value={v} disabled={ro} name={ko.title || "위치"} onChange={set} status={(item as { coordsStatus?: CoordsStatus } | null)?.coordsStatus} initial={item ? init[f.key] : undefined}
+            note="비워 두면 한국어 주소로 자동으로 찾습니다. 고객 화면에 이 위치가 그대로 표시되고, 고객이 Amap(高德)·바이두·네이버·카카오 지도로 열 수 있습니다."
+          />
         </div>
       );
     if (f.kind === "bool")

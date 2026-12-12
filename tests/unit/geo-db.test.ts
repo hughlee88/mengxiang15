@@ -1,8 +1,9 @@
 /**
- * Map coordinates (owner decision 2026-12-10) against a real database:
- *  - listings: broker / admin round trip, no re-approval, interpreter cannot edit, public API + rendered map buttons
- *    carry only the ~500 m snapped point (never the exact digits)
- *  - tours / partners: staff round trip, exact public point + Korean address, travel product shows its tour's place
+ * Map coordinates (owner decisions 2026-12-10 / 2026-12-12) against a real database:
+ *  - listings: broker / admin round trip, no re-approval, interpreter cannot edit, public API + rendered map block carry
+ *    the EXACT point and the Korean / published Chinese 소재지
+ *  - tours / partners: staff round trip, exact public point + Korean / Chinese address, travel product shows its tour
+ *  - automatic coordinates (Kakao, fetch MOCKED): create / address change / manual wins / clear → automatic / no key
  * Runs against a THROWAWAY database after `prisma migrate deploy` + `prisma db seed`. Skipped unless M15_TEST_DATABASE_URL:
  *   M15_TEST_DATABASE_URL=postgresql://…/m15_test_xxx npx vitest run tests/unit/geo-db.test.ts
  */
@@ -42,9 +43,7 @@ async function get(h: Handler, path: string, params: Record<string, string>) {
   return { status: res.status, text: await res.text() };
 }
 
-// exact points chosen off the 0.005° grid so a leak is detectable
 const EXACT = { lat: 33.483217, lng: 126.487693 };
-const SNAP = { lat: 33.485, lng: 126.49 };
 
 d("map coordinates — DB", () => {
   let db: ReturnType<typeof import("@/server/db")["getDb"]>;
@@ -126,35 +125,47 @@ d("map coordinates — DB", () => {
     expect(v.legalConfirmation.required).toBe(false);
   });
 
-  it("listing: public API and rendered map buttons carry only the snapped point", async () => {
+  it("listing: public API and the rendered map block carry the exact point and both addresses", async () => {
     const { GET } = await import("@/app/api/public/listings/[id]/route");
     for (const lang of ["zh-CN", "ko"]) {
       const r = await get(GET as unknown as Handler, `/api/public/listings/${listingId}?lang=${lang}`, { id: listingId });
       expect(r.status).toBe(200);
-      expect(r.text).not.toContain("33.483217");
-      expect(r.text).not.toContain("126.487693");
-      expect(JSON.parse(r.text).data.approxLocation).toEqual({ ...SNAP, radiusM: 500 });
+      const data = JSON.parse(r.text).data;
+      expect(data.location).toEqual(EXACT);
+      expect(data.approxLocation).toBeUndefined();
+      expect(data.addressKo).toBe("제주시 노형동 (예시)");
+      expect(data.addressZh).toBe("济州市 老衡洞（示例）");
+      expect(r.text).not.toMatch(/coordsSource|geocode/);
     }
     const p = await listings.getPublicListing(listingId, "zh-CN");
     const { MapButtons } = await import("@/components/customer/MapButtons");
-    const html = renderToStaticMarkup(createElement(MapButtons, { point: p.approxLocation, name: "房源大致位置", locale: "zh-CN", approx: true }));
-    expect(html).toContain("position=126.490000,33.485000");
-    expect(html).toContain("location=33.485000,126.490000");
-    expect(html).toContain("map.naver.com/p?c=126.490000,33.485000,15");
-    expect(html).not.toMatch(/483217|487693/);
+    const html = renderToStaticMarkup(createElement(MapButtons, { point: p.location, name: p.text.title, locale: "zh-CN", addressKo: p.addressKo, addressZh: p.addressZh }));
+    expect(html).toContain("position=126.487693,33.483217");
+    expect(html).toContain("location=33.483217,126.487693");
+    expect(html).toContain("map.naver.com/p?c=126.487693,33.483217,17");
+    expect(html).toContain("map.kakao.com/link/map/");
+    expect(html).toContain("复制中文地址");
+    expect(html).toContain("复制韩文地址");
+    expect(html).not.toContain("大致位置");
     expect(html).toContain('target="_blank"');
     expect(html).toContain('rel="noopener noreferrer nofollow"');
     expect(html).not.toMatch(/<script|<iframe/);
-    // feed / similar cards have no point at all
-    const feed = await listings.listPublicListings({ sec: "rent", lang: "zh-CN", take: 50 });
-    expect(JSON.stringify(feed)).not.toMatch(/483217|487693/);
   });
 
-  it("listing: removing the point", async () => {
+  it("listing: removing the point (no key → stays empty; customers get address search links + copy buttons)", async () => {
     const v = await listings.updateListing(broker1, listingId, { location: null }, "ip");
     expect(v.location).toBeNull();
+    expect(v.coordsStatus).toBe("none");
     expect(v.status).toBe("approved");
-    expect((await listings.getPublicListing(listingId, "zh-CN")).approxLocation).toBeNull();
+    const p = await listings.getPublicListing(listingId, "zh-CN");
+    expect(p.location).toBeNull();
+    const { MapButtons } = await import("@/components/customer/MapButtons");
+    const html = renderToStaticMarkup(createElement(MapButtons, { point: p.location, name: p.text.title, locale: "zh-CN", addressKo: p.addressKo, addressZh: p.addressZh }));
+    expect(html).not.toContain("uri.amap.com");
+    expect(html).not.toContain("api.map.baidu.com");
+    expect(html).toContain("粘贴到高德或百度地图的搜索框查找");
+    expect(html).toContain(`https://map.kakao.com/link/search/${encodeURIComponent("제주시 노형동 (예시)")}`);
+    expect(html).toContain(`https://map.naver.com/p/search/${encodeURIComponent("제주시 노형동 (예시)")}`);
   });
 
   it("tour: staff round trip, public exact point + Korean address, travel product shows the tour place", async () => {
@@ -167,16 +178,17 @@ d("map coordinates — DB", () => {
     await db.tour.update({ where: { id: tourId }, data: { status: "approved", approvedAt: new Date(), approvedBy: admin.id } });
     await db.contentI18n.create({ data: { ownerType: "TOUR", ownerId: tourId, lang: "zh_CN", title: `${tag} 景点`, extra: { address: "西归浦市 城山邑（示例）" }, source: "human", reviewStatus: "published" } });
 
-    const t = (await pub.getPublicContent("TOUR", tourId, "zh-CN")) as unknown as { location: unknown; addressKo: string | null };
+    const t = (await pub.getPublicContent("TOUR", tourId, "zh-CN")) as unknown as { location: unknown; addressKo: string | null; addressZh: string | null };
     expect(t.location).toEqual({ lat: 33.458056, lng: 126.9425 });
     expect(t.addressKo).toBe("서귀포시 성산읍 (예시)");
+    expect(t.addressZh).toBe("西归浦市 城山邑（示例）");
 
     const tp = await content.createContent(admin, "TRAVEL_PRODUCT", { price: 50000, agencyId: (await db.agency.findFirstOrThrow()).id, tourId, ko: { title: `${tag} 상품` } }, "ip");
     travelId = tp.item.id;
     await db.travelProduct.update({ where: { id: travelId }, data: { status: "approved", approvedAt: new Date(), approvedBy: admin.id, agencyId: (await db.tour.findUniqueOrThrow({ where: { id: tourId } })).agencyId } });
     await db.contentI18n.create({ data: { ownerType: "TRAVEL_PRODUCT", ownerId: travelId, lang: "zh_CN", title: `${tag} 产品`, source: "human", reviewStatus: "published" } });
     const p = (await pub.getPublicContent("TRAVEL_PRODUCT", travelId, "zh-CN")) as unknown as { tourPlace: { title: string; location: unknown; addressKo: string | null } | null };
-    expect(p.tourPlace).toEqual({ title: `${tag} 景点`, lang: "zh-CN", location: { lat: 33.458056, lng: 126.9425 }, addressKo: "서귀포시 성산읍 (예시)" });
+    expect(p.tourPlace).toEqual({ title: `${tag} 景点`, lang: "zh-CN", location: { lat: 33.458056, lng: 126.9425 }, addressKo: "서귀포시 성산읍 (예시)", addressZh: "西归浦市 城山邑（示例）" });
     // tour hidden → no place
     await db.tour.update({ where: { id: tourId }, data: { status: "hidden" } });
     expect(((await pub.getPublicContent("TRAVEL_PRODUCT", travelId, "zh-CN")) as unknown as { tourPlace: unknown; tourId: unknown }).tourPlace).toBeNull();
@@ -196,11 +208,125 @@ d("map coordinates — DB", () => {
       // interpreters cannot write content
       expect(await code(content.updateContent(interp1, "PARTNER", pid, { location: "33.48, 126.48" }, "ip"))).toBe("FORBIDDEN");
     } finally {
-      await db.partner.update({ where: { id: pid }, data: { lat: before.lat, lng: before.lng, status: before.status, approvedAt: before.approvedAt, approvedBy: before.approvedBy, submittedAt: before.submittedAt } });
+      await db.partner.update({
+        where: { id: pid },
+        data: { lat: before.lat, lng: before.lng, coordsSource: before.coordsSource, status: before.status, approvedAt: before.approvedAt, approvedBy: before.approvedBy, submittedAt: before.submittedAt },
+      });
     }
   });
 
-  it("DB check: lat and lng are both set or both null", async () => {
+  it("DB check: lat and lng are both set or both null; coords_source only manual / geocoded", async () => {
     await expect(db.$executeRawUnsafe(`UPDATE listings SET lat = 33.5 WHERE id = '${listingId}'`)).rejects.toThrow();
+    await expect(db.$executeRawUnsafe(`UPDATE listings SET coords_source = 'guess' WHERE id = '${listingId}'`)).rejects.toThrow();
+  });
+
+  it("seed points are manual (never replaced by the geocoder)", async () => {
+    expect((await db.partner.findUniqueOrThrow({ where: { id: adv1.partnerId! } })).coordsSource).toBe("manual");
+  });
+
+  describe("automatic coordinates (Kakao, fetch mocked)", () => {
+    const calls: string[] = [];
+    let answer: { y: string; x: string } | null = { y: "33.488812", x: "126.491234" };
+    beforeAll(() => {
+      process.env.KAKAO_REST_API_KEY = "test_rest_key_0123456789abcdef";
+      vi.stubGlobal("fetch", async (url: string, init: { headers: Record<string, string> }) => {
+        expect(init.headers.Authorization).toBe("KakaoAK test_rest_key_0123456789abcdef");
+        calls.push(new globalThis.URL(url).searchParams.get("query") ?? "");
+        return new Response(JSON.stringify({ documents: answer ? [answer] : [] }), { status: 200, headers: { "content-type": "application/json" } });
+      });
+    });
+    afterAll(() => {
+      delete process.env.KAKAO_REST_API_KEY;
+      vi.unstubAllGlobals();
+    });
+
+    it("listing: broker edits 소재지 without a point → geocoded (no re-approval for the point itself)", async () => {
+      calls.length = 0;
+      await db.listing.update({ where: { id: listingId }, data: { lat: null, lng: null, coordsSource: null, geocodeTriedAt: null, geocodeAddrHash: null, status: "draft" } });
+      const v = await listings.updateListing(broker1, listingId, { legal: { addr: "제주시 노형로 1 (노형동)" } }, "ip");
+      expect(calls).toEqual(["제주시 노형로 1"]);
+      expect(v.location).toEqual({ lat: 33.488812, lng: 126.491234 });
+      expect(v.coordsStatus).toBe("geocoded");
+      const audit = await db.auditLog.findFirstOrThrow({ where: { targetId: listingId, action: "geo.geocoded" }, orderBy: { id: "desc" } });
+      expect(JSON.stringify(audit.after)).not.toContain("노형로");
+      // unrelated save → no Kakao call
+      await listings.updateListing(broker1, listingId, { linkUrl: "https://example.com/a" }, "ip");
+      expect(calls).toHaveLength(1);
+    });
+
+    it("address change re-geocodes a geocoded point; a not-found address leaves no stale pin", async () => {
+      calls.length = 0;
+      answer = { y: "33.499000", x: "126.531000" };
+      let v = await listings.updateListing(broker1, listingId, { legal: { addr: "제주시 연동 9" } }, "ip");
+      expect(v.location).toEqual({ lat: 33.499, lng: 126.531 });
+      answer = null;
+      v = await listings.updateListing(broker1, listingId, { legal: { addr: "제주시 어딘가 0" } }, "ip");
+      expect(v.location).toBeNull();
+      expect(v.coordsStatus).toBe("notFound");
+      expect(calls).toHaveLength(2);
+    });
+
+    it("out-of-Jeju result is discarded", async () => {
+      answer = { y: "37.566535", x: "126.977969" };
+      const v = await listings.updateListing(broker1, listingId, { legal: { addr: "서울특별시 중구 세종대로 110" } }, "ip");
+      expect(v.location).toBeNull();
+    });
+
+    it("manual wins: a staff point is kept when the address changes; clearing it hands over to the automatic search", async () => {
+      answer = { y: "33.488812", x: "126.491234" };
+      let v = await listings.updateListing(broker1, listingId, { location: "33.483217, 126.487693" }, "ip");
+      expect(v.coordsStatus).toBe("manual");
+      calls.length = 0;
+      v = await listings.updateListing(broker1, listingId, { legal: { addr: "제주시 노형로 2" } }, "ip");
+      expect(v.location).toEqual(EXACT);
+      expect(v.coordsStatus).toBe("manual");
+      expect(calls).toHaveLength(0);
+      v = await listings.updateListing(broker1, listingId, { location: null }, "ip");
+      expect(v.location).toEqual({ lat: 33.488812, lng: 126.491234 });
+      expect(v.coordsStatus).toBe("geocoded");
+      expect(calls).toEqual(["제주시 노형로 2"]);
+    });
+
+    it("tour: created with a Korean address and no point → geocoded; ko address edit re-geocodes; manual kept", async () => {
+      answer = { y: "33.458700", x: "126.942500" };
+      calls.length = 0;
+      const { item } = await content.createContent(admin, "TOUR", { area: "east", ko: { title: `${tag} 자동`, extra: { address: "서귀포시 성산읍 일출로 284-12" } } }, "ip");
+      const id = item.id;
+      try {
+        expect((item as unknown as { location: unknown; coordsStatus: string }).location).toEqual({ lat: 33.4587, lng: 126.9425 });
+        expect((item as unknown as { coordsStatus: string }).coordsStatus).toBe("geocoded");
+        answer = { y: "33.450000", x: "126.930000" };
+        const r = await content.putContentI18n(admin, "TOUR", id, "ko", { title: `${tag} 자동`, desc: "", tags: [], extra: { address: "서귀포시 성산읍 1" } }, "ip");
+        expect((r as unknown as { location: unknown }).location).toEqual({ lat: 33.45, lng: 126.93 });
+        await content.updateContent(admin, "TOUR", id, { location: "33.461000, 126.940000" }, "ip");
+        answer = { y: "33.300000", x: "126.300000" };
+        const r2 = await content.updateContent(admin, "TOUR", id, { ko: { extra: { address: "서귀포시 다른곳 2" } } }, "ip");
+        expect((r2.item as unknown as { location: unknown; coordsStatus: string }).location).toEqual({ lat: 33.461, lng: 126.94 });
+        expect((r2.item as unknown as { coordsStatus: string }).coordsStatus).toBe("manual");
+        expect(calls).toEqual(["서귀포시 성산읍 일출로 284-12", "서귀포시 성산읍 1"]);
+      } finally {
+        await db.contentI18n.deleteMany({ where: { ownerType: "TOUR", ownerId: id } });
+        await db.tour.deleteMany({ where: { id } });
+      }
+    });
+
+    it("backfill: fills a partner without a point", async () => {
+      const pid = adv1.partnerId!;
+      const before = await db.partner.findUniqueOrThrow({ where: { id: pid } });
+      answer = { y: "33.484500", x: "126.481500" };
+      try {
+        await db.partner.update({ where: { id: pid }, data: { lat: null, lng: null, coordsSource: null, geocodeTriedAt: null, geocodeAddrHash: null } });
+        const { runGeocodeBackfill } = await import("@/server/geo/sync");
+        for (let i = 0; i < 20; i++) {
+          const r = await runGeocodeBackfill({ db, batch: 50, delayMs: 0 });
+          if (!("examined" in r) || r.examined === 0) break;
+        }
+        const p = await db.partner.findUniqueOrThrow({ where: { id: pid } });
+        expect(p.coordsSource).toBe("geocoded");
+        expect(p.lat?.toString()).toBe("33.4845");
+      } finally {
+        await db.partner.update({ where: { id: pid }, data: { lat: before.lat, lng: before.lng, coordsSource: before.coordsSource, geocodeTriedAt: null, geocodeAddrHash: null } });
+      }
+    });
   });
 });

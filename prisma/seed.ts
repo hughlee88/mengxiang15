@@ -80,14 +80,14 @@ interface SeedListing {
 // Derived from demo/index.html seeds r1–r4. Raw free-text legal values are KOREAN (as brokers type them);
 // zh-CN translations live in listing_i18n.fields and are published with the zh-CN text.
 /**
- * SAMPLE map points (round numbers near Jeju city — NOT real locations; public repo). Customers see listing points only
- * snapped to ~500 m (src/lib/geo.ts). Listings without an entry have no point.
+ * SAMPLE map points (round numbers near Jeju city — NOT real locations; public repo), "manual" so the geocoder never
+ * replaces them. Listings without an entry have no point.
  */
-const SAMPLE_COORDS: Record<string, { lat: string; lng: string }> = {
-  seed_r1: { lat: "33.480000", lng: "126.480000" },
-  seed_r2: { lat: "33.481000", lng: "126.482000" },
-  seed_r3: { lat: "33.490000", lng: "126.490000" },
-  seed_e1: { lat: "33.485000", lng: "126.475000" },
+const SAMPLE_COORDS: Record<string, { lat: string; lng: string; coordsSource?: string }> = {
+  seed_r1: { lat: "33.480000", lng: "126.480000", coordsSource: "manual" },
+  seed_r2: { lat: "33.481000", lng: "126.482000", coordsSource: "manual" },
+  seed_r3: { lat: "33.490000", lng: "126.490000", coordsSource: "manual" },
+  seed_e1: { lat: "33.485000", lng: "126.475000", coordsSource: "manual" },
 };
 
 const LISTINGS: SeedListing[] = [

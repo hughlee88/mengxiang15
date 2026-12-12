@@ -14,6 +14,9 @@
 #                              (used by sample-listings.yml). SAMPLE_REPLACE=1 recreates existing ones.
 #   ./deploy.sh translator-setup  turn on Claude auto translation; reads the API key (1 line) from stdin
 #                              (used by translator-setup.yml). Writes .env, recreates app+worker, queues jobs.
+#   ./deploy.sh kakao-geocode-setup  connect Kakao address → map point; reads the Kakao REST API key (1 line) from
+#                              stdin (used by kakao-geocode-setup.yml). Writes KAKAO_REST_API_KEY into .env,
+#                              recreates app+worker, makes one test lookup (node dist/geocode-setup.js).
 #
 # Optional environment (set by .github/workflows/deploy.yml):
 #   APP_IMAGE=<registry/name>  image repository; stored in release.env next to APP_TAG
@@ -210,6 +213,25 @@ cmd_translator_setup() {
   docker exec "$(app_cid)" node dist/translate-setup.js
 }
 
+cmd_kakao_geocode_setup() {
+  # REST API key arrives on stdin (never on a command line or in a log). Writes KAKAO_REST_API_KEY into .env (mode 600),
+  # restarts app + worker so they read it, then makes one test lookup; the worker fills missing points afterwards.
+  local key tmp
+  IFS= read -r key || true
+  key="$(printf '%s' "$key" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  [[ "$key" =~ ^[A-Za-z0-9_-]{20,300}$ ]] || { log "ERROR: REST API key is empty or has unexpected characters"; exit 1; }
+  tmp="$(mktemp .env.XXXX)"; chmod 600 "$tmp"
+  grep -vE '^[[:space:]]*#?[[:space:]]*KAKAO_REST_API_KEY=' .env > "$tmp" || true
+  { printf '\n# 카카오 주소→좌표 (Actions → Kakao geocode setup)\n'; printf 'KAKAO_REST_API_KEY=%s\n' "$key"; } >> "$tmp"
+  mv "$tmp" .env; chmod 600 .env; unset key
+  local svcs="app"; compose config --services | grep -qx worker && svcs="app worker"
+  log ".env updated (KAKAO_REST_API_KEY); recreating: $svcs"
+  # shellcheck disable=SC2086
+  compose up -d --force-recreate --no-deps $svcs
+  wait_healthy || { log "ERROR: app is not healthy after restart"; exit 1; }
+  docker exec "$(app_cid)" node dist/geocode-setup.js
+}
+
 case "${1:-}" in
   deploy)   shift; cmd_deploy "$@" ;;
   rollback) shift; cmd_rollback "$@" ;;
@@ -219,5 +241,6 @@ case "${1:-}" in
   admin-create) cmd_admin_create ;;
   sample-import) cmd_sample_import ;;
   translator-setup) cmd_translator_setup ;;
-  *) sed -n '2,29p' "$0"; exit 1 ;;
+  kakao-geocode-setup) cmd_kakao_geocode_setup ;;
+  *) sed -n '2,32p' "$0"; exit 1 ;;
 esac

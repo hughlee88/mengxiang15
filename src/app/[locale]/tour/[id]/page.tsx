@@ -66,7 +66,7 @@ async function Detail({ params }: { params: PageProps<"/[locale]/tour/[id]">["pa
               // eslint-disable-next-line @next/next/no-img-element -- own /api/media
               <img src={map.url} alt={tr("media.mapWide")} loading="lazy" decoding="async" style={{ width: "100%", borderRadius: 10, marginTop: 10 }} />
             )}
-            <MapButtons point={x.location} name={x.text.title} locale={locale} otherUrl={x.mapUrl} addressKo={x.addressKo} />
+            <MapButtons point={x.location} name={x.text.title} locale={locale} otherUrl={x.mapUrl} addressKo={x.addressKo} addressZh={x.addressZh} />
           </section>
         )}
 

@@ -133,8 +133,10 @@ describe("F2 free-text localisation", () => {
     expect(p.legal.moveIn).toBeNull();
     expect(p.office.name).toBeNull(); // office translation not published
     expect(p.untranslated.sort()).toEqual(["legal.floor", "legal.mgmtItems", "legal.moveIn", "office.addr", "office.brokerName", "office.name"].sort());
-    const { originals, ...rest } = p;
+    // addressKo: the Korean 소재지 on purpose (复制韩文地址 / Naver·Kakao search, owner decision 2026-12-12) = originals["legal.addr"]
+    const { originals, addressKo, ...rest } = p;
     expect(Object.keys(originals).sort()).toEqual(["legal.addr", "office.addr", "office.brokerName", "office.name"]);
+    expect(addressKo).toBe(originals["legal.addr"]);
     expect(hasHangul(JSON.stringify(rest))).toBe(false);
   });
 
@@ -144,7 +146,8 @@ describe("F2 free-text localisation", () => {
       const p = toPublicListing(l, lang)!;
       expect(p.office).toMatchObject({ name: null, addr: null, brokerName: null });
       expect(p.untranslated.sort()).toEqual(["office.addr", "office.brokerName", "office.name"]);
-      const { originals, ...rest } = p;
+      const { originals, addressKo, ...rest } = p; // addressKo: Korean 소재지 on purpose (copy button / Korean map search)
+      expect(addressKo).toBe(originals["legal.addr"] ?? null);
       expect(hasHangul(JSON.stringify(rest))).toBe(false);
       expect(originals["office.name"]).toBe(OFFICE_RAW.name);
       const card = toPublicListingCard(l, lang)!;

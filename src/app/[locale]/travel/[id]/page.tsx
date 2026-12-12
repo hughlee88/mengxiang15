@@ -83,7 +83,7 @@ async function Detail({ params }: { params: PageProps<"/[locale]/travel/[id]">["
           <section className="sec">
             <h2>{tr("travel.tourPlace")}</h2>
             <p lang={x.tourPlace.lang} style={{ margin: 0 }}>{x.tourPlace.title}</p>
-            <MapButtons point={x.tourPlace.location} name={x.tourPlace.title} locale={locale} addressKo={x.tourPlace.addressKo} />
+            <MapButtons point={x.tourPlace.location} name={x.tourPlace.title} locale={locale} addressKo={x.tourPlace.addressKo} addressZh={x.tourPlace.addressZh} />
           </section>
         )}
         {SECTIONS.map((k) => {

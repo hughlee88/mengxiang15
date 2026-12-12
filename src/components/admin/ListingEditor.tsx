@@ -351,7 +351,8 @@ function EditorBody({
         <h2 id="s-loc">지도 좌표 (선택) {lock("플랫폼·중개사")}</h2>
         <CoordsField
           id="f-loc" value={vals.location} disabled={!can("location")} name={title} onChange={(v) => setVals((s) => ({ ...s, location: v }))}
-          note="고객 화면에는 약 500m 범위의 대략적인 위치만 보이고, 정확한 좌표는 직원만 봅니다. 공개 중인 매물에서 바꿔도 다시 승인받지 않습니다."
+          status={l.coordsStatus} initial={init.location}
+          note="비워 두면 법정 표시 '소재지'로 자동으로 찾습니다. 고객 화면에 정확한 위치가 표시됩니다. 공개 중인 매물에서 바꿔도 다시 승인받지 않습니다."
         />
       </section>
 

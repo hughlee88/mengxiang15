@@ -7,6 +7,7 @@ import { fromDbLang, isApiLang, type ApiLang } from "@/lib/lang";
 import { moneyToApi } from "@/lib/money";
 import { safeExternalHref } from "@/lib/external-link";
 import { pointOf, toLatLng } from "@/lib/geo";
+import { coordsStatusOf } from "../geo/geocode";
 import type { ContentI18n, Media } from "../db";
 import { isPublicMedia } from "../media/rules";
 import { can, type Role } from "../rbac/permissions";
@@ -99,11 +100,23 @@ export function locationOf(r: Pick<ContentRow, "lat" | "lng">) {
   return p ? toLatLng(p) : null;
 }
 
-/** Korean address (ko original `address` extra) for the customer "copy Korean address" button (taxi / Korean map apps) */
+/** Korean address (ko original `address` extra): Korean map app search, "copy Korean address" (taxi), geocoding */
 export function koreanAddressOf(c: ContentFull): string | null {
   const ko = c.i18n.find((x) => x.lang === "ko");
   const v = ko ? cleanExtra(c.type, ko.extra).address : undefined;
   return typeof v === "string" && v.trim() ? v.trim() : null;
+}
+
+/**
+ * Published Chinese address (zh-CN `address` extra) for "copy Chinese address" (高德 / 百度 search). null when the zh-CN
+ * text is not published, when the Korean original changed since it was reviewed (stale — it may be an old address), or
+ * when it is the same text as the Korean one.
+ */
+export function chineseAddressOf(c: ContentFull): string | null {
+  const zh = c.i18n.find((x) => x.lang === "zh_CN");
+  if (!zh || zh.reviewStatus !== "published" || zh.sourceChangedAt !== null) return null;
+  const v = cleanExtra(c.type, zh.extra).address?.trim();
+  return v && v !== koreanAddressOf(c) ? v : null;
 }
 
 /**
@@ -147,6 +160,8 @@ export function toStaffContent(c: ContentFull, viewerRole: Role) {
     status: r.status,
     ...fieldsOf(c.type, r),
     ...purchaseView(c.type, r, viewerRole),
+    /** TOUR / PARTNER 지도 좌표: "manual" (staff entered) | "geocoded" (found from the Korean address) | "notFound" | "none" */
+    ...(c.type === "TOUR" || c.type === "PARTNER" ? { coordsStatus: coordsStatusOf(geoRowOf(r), koreanAddressOf(c)) } : {}),
     sort: r.sort,
     i18n,
     /** what blocks publishing each translation (PUT …/i18n/:lang reviewStatus=published → 422 TRANSLATION_INCOMPLETE) */
@@ -194,6 +209,8 @@ export function toStaffContentRow(c: ContentFull, viewerRole?: Role) {
   };
 }
 
+const geoRowOf = (r: ContentRow) => ({ lat: r.lat ?? null, lng: r.lng ?? null, coordsSource: r.coordsSource ?? null, geocodeTriedAt: r.geocodeTriedAt ?? null, geocodeAddrHash: r.geocodeAddrHash ?? null });
+
 // ───────────────────────────── public (customer) ─────────────────────────────
 
 export interface PublicCtx {
@@ -230,11 +247,11 @@ export function toPublicContent(c: ContentFull, lang: ApiLang, ctx: PublicCtx = 
         authCertified: !!r.authCertified,
       };
     case "TOUR":
-      return { ...base, area: r.area || null, mapUrl: r.mapUrl || null, location: locationOf(r), addressKo: koreanAddressOf(c), agency, contact: r.staffName || r.wechatId ? { staffName: r.staffName || null, wechatId: r.wechatId || null } : null };
+      return { ...base, area: r.area || null, mapUrl: r.mapUrl || null, location: locationOf(r), addressKo: koreanAddressOf(c), addressZh: chineseAddressOf(c), agency, contact: r.staffName || r.wechatId ? { staffName: r.staffName || null, wechatId: r.wechatId || null } : null };
     case "TRAVEL_PRODUCT":
       return { ...base, tourId: r.tourId ?? null, price: moneyToApi(r.price ?? null), unit: r.unit, capacity: r.capacity ?? null, minPeople: r.minPeople ?? null, days: r.days ?? null, agency };
     case "PARTNER":
-      return { ...base, area: r.area || null, category: r.category, phone: r.phone || null, wechatId: r.wechatId || null, couponCode: r.couponCode || null, mapUrl: r.mapUrl || null, location: locationOf(r), addressKo: koreanAddressOf(c) };
+      return { ...base, area: r.area || null, category: r.category, phone: r.phone || null, wechatId: r.wechatId || null, couponCode: r.couponCode || null, mapUrl: r.mapUrl || null, location: locationOf(r), addressKo: koreanAddressOf(c), addressZh: chineseAddressOf(c) };
   }
 }
 

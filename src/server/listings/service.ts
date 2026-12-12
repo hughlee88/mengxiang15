@@ -23,6 +23,7 @@ import { notifyListingImportReview } from "../notify/service";
 import type { z } from "zod";
 import { rankSimilar } from "@/lib/listing-picks";
 import { formatE6, pointOf } from "@/lib/geo";
+import { manualLocationData, syncGeocode } from "../geo/sync";
 
 async function load(id: string): Promise<ListingFull | null> {
   return getDb().listing.findUnique({ where: { id }, include: listingInclude });
@@ -46,14 +47,14 @@ function patchToData(
     data.linkUrl = patch.linkUrl;
     groups.push("link");
   }
-  // 지도 좌표: unchanged value → no edit. Never a re-approval group (status rules: src/server/listings/status.ts)
+  // 지도 좌표: unchanged value → no edit. Never a re-approval group (status rules: src/server/listings/status.ts).
+  // A staff point is "manual" (the geocoder never touches it); null removes it → automatic (주소로 찾기) may take over.
   if (patch.location !== undefined) {
     const cur = pointOf(current);
     const next = patch.location;
     const same = next === null ? cur === null : cur !== null && formatE6(cur.latE6) === next.lat && formatE6(cur.lngE6) === next.lng;
     if (!same) {
-      data.lat = next?.lat ?? null;
-      data.lng = next?.lng ?? null;
+      Object.assign(data, manualLocationData(next));
       groups.push("location");
     }
   }
@@ -257,6 +258,8 @@ export async function createListing(actor: Actor, body: unknown, ip: string) {
     { isolationLevel: "Serializable" },
   );
   if (created.queued) scheduleTranslationRun({ targetType: "listing", targetId: created.id });
+  // automatic point from 소재지 (bounded wait, never fails the save)
+  await syncGeocode("listing", created.id);
   return getListing(actor, created.id);
 }
 
@@ -311,6 +314,8 @@ export async function updateListing(actor: Actor, id: string, body: unknown, ip:
     return queued;
   });
   if (queued) scheduleTranslationRun({ targetType: "listing", targetId: id });
+  // 소재지 changed / staff point removed → automatic point (bounded wait, never fails the save; manual points untouched)
+  if (groups.includes("legal") || groups.includes("location")) await syncGeocode("listing", id);
   return getListing(actor, id);
 }
 

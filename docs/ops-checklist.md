@@ -38,6 +38,7 @@
 - [ ] 실제 서버 `.env`에 `TRIAL_MODE`가 **없음** (`grep TRIAL_MODE .env` 결과 없음). 화면에 '시험 운영' 표시가 없음. `deploy/trial/`의 설정·볼륨을 실제 서버에 쓰지 않음
 - [ ] 첫 운영자 계정은 워크플로 `Admin create`로 만들고(시크릿 `ADMIN_*` 사용 후 삭제), 첫 로그인 후 비밀번호 변경·사업자 비밀번호 관리 도구에 보관. 데모·개발용 계정(`@m15.local` 등)이 DB에 없음
 - [ ] 워크플로 `Check ready`(출시 준비 점검) 결과에 실패 항목 없음
+- [ ] (선택) 카카오 주소→좌표: developers.kakao.com 에서 REST API 키 발급 → 저장소 시크릿 `KAKAO_REST_API_KEY` → 워크플로 `Kakao geocode setup`(confirm=yes). `Check ready`에 "카카오 주소→좌표 키 설정됨". 미설정이면 직원이 좌표를 넣은 곳만 高德·百度 버튼이 나오고, 나머지는 네이버·카카오 주소 검색·주소 복사로 대체
 - [ ] `STORAGE_DRIVER=local`, 저장소가 추가 디스크(`/opt/mengxiang15/data`)에 있음 (`Check ready`의 Disk space에 `findmnt` 결과가 나옴)
 
 ## 2. HTTPS·도메인

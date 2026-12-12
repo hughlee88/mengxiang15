@@ -37,7 +37,7 @@ interface CardBase extends PubBase {
 }
 export interface ShopFields { cat: ShopCategory; cond: "NEW" | "USED"; price: number | null; soldOut: boolean; seller: "PLATFORM" | "USER"; official: boolean; authCertified: boolean }
 /** exact map point of a tour / partner ({lat, lng} WGS-84); null = not entered */
-export interface PlaceFields { location: { lat: number; lng: number } | null; addressKo: string | null }
+export interface PlaceFields { location: { lat: number; lng: number } | null; addressKo: string | null; addressZh: string | null }
 export interface TourFields extends PlaceFields { area: string | null; mapUrl: string | null; agency: { name: string; linkUrl: string | null } | null; contact: { staffName: string | null; wechatId: string | null } | null }
 export interface TravelFields { tourId: string | null; price: number | null; unit: string; capacity: number | null; minPeople: number | null; days: number | null; agency: { name: string; linkUrl: string | null } | null }
 export interface PartnerFields extends PlaceFields { area: string | null; category: string; phone: string | null; wechatId: string | null; couponCode: string | null; mapUrl: string | null }

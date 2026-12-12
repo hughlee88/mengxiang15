@@ -677,11 +677,16 @@ model Listing {
   /// optional external link (homepage / landing page made by the business itself): http(s) only, normalized by
   /// src/lib/external-link.ts, not translated. Customers open it in a new tab (never embedded or fetched server-side).
   linkUrl      String?    @map("link_url")
-  /// map point (WGS-84, src/lib/geo.ts): ADMIN / BROKER, no re-approval (not a legal display item). Exact value is
-  /// STAFF ONLY — customers / public APIs get it snapped to a ~500 m grid (approxLocation, src/server/listings/serialize.ts).
-  /// Both set or both null (DB check).
+  /// map point (WGS-84, src/lib/geo.ts): ADMIN / BROKER, no re-approval (not a legal display item). Public and exact
+  /// (owner decision 2026-12-12; the earlier ~500 m approximation was cancelled). Both set or both null (DB check).
   lat          Decimal?   @db.Decimal(9, 6)
   lng          Decimal?   @db.Decimal(9, 6)
+  /// how lat/lng were set: "manual" (staff typed / pasted — never overwritten) | "geocoded" (Kakao address → point,
+  /// src/server/geo) | null (none). DB check.
+  coordsSource     String?   @map("coords_source")
+  /// last automatic geocoding attempt (success or not) and a hash of the Korean address it used (no address text)
+  geocodeTriedAt   DateTime? @map("geocode_tried_at")
+  geocodeAddrHash  String?   @map("geocode_addr_hash")
 
   // ── 임대 조건 (HANDOFF 3.3 / demo TERMS)
   minMonths Int?     @map("min_months")
@@ -2119,6 +2124,12 @@ model Tour {
   /// map point (WGS-84, src/lib/geo.ts), exact and public ("open in map app" links); both set or both null
   lat          Decimal?      @db.Decimal(9, 6)
   lng          Decimal?      @db.Decimal(9, 6)
+  /// how lat/lng were set: "manual" (staff typed / pasted — never overwritten) | "geocoded" (Kakao address → point,
+  /// src/server/geo) | null (none). DB check.
+  coordsSource     String?   @map("coords_source")
+  /// last automatic geocoding attempt (success or not) and a hash of the Korean address it used (no address text)
+  geocodeTriedAt   DateTime? @map("geocode_tried_at")
+  geocodeAddrHash  String?   @map("geocode_addr_hash")
   /// optional external link (homepage / landing page made by the business itself): http(s) only, normalized by
   /// src/lib/external-link.ts, not translated. Customers open it in a new tab (never embedded or fetched server-side).
   linkUrl      String?       @map("link_url")
@@ -2285,6 +2296,12 @@ model Partner {
   /// map point (WGS-84, src/lib/geo.ts), exact and public ("open in map app" links); both set or both null
   lat          Decimal?      @db.Decimal(9, 6)
   lng          Decimal?      @db.Decimal(9, 6)
+  /// how lat/lng were set: "manual" (staff typed / pasted — never overwritten) | "geocoded" (Kakao address → point,
+  /// src/server/geo) | null (none). DB check.
+  coordsSource     String?   @map("coords_source")
+  /// last automatic geocoding attempt (success or not) and a hash of the Korean address it used (no address text)
+  geocodeTriedAt   DateTime? @map("geocode_tried_at")
+  geocodeAddrHash  String?   @map("geocode_addr_hash")
   /// optional external link (homepage / landing page made by the business itself): http(s) only, normalized by
   /// src/lib/external-link.ts, not translated. Customers open it in a new tab (never embedded or fetched server-side).
   linkUrl      String?       @map("link_url")

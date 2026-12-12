@@ -5,8 +5,8 @@
  *  - 외부 링크 (linkUrl, optional homepage / landing page): 플랫폼·중개사 공동 (ADMIN + BROKER); a broker change on a
  *    published listing needs re-approval like the price / legal items (customer-visible, not translated)
  *  - 지도 좌표 (location: lat/lng): 플랫폼·중개사 공동 (ADMIN + BROKER), no re-approval (not a legal display item).
- *    The exact point is in the staff view only (ADMIN / BROKER / INTERPRETER, like the legal 소재지); customers get it
- *    snapped to ~500 m (src/server/listings/serialize.ts toPublicListing.approxLocation)
+ *    Public and exact (owner decision 2026-12-12). Without a staff point the server geocodes the legal 소재지
+ *    (src/server/geo); a staff point is "manual" and never replaced
  *  - 중국어 소개 (zh-CN i18n) and review status: 플랫폼 (ADMIN + INTERPRETER)
  */
 import type { ApiLang } from "@/lib/lang";

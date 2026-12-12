@@ -1,19 +1,20 @@
 /**
- * Map coordinates (owner decision 2026-12-10): parsing pasted staff input, Jeju range check, ~500 m snapping, public
- * listing serializer never leaking the exact point, field permissions / no re-approval, map app URL builders.
+ * Map coordinates (owner decisions 2026-12-10 / 2026-12-12): parsing pasted staff input, Jeju range check, exact public
+ * listing point + addresses, field permissions / no re-approval, map app URL builders (point and Korean address search),
+ * the customer location block rules (which links / copy buttons appear).
  */
 import { describe, expect, it } from "vitest";
 import {
-  APPROX_RADIUS_M, COORD_PARSE_ERROR, COORD_RANGE_ERROR, amapUrl, approxPoint, baiduUrl, decimalStringToE6, decimalToE6, formatE6, formatPoint, kakaoUrl, mapAppUrl,
-  mapLabel, naverUrl, parseCoordinates, parseLocationInput, pointOf, snapE6, toLatLng,
+  COORD_PARSE_ERROR, COORD_RANGE_ERROR, amapUrl, baiduUrl, cnMapUrl, decimalStringToE6, decimalToE6, formatE6, formatPoint, kakaoSearchUrl, kakaoUrl, koMapUrl,
+  mapLabel, naverSearchUrl, naverUrl, parseCoordinates, parseLocationInput, placeLinks, pointOf, toLatLng,
 } from "@/lib/geo";
 import { Prisma } from "@/server/db";
 import { listingPatchSchema, zLocation } from "@/server/listings/validate";
 import { forbiddenListingFields, editableGroups } from "@/server/rbac/fields";
 import { statusAfterEdit } from "@/server/listings/status";
 import { patchSchema, createSchema } from "@/server/content/schemas";
-import { publicApproxLocation, staffLocationOf, toPublicListing, toPublicListingCard, toStaffListing } from "@/server/listings/serialize";
-import { koreanAddressOf, locationOf, toPublicContent, toStaffContent } from "@/server/content/serialize";
+import { listingAddresses, listingLocationOf, toPublicListing, toPublicListingCard, toStaffListing } from "@/server/listings/serialize";
+import { chineseAddressOf, koreanAddressOf, locationOf, toPublicContent, toStaffContent } from "@/server/content/serialize";
 
 const P = (s: string) => {
   const r = parseCoordinates(s);
@@ -127,24 +128,6 @@ describe("format / decimal helpers", () => {
   });
 });
 
-describe("~500 m snapping", () => {
-  it("rounds to the nearest 0.005°", () => {
-    expect(snapE6(33_489_011)).toBe(33_490_000);
-    expect(snapE6(33_487_499)).toBe(33_485_000);
-    expect(snapE6(33_487_500)).toBe(33_490_000);
-    expect(snapE6(126_498_302)).toBe(126_500_000);
-    expect(snapE6(126_492_400)).toBe(126_490_000);
-    expect(approxPoint({ latE6: 33_489_011, lngE6: 126_498_302 })).toEqual({ lat: 33.49, lng: 126.5, radiusM: APPROX_RADIUS_M });
-  });
-  it("the snapped point is never more than half a grid step away (≈ 280 m north–south, 235 m east–west)", () => {
-    for (let lat = 33_480_000; lat < 33_490_000; lat += 137) {
-      const s = snapE6(lat);
-      expect(Math.abs(s - lat)).toBeLessThanOrEqual(2_500);
-      expect(s % 5_000).toBe(0);
-    }
-  });
-});
-
 describe("map app links", () => {
   const p = { lat: 33.489011, lng: 126.498302 };
   it("Amap marker: lng,lat order, wgs84, encoded Chinese name", () => {
@@ -162,22 +145,82 @@ describe("map app links", () => {
     expect(u.searchParams.get("output")).toBe("html");
     expect(u.searchParams.get("src")).toMatch(/^webapp\./);
   });
-  it("Naver: c=<lng>,<lat>,zoom", () => {
+  it("Naver: c=<lng>,<lat>,17", () => {
     expect(naverUrl(p)).toBe("https://map.naver.com/p?c=126.498302,33.489011,17,0,0,0,dh");
-    expect(naverUrl({ lat: 33.49, lng: 126.5 }, true)).toBe("https://map.naver.com/p?c=126.500000,33.490000,15,0,0,0,dh");
+    expect(naverUrl({ lat: 33.49, lng: 126.5 })).toBe("https://map.naver.com/p?c=126.500000,33.490000,17,0,0,0,dh");
   });
-  it("Kakao (staff check): name,lat,lng; commas in the name cannot split the path", () => {
+  it("Kakao pin: name,lat,lng; commas in the name cannot split the path", () => {
     expect(kakaoUrl(p, "제주, 노형")).toBe(`https://map.kakao.com/link/map/${encodeURIComponent("제주  노형")},33.489011,126.498302`);
   });
   it("all https, no Google, labels trimmed / defaulted", () => {
-    for (const app of ["amap", "baidu", "naver"] as const) {
-      const u = mapAppUrl(app, p, "x");
+    for (const u of [cnMapUrl("amap", p, "x"), cnMapUrl("baidu", p, "x"), koMapUrl("naver", p, "x", null)!, koMapUrl("kakao", p, "x", null)!, naverSearchUrl("제주시")!, kakaoSearchUrl("제주시")!]) {
       expect(u.startsWith("https://")).toBe(true);
       expect(u).not.toMatch(/google/i);
     }
     expect(mapLabel("  a \n b  ")).toBe("a b");
     expect(mapLabel("")).toBe("位置");
     expect(mapLabel("长".repeat(60))).toHaveLength(40);
+  });
+});
+
+describe("Korean map apps without a point: address search links (Korean encoding)", () => {
+  const addr = "제주특별자치도 제주시 노형로 123";
+  it("Kakao /link/search/<encoded address>, Naver /p/search/<encoded address>", () => {
+    expect(kakaoSearchUrl(addr)).toBe("https://map.kakao.com/link/search/%EC%A0%9C%EC%A3%BC%ED%8A%B9%EB%B3%84%EC%9E%90%EC%B9%98%EB%8F%84%20%EC%A0%9C%EC%A3%BC%EC%8B%9C%20%EB%85%B8%ED%98%95%EB%A1%9C%20123");
+    expect(naverSearchUrl(addr)).toBe(`https://map.naver.com/p/search/${encodeURIComponent(addr)}`);
+    expect(decodeURIComponent(new URL(naverSearchUrl(addr)!).pathname.split("/").pop()!)).toBe(addr);
+  });
+  it("slashes, ampersands, # and ? are encoded (cannot break the path); whitespace collapsed; empty → null", () => {
+    const u = kakaoSearchUrl("  제주시 1/2 & #3 ?x \n 노형동 ")!;
+    expect(u).toBe(`https://map.kakao.com/link/search/${encodeURIComponent("제주시 1/2 & #3 ?x 노형동")}`);
+    expect(new URL(u).pathname.split("/")).toHaveLength(4);
+    expect(new URL(u).search).toBe("");
+    expect(new URL(u).hash).toBe("");
+    expect(kakaoSearchUrl("   ")).toBeNull();
+    expect(naverSearchUrl(null)).toBeNull();
+  });
+  it("koMapUrl: point wins, else address search, else null", () => {
+    const p = { lat: 33.489011, lng: 126.498302 };
+    expect(koMapUrl("kakao", p, "노형 원룸", addr)).toBe(kakaoUrl(p, "노형 원룸"));
+    expect(koMapUrl("naver", p, "x", addr)).toBe(naverUrl(p));
+    expect(koMapUrl("kakao", null, "x", addr)).toBe(kakaoSearchUrl(addr));
+    expect(koMapUrl("naver", null, "x", addr)).toBe(naverSearchUrl(addr));
+    expect(koMapUrl("naver", null, "x", "")).toBeNull();
+  });
+});
+
+describe("customer location block rules (placeLinks)", () => {
+  const p = { lat: 33.489011, lng: 126.498302 };
+  const ko = "제주시 노형동 1";
+  const zh = "济州市 老衡洞 1";
+  it("with a point: 高德 / 百度 markers + Naver / Kakao pins, no paste hint, both copy buttons", () => {
+    const x = placeLinks({ point: p, name: "老衡洞单间", addressKo: ko, addressZh: zh });
+    expect(x.cn.map((l) => l.app)).toEqual(["amap", "baidu"]);
+    expect(x.cn[0]!.url).toBe(amapUrl(p, "老衡洞单间"));
+    expect(x.ko.map((l) => l.app)).toEqual(["naver", "kakao"]);
+    expect(x.ko[1]!.url).toBe(kakaoUrl(p, "老衡洞单间"));
+    expect(x.cnHint).toBe(false);
+    expect(x).toMatchObject({ copyZh: zh, copyKo: ko });
+  });
+  it("without a point: no Chinese buttons, a paste hint, Korean apps search the Korean address", () => {
+    const x = placeLinks({ point: null, name: "x", addressKo: ko, addressZh: zh });
+    expect(x.cn).toEqual([]);
+    expect(x.cnHint).toBe(true);
+    expect(x.ko.map((l) => l.url)).toEqual([naverSearchUrl(ko), kakaoSearchUrl(ko)]);
+  });
+  it("copy rules: 中文 only when a published translation exists and differs from the Korean text; 韩文 = Korean original", () => {
+    expect(placeLinks({ point: null, name: "x", addressKo: ko, addressZh: null })).toMatchObject({ copyZh: null, copyKo: ko, cnHint: true });
+    expect(placeLinks({ point: null, name: "x", addressKo: ko, addressZh: "  " }).copyZh).toBeNull();
+    expect(placeLinks({ point: null, name: "x", addressKo: "Jeju 1", addressZh: "Jeju 1" }).copyZh).toBeNull();
+    expect(placeLinks({ point: null, name: "x", addressKo: ` ${ko} ` }).copyKo).toBe(ko);
+  });
+  it("nothing at all → nothing (no hint without an address)", () => {
+    expect(placeLinks({ point: null, name: "x" })).toEqual({ cn: [], ko: [], cnHint: false, copyZh: null, copyKo: null });
+    // a point without any address: all four apps, no copy buttons
+    const x = placeLinks({ point: p, name: "x", addressKo: null });
+    expect(x.cn).toHaveLength(2);
+    expect(x.ko).toHaveLength(2);
+    expect(x.copyKo).toBeNull();
   });
 });
 
@@ -217,29 +260,45 @@ describe("listing location permissions and status", () => {
   });
 });
 
-describe("listing serializers: exact point staff-only, public snapped", () => {
+describe("listing serializers: exact point for staff and customers (2026-12-12), addresses for the map block", () => {
   const EXACT = ["33.483217", "126.487693"] as const;
-  it("staff view carries the exact point", () => {
+  it("staff view carries the exact point and how it was set", () => {
     const s = toStaffListing(listing(...EXACT), "INTERPRETER");
     expect(s.location).toEqual({ lat: 33.483217, lng: 126.487693 });
-    expect(staffLocationOf(listing(null, null))).toBeNull();
+    expect(s.coordsStatus).toBe("manual");
+    expect(listingLocationOf(listing(null, null))).toBeNull();
+    expect(toStaffListing({ ...(listing(...EXACT) as object), coordsSource: "geocoded" } as never, "ADMIN").coordsStatus).toBe("geocoded");
+    expect(toStaffListing(listing(null, null), "ADMIN").coordsStatus).toBe("none");
   });
-  it("public view carries only the snapped point; the exact digits appear nowhere in the JSON", () => {
+  it("public view carries the exact point (no approximation any more) and both addresses", () => {
     const pub = toPublicListing(listing(...EXACT), "zh-CN")!;
-    expect(pub.approxLocation).toEqual({ lat: 33.485, lng: 126.49, radiusM: 500 });
-    const json = JSON.stringify(pub);
-    expect(json).not.toContain("33.483217");
-    expect(json).not.toContain("126.487693");
-    expect(json).not.toMatch(/4832|8769/);
-    expect(Object.keys(pub)).not.toContain("location");
-    expect(Object.keys(pub)).not.toContain("lat");
-    const card = JSON.stringify(toPublicListingCard(listing(...EXACT), "ko"));
-    expect(card).not.toContain("33.483217");
-    expect(card).not.toContain("126.487693");
+    expect(pub.location).toEqual({ lat: 33.483217, lng: 126.487693 });
+    expect(Object.keys(pub)).not.toContain("approxLocation");
+    expect(pub.addressKo).toBe("제주시 노형동 (예시)");
+    expect(pub.addressZh).toBe("济州市 老衡洞（示例）");
+    // ko customers get the same block
+    expect(toPublicListing(listing(...EXACT), "ko")!).toMatchObject({ addressKo: "제주시 노형동 (예시)", addressZh: "济州市 老衡洞（示例）" });
+    // internal geocoding columns never reach customers
+    expect(JSON.stringify(pub)).not.toMatch(/coordsSource|geocode/);
+    // feed cards have no point
+    expect(JSON.stringify(toPublicListingCard(listing(...EXACT), "ko"))).not.toContain("33.483217");
   });
-  it("no point → approxLocation null", () => {
-    expect(toPublicListing(listing(null, null), "zh-CN")!.approxLocation).toBeNull();
-    expect(publicApproxLocation(listing(null, null))).toBeNull();
+  it("no point → location null; the address block still exists", () => {
+    const pub = toPublicListing(listing(null, null), "zh-CN")!;
+    expect(pub.location).toBeNull();
+    expect(pub.addressKo).toBe("제주시 노형동 (예시)");
+  });
+  it("Chinese address: published zh-CN translation only, not when stale (Korean 소재지 changed since)", () => {
+    const base = listing(null, null) as unknown as { addr: string; i18n: { lang: string; reviewStatus: string; fields: unknown; fieldSources?: unknown }[] };
+    const withZh = (status: string, fieldSources: unknown, addr = base.addr) =>
+      listingAddresses({ addr, i18n: [{ ...base.i18n[1]!, reviewStatus: status, fieldSources }] } as never);
+    expect(withZh("published", { addr: "제주시 노형동 (예시)" }).addressZh).toBe("济州市 老衡洞（示例）");
+    expect(withZh("published", undefined).addressZh).toBe("济州市 老衡洞（示例）"); // legacy row without recorded source
+    expect(withZh("reviewed", undefined).addressZh).toBeNull();
+    expect(withZh("draft", undefined).addressZh).toBeNull();
+    expect(withZh("published", { addr: "제주시 연동 9" }).addressZh).toBeNull();
+    expect(withZh("published", undefined, "Jeju 1").addressZh).toBeNull(); // no Hangul → the address itself
+    expect(listingAddresses({ addr: "  ", i18n: [] } as never)).toEqual({ addressKo: null, addressZh: null });
   });
 });
 
@@ -279,5 +338,24 @@ describe("content location", () => {
     expect(pub.addressKo).toBeNull();
     expect(koreanAddressOf(c)).toBeNull();
     expect(locationOf({ lat: null, lng: null })).toBeNull();
+  });
+  it("Chinese address: the published zh-CN address only; hidden when stale / unpublished / no Korean address", () => {
+    const mk = (zh: Record<string, unknown>) => ({ type: "TOUR" as const, row: row(null), i18n: [i18n("서귀포시 성산읍 성산리 1")[0]!, { ...i18n("서귀포시 성산읍 성산리 1")[1]!, ...zh }], media: [] }) as never;
+    expect(chineseAddressOf(mk({}))).toBe("西归浦市 城山邑");
+    expect((toPublicContent(mk({}), "ko") as unknown as { addressZh: string | null }).addressZh).toBe("西归浦市 城山邑");
+    expect(chineseAddressOf(mk({ sourceChangedAt: now }))).toBeNull();
+    expect(chineseAddressOf(mk({ reviewStatus: "reviewed" }))).toBeNull();
+    expect(chineseAddressOf(mk({ extra: {} }))).toBeNull();
+    expect(chineseAddressOf(mk({ extra: { address: "서귀포시 성산읍 성산리 1" } }))).toBeNull(); // same text as the Korean one
+  });
+  it("staff view: coordsStatus manual / geocoded / notFound / none", async () => {
+    const { addressHash } = await import("@/server/geo/geocode");
+    const st = (r: Record<string, unknown>, addr?: string) =>
+      (toStaffContent({ type: "TOUR" as const, row: { ...row(null), coordsSource: null, geocodeTriedAt: null, geocodeAddrHash: null, ...r }, i18n: i18n(addr), media: [] } as never, "ADMIN") as unknown as { coordsStatus: string }).coordsStatus;
+    expect(st({ lat: new Prisma.Decimal("33.46"), lng: new Prisma.Decimal("126.94"), coordsSource: "manual" })).toBe("manual");
+    expect(st({ lat: new Prisma.Decimal("33.46"), lng: new Prisma.Decimal("126.94"), coordsSource: "geocoded" })).toBe("geocoded");
+    expect(st({ geocodeTriedAt: now, geocodeAddrHash: addressHash("서귀포시 1") }, "서귀포시 1")).toBe("notFound");
+    expect(st({ geocodeTriedAt: now, geocodeAddrHash: addressHash("서귀포시 1") }, "서귀포시 2")).toBe("none"); // address changed since
+    expect(st({})).toBe("none");
   });
 });

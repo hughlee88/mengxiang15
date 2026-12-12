@@ -183,7 +183,7 @@ export async function seedContent(db: PrismaClient, ctx: Ctx) {
       zh: { title: "梦想换钱所（示例）", desc: "人民币、美元、日元兑换韩元。\n中文服务（示例）。", extra: { address: "济州市 莲洞（示例）", openHours: "09:00~21:00", benefit: "平台用户兑换享受汇率优惠（示例）。\n具体汇率以店内公告为准。", benefitShort: "平台用户换钱汇率优惠（示例）" } } },
   ];
   for (const [i, p] of PARTNERS.entries()) {
-    const data = { name: p.name, area: p.area, category: p.category, phone: p.phone, wechatId: "", couponCode: p.couponCode, mapUrl: "", lat: p.lat, lng: p.lng, status: "approved" as const, sort: i, createdBy: ctx.adminId, updatedBy: ctx.adminId, ...approvedMeta(ctx.adminId, i) };
+    const data = { name: p.name, area: p.area, category: p.category, phone: p.phone, wechatId: "", couponCode: p.couponCode, mapUrl: "", lat: p.lat, lng: p.lng, coordsSource: "manual", status: "approved" as const, sort: i, createdBy: ctx.adminId, updatedBy: ctx.adminId, ...approvedMeta(ctx.adminId, i) };
     await db.partner.upsert({ where: { id: p.id }, create: { id: p.id, ...data }, update: data });
     await ctx.upsertStaff(p.email, "ADVERTISER", `광고주${i + 1}(개발)`, { partnerId: p.id }, ctx.pwHash, i === 0 ? "010-0000-6001" : null);
     await upsertText(db, "PARTNER", p.id, p.ko, p.zh, true, ctx.adminId);

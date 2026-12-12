@@ -42,6 +42,10 @@ export interface ContentRow {
   /** tour / partner map point (Prisma Decimal) */
   lat?: { toString(): string } | null;
   lng?: { toString(): string } | null;
+  /** "manual" | "geocoded" | null and the last automatic attempt (src/server/geo) */
+  coordsSource?: string | null;
+  geocodeTriedAt?: Date | null;
+  geocodeAddrHash?: string | null;
   staffName?: string;
   wechatId?: string;
   unit?: string;

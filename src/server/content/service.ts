@@ -11,6 +11,7 @@
  */
 import { z } from "zod";
 import { formatE6, pointOf } from "@/lib/geo";
+import { manualLocationData, syncGeocode, type GeoKind } from "../geo/sync";
 import { CONTENT_SLUGS, CONTENT_TYPES, SHOP_CATEGORIES, SHOP_CATEGORY_KEYS, SLUG_OF, isNewOnlyCategory, type ContentType, type ShopCategory } from "@/lib/content-fields";
 import { toDbLang, type ApiLang } from "@/lib/lang";
 import { writeAudit } from "../audit";
@@ -226,7 +227,7 @@ export async function createContent(actor: Actor, type: ContentType, body: unkno
   const b = createSchema(type).parse(body) as Record<string, unknown> & { ko?: KoInput };
   const { ko: koIn, location, ...fields } = b as typeof b & { location?: LocationInput };
   const ko = mergeKo(type, null, koIn).next;
-  const data: Record<string, unknown> = { ...fields, ...(location ? { lat: location.lat, lng: location.lng } : {}) };
+  const data: Record<string, unknown> = { ...fields, ...(location ? manualLocationData(location) : {}) };
   const manager = isManager(actor);
   let purchaseWarnings: string[] = [];
 
@@ -269,16 +270,28 @@ export async function createContent(actor: Actor, type: ContentType, body: unkno
     return { id: row.id, warnings: [...(split?.warnings ?? []), ...purchaseWarnings], queued };
   });
   if (res.queued) scheduleTranslationRun({ targetType: "content", targetId: contentTargetId(type, res.id) });
+  await syncPlace(type, res.id, db);
   return { item: await view(db, actor, type, res.id), warnings: res.warnings };
 }
 
 type LocationInput = { lat: string; lng: string } | null;
 
-/** 지도 좌표 (tours / partners): lat / lng columns to write, {} when the stored point is the same */
-function locationChange(cur: ContentRow, next: LocationInput): Record<string, string | null> {
+/**
+ * 지도 좌표 (tours / partners): columns to write, {} when the stored point is the same. A staff point is "manual" (never
+ * touched by the geocoder); null removes it → the automatic point from the Korean address may take over.
+ */
+function locationChange(cur: ContentRow, next: LocationInput): Record<string, unknown> {
   const p = pointOf(cur);
   const same = next === null ? p === null : p !== null && formatE6(p.latE6) === next.lat && formatE6(p.lngE6) === next.lng;
-  return same ? {} : { lat: next?.lat ?? null, lng: next?.lng ?? null };
+  return same ? {} : manualLocationData(next);
+}
+
+const GEO_KIND: Partial<Record<ContentType, GeoKind>> = { TOUR: "tour", PARTNER: "partner" };
+
+/** tours / partners: automatic point from the Korean address (bounded wait, never fails the save; manual points untouched) */
+async function syncPlace(type: ContentType, id: string, db: Db) {
+  const kind = GEO_KIND[type];
+  if (kind) await syncGeocode(kind, id, {}, db);
 }
 
 /** PATCH /api/content/:type/:id */
@@ -367,6 +380,7 @@ export async function updateContent(actor: Actor, type: ContentType, id: string,
     return q;
   });
   if (queued) scheduleTranslationRun({ targetType: "content", targetId: contentTargetId(type, id) });
+  if (koChanged || "lat" in data) await syncPlace(type, id, db);
   return { item: await view(db, actor, type, id), warnings: [...priceWarnings, ...purchaseWarnings] };
 }
 
@@ -449,6 +463,7 @@ export async function putContentI18n(actor: Actor, type: ContentType, id: string
       return enqueueTranslation(tx, "content", contentTargetId(type, id));
     });
     if (queued) scheduleTranslationRun({ targetType: "content", targetId: contentTargetId(type, id) });
+    await syncPlace(type, id, db);
     return view(db, actor, type, id);
   }
 

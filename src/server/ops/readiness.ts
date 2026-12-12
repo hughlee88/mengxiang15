@@ -3,7 +3,7 @@
  * Reports, in Korean, what is missing before the app can be used on an EMPTY production database after
  * `prisma migrate deploy` (+ `admin:create`): DB / migrations, initial data that must come from migrations (settings,
  * fee rule versions, party types, commerce fee templates, feature flags), the first ADMIN, APP_ORIGIN, IP_HASH_SECRET,
- * storage, ffmpeg/ffprobe, CJK font, email / 알림톡 drivers, translator and the TRIAL_MODE state.
+ * storage, ffmpeg/ffprobe, CJK font, email / 알림톡 drivers, translator, Kakao address → point key and the TRIAL_MODE state.
  *
  * Levels: fail = the app (or a core function) does not work → exit code 1; warn = works with a limitation; ok; info.
  * Env-only checks are pure (take `env`) so they are unit-tested; the rest touch the DB / filesystem / binaries.
@@ -20,6 +20,7 @@ import { getSetting, SETTING_KEYS } from "../settings";
 import { isConfigured, type BusinessInfoSetting } from "@/lib/business-info";
 import { FEATURE_FLAG_KEYS, FEATURE_FLAGS } from "@/lib/feature-flags";
 import { translatorState } from "../translate";
+import { geocodingEnabled } from "../geo/geocode";
 import { isProductionEnv, isTrialMode, trialModeIgnored } from "../trial";
 
 type Env = Record<string, string | undefined>;
@@ -111,6 +112,18 @@ export function translatorCheck(env: Env, autoTranslateFlag: boolean | null): Ch
   if (s === "dev-refused") return c("translator", "fail", "자동 번역: TRANSLATOR=dev 는 운영에서 거부됨", `시험 운영(TRIAL_MODE=1)에서만 쓸 수 있습니다${flag}`);
   if (s === "unimplemented") return c("translator", "warn", `자동 번역: ${env.TRANSLATOR} 는 아직 연결되지 않음`, `번역 초안이 만들어지지 않습니다. 통역원이 직접 입력합니다${flag}`);
   return c("translator", "warn", "자동 번역: 없음 (TRANSLATOR 미설정)", `번역 초안이 만들어지지 않습니다. 통역원이 직접 입력합니다${flag}`);
+}
+
+/** Kakao address → point (optional, owner decision 2026-12-12): without it the Chinese map apps get no automatic pin */
+export function geocodeCheck(env: Env): Check {
+  if (geocodingEnabled(env))
+    return c("geocode", "ok", "카카오 주소→좌표 키 설정됨 (KAKAO_REST_API_KEY)", "직원이 좌표를 넣지 않은 매물·관광지·제휴 상점은 한국어 주소로 위치를 찾아 중국 지도 앱(高德·百度) 버튼을 보여 줍니다. 기존 항목은 작업자(worker)가 조금씩 채웁니다.");
+  return c(
+    "geocode",
+    "warn",
+    "카카오 주소→좌표 키 미설정: 중국 지도 앱 자동 위치 표시 불가, 주소 검색·복사로 대체",
+    "직원이 '지도 좌표'를 직접 넣은 곳만 高德·百度 버튼이 나옵니다. 나머지는 네이버·카카오 주소 검색과 주소 복사 버튼만 보입니다. Actions → Kakao geocode setup 으로 KAKAO_REST_API_KEY 를 넣으세요.",
+  );
 }
 
 export function storageDriverCheck(env: Env): Check | null {
@@ -335,6 +348,7 @@ export async function runReadiness(db: Db | null, env: Env, opts: { migrationsDi
     autoTranslate = r.autoTranslate;
   }
   checks.push(translatorCheck(env, autoTranslate));
+  checks.push(geocodeCheck(env));
   checks.push(await storageCheck(env), await mediaTmpCheck(env), ...(await toolChecks(env)));
   return checks;
 }

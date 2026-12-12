@@ -20,6 +20,7 @@
  * Every import sets importReview = REQUIRED: ADMIN reviews (and may edit) the imported data and completes the review
  * before the listing can be approved.
  */
+import { syncGeocode } from "../geo/sync";
 import { randomBytes } from "node:crypto";
 import {
   BUILDING_COMMON_MEDIA, BUILDING_EST_KEYS, BUILDING_FIXED_LEGAL_KEYS, estFieldsFor, LEGAL_FIELDS, MEDIA_CATEGORIES, mediaCategoriesFor,
@@ -263,9 +264,13 @@ export async function importFromListing(actor: Actor, targetId: string, body: un
           }
           if (estKeys.length) data.est = merged;
         }
-        // 지도 좌표 (same unit / building → same point): filled only when the target has none yet
+        // 지도 좌표 (same unit / building → same point): filled only when the target has none yet. Its source ("manual" /
+        // "geocoded" + the address hash) comes along, so a geocoded point is re-checked against the target's 소재지 below.
         const copyLocation = source.lat !== null && source.lng !== null && target.lat === null;
-        if (copyLocation) Object.assign(data, { lat: source.lat, lng: source.lng });
+        if (copyLocation)
+          Object.assign(data, {
+            lat: source.lat, lng: source.lng, coordsSource: source.coordsSource ?? "manual", geocodeTriedAt: source.geocodeTriedAt, geocodeAddrHash: source.geocodeAddrHash,
+          });
         Object.assign(data, { legalImportedAt: now, legalConfirmedAt: null });
         report.legal = { copied: keys, est: estKeys, location: copyLocation, needsBrokerConfirmation: true };
         imported.push("legalFixed");
@@ -386,6 +391,7 @@ export async function importFromListing(actor: Actor, targetId: string, body: un
     { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 30_000 },
   );
   if (result.queued) scheduleTranslationRun({ targetType: "listing", targetId });
+  if (parts.legalFixed) await syncGeocode("listing", targetId);
   const { getListing } = await import("./service");
   return { report: result.report, listing: await getListing(actor, targetId) };
 }
