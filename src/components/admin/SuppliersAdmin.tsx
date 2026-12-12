@@ -109,7 +109,7 @@ function SellersTab() {
       <div className="row" style={{ alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         <h2 id="sp-sellers" style={{ margin: 0 }}>직접 판매자 (판매자 계정)</h2>
         <span style={{ flex: 1 }} />
-        <Link className="mini" href="/admin/accounts">판매자 계정 만들기·관리</Link>
+        <Link className="mini" href="/admin/accounts?tab=users&role=SELLER&new=1">판매자 계정 만들기</Link>
       </div>
       <p className="fine">
         판매자가 자기 상품을 등록합니다(운영자 승인 후 공개). 운영자도 판매자 대신 상품을 올릴 수 있습니다. 플랫폼 수수료율은 상품마다 &lsquo;수수료 배분&rsquo;에서 정하고, 판매자는
@@ -121,7 +121,7 @@ function SellersTab() {
       {!data ? (
         !err && <p className="fine" role="status">불러오는 중…</p>
       ) : data.items.length === 0 ? (
-        <p className="fine">판매자 계정이 없습니다. &lsquo;사무소·직원 계정&rsquo;에서 역할을 &lsquo;판매자&rsquo;로 골라 만드세요.</p>
+        <p className="fine">판매자 계정이 없습니다. 위 &lsquo;판매자 계정 만들기&rsquo;를 누르면 계정 만들기 창이 &lsquo;판매자&rsquo;로 열립니다.</p>
       ) : (
         <div className="tblwrap">
           <table className="tbl">

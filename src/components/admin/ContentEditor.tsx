@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -218,6 +218,25 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
     .filter((f) => !(f.key === "sellerId" && vals.sellerType !== "SELLER"))
     .filter((f) => !(salesMode && (f.key === "sellerType" || f.key === "sellerId")));
 
+  // "대신 상품 등록" (?seller=<id>) also when this new-item page was opened before without it: pages stay mounted
+  // while hidden, so the initial state above is not computed again — effects do run again each time the page shows.
+  // Opened later as a plain new item (no ?seller) → drop a seller preset that is still unchanged.
+  const sellerPreset = useRef<string | null>(null);
+  useEffect(() => {
+    if (item || type !== "SHOP_ITEM") return;
+    const seller = new URLSearchParams(window.location.search).get("seller");
+    const h = setTimeout(() => {
+      if (seller) {
+        sellerPreset.current = seller;
+        setVals((v) => (v.sellerType === "SELLER" && v.sellerId === seller ? v : { ...v, sellerType: "SELLER", sellerId: seller, official: "false" }));
+      } else if (sellerPreset.current) {
+        const was = sellerPreset.current;
+        sellerPreset.current = null;
+        setVals((v) => (v.sellerType === "SELLER" && v.sellerId === was ? { ...v, sellerType: DEFAULTS.SHOP_ITEM.sellerType!, sellerId: "" } : v));
+      }
+    }, 0);
+    return () => clearTimeout(h);
+  }, [item, type]);
   useEffect(() => {
     if (admin && (type === "TOUR" || type === "TRAVEL_PRODUCT")) api<{ items: { id: string; name: string }[] }>("/api/admin/agencies").then((d) => setAgencies(d.items), () => {});
     if (type === "TRAVEL_PRODUCT") api<{ items: { id: string; titleKo: string | null; agencyId: string | null }[] }>("/api/content/tours?take=100").then((d) => setTours(d.items), () => {});
