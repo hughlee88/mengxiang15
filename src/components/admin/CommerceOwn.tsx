@@ -97,6 +97,15 @@ function AdView({ r }: { r: AdRes }) {
 function SupplierView({ r }: { r: SupplierRes }) {
   return (
     <>
+      {r.kind === "SELLER" && (
+        <p className="note" style={{ margin: "0 0 12px" }}>
+          {r.payoutAccount ? (
+            <>정산 받을 계좌: {r.payoutAccount.bankName} <span translate="no">{r.payoutAccount.bankAccountMasked}</span> {r.payoutAccount.accountHolder} · 계좌가 바뀌면 운영자에게 알려 주세요.</>
+          ) : (
+            <>정산 받을 계좌가 아직 등록되지 않았습니다. 운영자에게 은행·계좌번호·예금주를 알려 주세요.</>
+          )}
+        </p>
+      )}
       <div className="cards" style={{ marginBottom: 12 }}>
         <div className="card"><span className="fine">주문 (결제일 기준)</span><b className="cm-num">{r.totals.orders}</b></div>
         <div className="card"><span className="fine">판매 금액</span><b className="cm-num">{won(r.totals.sales)}</b><span className="fine">환불 {won(r.totals.refunds)}</span></div>

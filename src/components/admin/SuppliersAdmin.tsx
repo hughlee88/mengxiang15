@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import Link from "next/link";
-import type { getSupplier, listSellers, listSuppliers } from "@/server/commerce/suppliers";
+import type { getSellerAccount, getSupplier, listSellers, listSuppliers } from "@/server/commerce/suppliers";
 import type { listItemsWithoutCost } from "@/server/commerce/purchase-bulk";
 import { confirmDeactivation } from "./partner-confirm";
 import { api, ApiErr } from "./api";
@@ -13,6 +13,7 @@ import { won } from "./OrderLabels";
 type SupplierList = Awaited<ReturnType<typeof listSuppliers>>;
 type SupplierFull = Awaited<ReturnType<typeof getSupplier>>;
 type SellerList = Awaited<ReturnType<typeof listSellers>>;
+type SellerAccount = Awaited<ReturnType<typeof getSellerAccount>>;
 type MissingList = Awaited<ReturnType<typeof listItemsWithoutCost>>;
 
 const TABS = [
@@ -89,13 +90,20 @@ export function SuppliersAdmin() {
 function SellersTab() {
   const [data, setData] = useState<SellerList | null>(null);
   const [err, setErr] = useState<unknown>(null);
-  useEffect(() => {
-    let live = true;
-    api<SellerList>("/api/admin/shop-sellers").then((d) => live && setData(d), (e) => live && setErr(e));
-    return () => {
-      live = false;
-    };
+  const [ok, setOk] = useState<string | null>(null);
+  const [acct, setAcct] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try {
+      setData(await api<SellerList>("/api/admin/shop-sellers"));
+      setErr(null);
+    } catch (e) {
+      setErr(e);
+    }
   }, []);
+  useEffect(() => {
+    const h = setTimeout(load, 0);
+    return () => clearTimeout(h);
+  }, [load]);
   return (
     <section className="asec" aria-labelledby="sp-sellers">
       <div className="row" style={{ alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -106,7 +114,9 @@ function SellersTab() {
       <p className="fine">
         판매자가 자기 상품을 등록합니다(운영자 승인 후 공개). 운영자도 판매자 대신 상품을 올릴 수 있습니다. 플랫폼 수수료율은 상품마다 &lsquo;수수료 배분&rsquo;에서 정하고, 판매자는
         나머지를 받습니다 (기본: 플랫폼 10% + 부가세, QR매장 0%). 정산은 &lsquo;쇼핑·여행 정산&rsquo;의 판매자 정산서로 합니다.
+        정산 계좌는 판매자에게 받아 여기 &lsquo;계좌&rsquo;에서 입력합니다 (운영자만 전체 번호를 보며 열람 기록이 남고, 판매자는 &lsquo;내 정산&rsquo;에서 끝 4자리만 봅니다).
       </p>
+      {ok && <p className="msg-ok" role="status">{ok}</p>}
       <ErrorBox error={err} />
       {!data ? (
         !err && <p className="fine" role="status">불러오는 중…</p>
@@ -117,7 +127,7 @@ function SellersTab() {
           <table className="tbl">
             <thead>
               <tr>
-                <th scope="col">판매자</th><th scope="col">상태</th><th scope="col">상품</th><th scope="col">플랫폼 수수료</th><th scope="col">{data.month} 이행</th><th scope="col">관리</th>
+                <th scope="col">판매자</th><th scope="col">상태</th><th scope="col">상품</th><th scope="col">플랫폼 수수료</th><th scope="col">{data.month} 이행</th><th scope="col">정산 계좌</th><th scope="col">관리</th>
               </tr>
             </thead>
             <tbody>
@@ -128,7 +138,9 @@ function SellersTab() {
                   <td className="nw">{s.items}개<div className="fine">공개 {s.approvedItems} · 승인 대기 {s.pendingItems}</div></td>
                   <td>{s.fees.length ? s.fees.map((f) => <div key={f.text}>{f.text} <span className="fine">({f.items}개)</span></div>) : <span className="fine">상품 없음</span>}</td>
                   <td className="nw">{s.monthOrders}건<div className="fine">{won(s.monthSales)}</div></td>
+                  <td className="nw">{s.account ? <>{s.account.bankName}<div className="fine" translate="no">{s.account.bankAccountMasked}</div></> : <span className="bd hidden">미등록</span>}</td>
                   <td className="nw">
+                    <button className="mini sm" type="button" onClick={() => setAcct(s.id)}>계좌</button>{" "}
                     <Link className="mini sm" href={`/admin/content/shop-items/new?seller=${encodeURIComponent(s.id)}`}>대신 상품 등록</Link>
                   </td>
                 </tr>
@@ -137,7 +149,80 @@ function SellersTab() {
           </table>
         </div>
       )}
+      <OrderDialog open={acct !== null} title="판매자 정산 계좌" onClose={() => setAcct(null)}>
+        {acct && (
+          <SellerAccountForm
+            id={acct}
+            onDone={(msg) => {
+              setAcct(null);
+              setOk(msg);
+              load();
+            }}
+          />
+        )}
+      </OrderDialog>
     </section>
+  );
+}
+
+const EMPTY_ACCOUNT = { bankName: "", bankAccount: "", accountHolder: "", bizRegNo: "" };
+type AccountForm = typeof EMPTY_ACCOUNT;
+
+function SellerAccountForm({ id, onDone }: { id: string; onDone: (msg: string) => void }) {
+  const [f, setF] = useState<AccountForm | null>(null);
+  const [name, setName] = useState("");
+  const [init, setInit] = useState<AccountForm>(EMPTY_ACCOUNT);
+  const [err, setErr] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    api<SellerAccount>(`/api/admin/shop-sellers/${encodeURIComponent(id)}/account`).then(
+      (d) => {
+        if (!live) return;
+        const v = { bankName: d.bankName, bankAccount: d.bankAccount, accountHolder: d.accountHolder, bizRegNo: d.bizRegNo };
+        setName(d.name);
+        setF(v);
+        setInit(v);
+      },
+      (e) => live && setErr(e),
+    );
+    return () => {
+      live = false;
+    };
+  }, [id]);
+  if (!f) return err ? <ErrorBox error={err} /> : <p className="fine" role="status">불러오는 중…</p>;
+  const set = (k: keyof AccountForm, v: string) => setF({ ...f, [k]: v });
+  const changed = (Object.keys(f) as (keyof AccountForm)[]).some((k) => f[k].trim() !== init[k]);
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!f) return;
+    if (!changed) return onDone("바뀐 내용이 없습니다.");
+    setBusy(true);
+    setErr(null);
+    try {
+      await api(`/api/admin/shop-sellers/${encodeURIComponent(id)}/account`, { method: "PUT", json: f });
+      onDone(`${name || "판매자"} 정산 계좌를 저장했습니다.`);
+    } catch (e2) {
+      setErr(e2);
+      setBusy(false);
+    }
+  }
+  const txt = (k: keyof AccountForm, label: string, max: number, extra: Record<string, unknown> = {}) => (
+    <label key={k}>
+      {label}
+      <input value={f[k]} maxLength={max} onChange={(e) => set(k, e.target.value)} {...extra} />
+    </label>
+  );
+  return (
+    <form className="f" onSubmit={submit}>
+      <p className="fine" style={{ marginTop: 0 }}>{name || "(이름 없음)"} · 판매자에게 받은 계좌를 그대로 입력하세요. 판매자 정산서 지급 때 이 계좌로 보냅니다.</p>
+      {txt("bankName", "은행", 40, { placeholder: "예: 농협" })}
+      {txt("bankAccount", "계좌번호", 40, { inputMode: "numeric", placeholder: "숫자와 - 만" })}
+      {txt("accountHolder", "예금주", 60)}
+      {txt("bizRegNo", "사업자등록번호 (선택)", 20, { inputMode: "numeric", placeholder: "000-00-00000" })}
+      <ErrorBox error={err} />
+      <button className="mini pri" type="submit" disabled={busy}>{busy ? "저장 중…" : "저장"}</button>
+    </form>
   );
 }
 

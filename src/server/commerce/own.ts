@@ -15,6 +15,7 @@ import { currentLines, orderInclude, retainedOf } from "./orders";
 import { serializeInvoice } from "./partner-invoices";
 import { ownQuery } from "./schemas";
 import { listBookings } from "../travel/bookings";
+import { ownSellerAccountMasked } from "./suppliers";
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 
@@ -83,6 +84,8 @@ export async function supplierOwnSettlement(db: Db, actor: Actor, q: unknown, no
     kind: sup.sellerType,
     /** AGENCY: 여행 예약 실적·수수료 summary (all periods) — details at /admin/travel-bookings */
     travelCommission: travel ? { ...travel, link: "/admin/travel-bookings" } : null,
+    /** SELLER: own settlement account as the operator entered it, masked (null = not entered yet) */
+    payoutAccount: sup.sellerType === "SELLER" ? await ownSellerAccountMasked(db, sup.sellerId) : null,
     orders: items,
     statements: statements.map((s) => ({
       month: s.month, seq: s.seq, gross: moneyToApi(s.grossAmount), refunds: moneyToApi(s.refundAmount),

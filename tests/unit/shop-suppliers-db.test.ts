@@ -288,4 +288,36 @@ d("상품공급자·판매자 (DB)", () => {
     const jul = sum.rows.find((x) => x.key === "2026-07")!;
     expect(jul.revenue).toMatchObject({ purchaseCost: -60_000, platformItemShare: -100_000, platformItemMargin: -40_000 });
   });
+  it("직접 판매자 정산 계좌 (2026-12-12): ADMIN enters it (audited, PII-logged), list masked, seller sees it masked only", async () => {
+    for (const a of [seller, agency, interp, store]) {
+      expect(await code(SUP.getSellerAccount(db, a, seller.id))).toBe("FORBIDDEN");
+      expect(await code(SUP.putSellerAccount(db, a, seller.id, { bankName: "농협", bankAccount: "1", accountHolder: "x", bizRegNo: "" }))).toBe("FORBIDDEN");
+    }
+    expect(await code(SUP.getSellerAccount(db, admin, agency.id))).toBe("NOT_FOUND"); // not a SELLER account
+    const empty = await SUP.getSellerAccount(db, admin, seller.id);
+    expect(empty).toMatchObject({ bankName: "", bankAccount: "", updatedAt: null });
+    expect((await SUP.listSellers(db, admin)).items.find((x) => x.id === seller.id)!.account).toBeNull();
+    // validation: digits only; bank + holder required with a number
+    expect(await code(SUP.putSellerAccount(db, admin, seller.id, { bankName: "농협", bankAccount: "12a", accountHolder: "김", bizRegNo: "" }))).toBe("ZOD");
+    expect(await code(SUP.putSellerAccount(db, admin, seller.id, { bankName: "", bankAccount: "123-45", accountHolder: "", bizRegNo: "" }))).toBe("ZOD");
+    const v = { bankName: "시험은행", bankAccount: "100-2000-3456", accountHolder: "시험 판매자", bizRegNo: "" };
+    const saved = await SUP.putSellerAccount(db, admin, seller.id, v);
+    expect(saved).toMatchObject(v);
+    await SUP.putSellerAccount(db, admin, seller.id, v); // unchanged → no second audit row
+    expect(await db.auditLog.count({ where: { action: "seller_account.update", targetId: seller.id } })).toBe(1);
+    await SUP.putSellerAccount(db, admin, seller.id, { ...v, bankAccount: "100-2000-9999" });
+    const logs = await db.auditLog.findMany({ where: { action: "seller_account.update", targetId: seller.id } });
+    expect(logs).toHaveLength(2);
+    expect(logs.find((l) => l.before !== null)!.before).toMatchObject({ bankAccount: "100-2000-3456" });
+    expect(await db.piiAccessLog.count({ where: { targetType: "seller_account", targetId: seller.id } })).toBeGreaterThan(0);
+    const row = (await SUP.listSellers(db, admin)).items.find((x) => x.id === seller.id)!;
+    expect(row.account).toEqual({ bankName: "시험은행", bankAccountMasked: "*******9999" });
+    expect(JSON.stringify(row)).not.toContain("1002000");
+    const OWN = await import("@/server/commerce/own");
+    const own = await OWN.supplierOwnSettlement(db, seller, {});
+    expect("payoutAccount" in own && own.payoutAccount).toEqual({ bankName: "시험은행", bankAccountMasked: "*******9999", accountHolder: "시험 판매자" });
+    expect(JSON.stringify(own)).not.toContain("1002000");
+    const ag = await OWN.supplierOwnSettlement(db, agency, {});
+    expect("payoutAccount" in ag && ag.payoutAccount).toBeNull();
+  });
 });

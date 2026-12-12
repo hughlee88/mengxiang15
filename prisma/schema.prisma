@@ -524,11 +524,31 @@ model User {
   agency   Agency?       @relation(fields: [agencyId], references: [id])
   partner  Partner?      @relation(fields: [partnerId], references: [id])
   sessions Session[]
+  /// SELLER only: settlement bank account (ADMIN-entered)
+  sellerPayoutAccount SellerPayoutAccount?
 
   @@index([role])
   @@index([officeId])
   @@index([storeId])
   @@map("users")
+}
+
+/// 직접 판매자 정산 계좌 (owner decision 2026-12-12). SELLER users only; ADMIN enters / edits it (audited
+/// seller_account.update), full reads are PII-logged; the seller sees it masked in 내 정산. Never deleted.
+model SellerPayoutAccount {
+  userId        String   @id @map("user_id")
+  bankName      String   @default("") @map("bank_name")
+  bankAccount   String   @default("") @map("bank_account")
+  accountHolder String   @default("") @map("account_holder")
+  /// 사업자등록번호 (optional)
+  bizRegNo      String   @default("") @map("biz_reg_no")
+  updatedBy     String   @map("updated_by")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@map("seller_payout_accounts")
 }
 
 model Session {

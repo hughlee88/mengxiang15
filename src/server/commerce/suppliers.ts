@@ -10,6 +10,8 @@
  *  · 직접 판매자 (SELLER user accounts): read-only overview — items count, the platform fee of their items (current
  *    product fee split; rates are edited per item in the shop item editor), sales this month. Accounts are managed in
  *    '사무소·직원 계정'.
+ *    Settlement bank account (seller_payout_accounts, owner decision 2026-12-12): ADMIN enters it here. The list shows it
+ *    masked; the full read is PII-logged, saves are audited (seller_account.update, before / after).
  */
 import { z } from "zod";
 import { moneyToApi } from "@/lib/money";
@@ -183,7 +185,7 @@ const maskName = (n: string | null) => (n ? n : "");
  */
 export async function listSellers(db: Db, actor: Actor, now = new Date()) {
   assertManager(actor);
-  const users = await db.user.findMany({ where: { role: "SELLER" }, select: { id: true, name: true, email: true, status: true, createdAt: true }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 500 });
+  const users = await db.user.findMany({ where: { role: "SELLER" }, select: { id: true, name: true, email: true, status: true, createdAt: true, sellerPayoutAccount: { select: { bankName: true, bankAccount: true } } }, orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 500 });
   const ids = users.map((u) => u.id);
   const month = kstMonthOf(now);
   const [items, orders] = await Promise.all([
@@ -225,6 +227,8 @@ export async function listSellers(db: Db, actor: Actor, now = new Date()) {
         name: maskName(u.name),
         emailMasked: u.email ? maskEmail(u.email) : "",
         status: u.status,
+        /** settlement account, masked (null = not entered) */
+        account: u.sellerPayoutAccount?.bankAccount ? { bankName: u.sellerPayoutAccount.bankName, bankAccountMasked: maskDigits(u.sellerPayoutAccount.bankAccount) } : null,
         items: mine.length,
         approvedItems: mine.filter((i) => i.status === "approved").length,
         pendingItems: mine.filter((i) => i.status === "pending").length,
@@ -237,4 +241,64 @@ export async function listSellers(db: Db, actor: Actor, now = new Date()) {
       };
     }),
   };
+}
+
+// ───────────────────────────── 직접 판매자 정산 계좌 ─────────────────────────────
+
+export const sellerAccountSchema = z
+  .object({
+    bankName: z.string().trim().max(40),
+    bankAccount: z.string().trim().max(40).regex(/^[0-9\-\s]*$/, "계좌번호는 숫자와 - 만 입력합니다."),
+    accountHolder: z.string().trim().max(60),
+    bizRegNo: z.string().trim().max(20).regex(/^[0-9-]*$/, "사업자등록번호는 숫자와 - 만 입력합니다."),
+  })
+  .strict()
+  .refine((b) => !b.bankAccount || (b.bankName && b.accountHolder), { message: "계좌번호를 넣으면 은행과 예금주도 입력하세요.", path: ["bankAccount"] });
+
+export const SELLER_ACCOUNT_PII_FIELDS = ["bankName", "bankAccount", "accountHolder", "bizRegNo"];
+
+async function sellerUser(db: Db, id: string) {
+  const u = await db.user.findUnique({ where: { id }, select: { id: true, role: true, name: true } });
+  if (!u || u.role !== "SELLER") throw notFound();
+  return u;
+}
+
+const accountView = (userId: string, name: string | null, a: { bankName: string; bankAccount: string; accountHolder: string; bizRegNo: string; updatedAt: Date } | null) => ({
+  userId,
+  name: name ?? "",
+  bankName: a?.bankName ?? "",
+  bankAccount: a?.bankAccount ?? "",
+  accountHolder: a?.accountHolder ?? "",
+  bizRegNo: a?.bizRegNo ?? "",
+  updatedAt: a ? a.updatedAt.toISOString() : null,
+});
+
+/** GET /api/admin/shop-sellers/:id/account — ADMIN, full account (PII read logged) */
+export async function getSellerAccount(db: Db, actor: Actor, id: string, ip?: string, purpose = "admin.shop_sellers.account") {
+  assertManager(actor);
+  const u = await sellerUser(db, id);
+  const a = await db.sellerPayoutAccount.findUnique({ where: { userId: id } });
+  await logPiiAccess(db, { actor, targetType: "seller_account", targetId: id, fields: SELLER_ACCOUNT_PII_FIELDS, purpose, ip });
+  return accountView(u.id, u.name, a);
+}
+
+/** PUT /api/admin/shop-sellers/:id/account {bankName, bankAccount, accountHolder, bizRegNo} — ADMIN (audited) */
+export async function putSellerAccount(db: Db, actor: Actor, id: string, body: unknown, ip?: string) {
+  assertManager(actor);
+  await sellerUser(db, id);
+  const b = sellerAccountSchema.parse(body);
+  await db.$transaction(async (tx) => {
+    const before = await tx.sellerPayoutAccount.findUnique({ where: { userId: id } });
+    const pick = (x: typeof b) => ({ bankName: x.bankName, bankAccount: x.bankAccount, accountHolder: x.accountHolder, bizRegNo: x.bizRegNo });
+    if (before && JSON.stringify(pick(before)) === JSON.stringify(pick(b))) return;
+    await tx.sellerPayoutAccount.upsert({ where: { userId: id }, create: { userId: id, ...b, updatedBy: actor.id }, update: { ...b, updatedBy: actor.id } });
+    await writeAudit(tx, { actor, action: "seller_account.update", targetType: "seller_account", targetId: id, before: before ? pick(before) : null, after: pick(b), ip });
+  });
+  return getSellerAccount(db, actor, id, ip, "admin.shop_sellers.account.update");
+}
+
+/** the seller's own account, masked (내 정산) — never the full number */
+export async function ownSellerAccountMasked(db: Db, userId: string) {
+  const a = await db.sellerPayoutAccount.findUnique({ where: { userId } });
+  return a?.bankAccount ? { bankName: a.bankName, bankAccountMasked: maskDigits(a.bankAccount), accountHolder: a.accountHolder } : null;
 }
