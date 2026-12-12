@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/server/errors";
-import { rejectSchema, submissionAdminPatchSchema, submissionCreateSchema, submissionPatchSchema, toDate, validateSubmissionValues, type SubmissionValues } from "@/server/contracts/validate";
+import { assertAdFee, rejectSchema, submissionAdminPatchSchema, submissionCreateSchema, submissionPatchSchema, toDate, validateSubmissionValues, type SubmissionValues } from "@/server/contracts/validate";
 
 const n = (x: number) => BigInt(x);
 const code = (fn: () => unknown) => {
@@ -15,10 +15,18 @@ const code = (fn: () => unknown) => {
 const LEASE: SubmissionValues = {
   dealKind: "LEASE", contractDate: toDate("2026-12-10"), deposit: n(1_000_000), monthlyRent: n(850_000), salePrice: null,
   leaseStart: toDate("2026-12-15"), leaseEnd: toDate("2027-03-15"), paymentCompletedAt: null, documentRawAssetId: null, note: "",
-  annualRent: null, officetelQualified: null, agreedRateBp: {}, feeCollectedFrom: "BOTH", brokerVatIncluded: false,
+  annualRent: null, officetelQualified: null, agreedRateBp: {}, feeCollectedFrom: "BOTH", brokerVatIncluded: false, adFeeAmount: n(300_000),
 };
 
 describe("contract submission body", () => {
+  it("광고료 (2026-12-12): whole won > 0, required on submit; null clears it in a patch", () => {
+    expect(submissionCreateSchema.parse({ dealKind: "LEASE", contractDate: "2026-12-10", adFeeAmount: "300000" }).adFeeAmount).toBe(n(300_000));
+    expect(() => submissionCreateSchema.parse({ dealKind: "LEASE", contractDate: "2026-12-10", adFeeAmount: 1.5 })).toThrow();
+    expect(() => submissionCreateSchema.parse({ dealKind: "LEASE", contractDate: "2026-12-10", adFeeAmount: -1 })).toThrow();
+    expect(code(() => assertAdFee({ adFeeAmount: n(1) }))).toBeNull();
+    expect(code(() => assertAdFee({ adFeeAmount: null }))).toBe("CONTRACT_FIELDS_REQUIRED");
+    expect(code(() => assertAdFee({ adFeeAmount: n(0) }))).toBe("AD_FEE_INVALID");
+  });
   it("money → bigint, dates YYYY-MM-DD, unknown keys rejected", () => {
     const b = submissionCreateSchema.parse({ dealKind: "LEASE", contractDate: "2026-12-10", deposit: "1000000", monthlyRent: 850000, leaseStart: "2026-12-15", leaseEnd: "2027-03-15" });
     expect(b.deposit).toBe(n(1_000_000));

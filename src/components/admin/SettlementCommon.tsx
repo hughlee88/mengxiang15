@@ -57,7 +57,8 @@ export const fmtKst = (iso: string | null | undefined) => (iso ? fmtDateTime(iso
 // ───────────────────────────── labels ─────────────────────────────
 
 export const DEAL_KO: Record<string, string> = { LEASE: "임대차", SALE: "매매·교환" };
-export const SIDE_KO: Record<string, string> = { TENANT: "임차인 측", LANDLORD: "임대인 측", BUYER: "매수인 측", SELLER: "매도인 측" };
+export const SIDE_KO: Record<string, string> = { TENANT: "임차인 측", LANDLORD: "임대인 측", BUYER: "매수인 측", SELLER: "매도인 측", AD_FEE: "광고료" };
+export const AD_METHOD_KO: Record<string, string> = { TRANSFER: "계좌 이체", CASH: "현금", OTHER: "기타" };
 export const CLASS_KO: Record<string, string> = { HOUSING: "주택", OFFICETEL: "오피스텔(주거용 요건 충족)", OTHER: "그 외(토지·상가 등)" };
 export const RESOLVER_KO: Record<string, string> = {
   OFFICE: "매물의 중개사무소",
@@ -118,6 +119,10 @@ export interface FeeShareView {
 export interface FeeView {
   side: string;
   status: string;
+  /** 참고용 중개보수 (광고료 계약): never split */
+  reference?: boolean;
+  /** reference fee of a 협의 bracket without an agreed rate: computed at the bracket maximum */
+  atMaxReference?: boolean;
   source?: string;
   transactionAmount?: number | null;
   maxRateBp: number | null;
@@ -152,6 +157,8 @@ export interface PersistedFee {
   id: string;
   side: string;
   status: string;
+  reference?: boolean;
+  atMaxReference?: boolean;
   source: string;
   propertyClass: string;
   transactionAmount: number;
@@ -184,18 +191,34 @@ function accountLabel(s: FeeShareView) {
   return "—";
 }
 
-/** One paying side: amounts, Korean explanation lines, and (when given) the split shares. */
+/**
+ * One paying side: amounts, Korean explanation lines, and (when given) the split shares. Side AD_FEE (광고료): ad fee,
+ * VAT and the split. Reference fees (광고료 계약의 참고용 중개보수): amounts only, no split.
+ */
 export function FeeCard({ f, sharesTitle, showShares = true, extra }: { f: FeeView; sharesTitle?: string; showShares?: boolean; extra?: ReactNode }) {
   const withStatus = !!f.shares?.some((s) => s.status);
+  const ad = f.side === "AD_FEE";
   return (
     <div className="rs-fee">
       <div className="rs-fee-h">
-        <b>{SIDE_KO[f.side] ?? f.side}</b>
-        <span className={`bd ${f.status === "OK" ? "approved" : "miss"}`}>{FEE_STATUS_KO[f.status] ?? f.status}</span>
+        <b>{ad ? "광고료 (부가세 별도)" : `${SIDE_KO[f.side] ?? f.side} 중개보수`}</b>
+        {f.reference ? <span className="bd">참고용 · 배분 안 함</span> : <span className={`bd ${f.status === "OK" ? "approved" : "miss"}`}>{FEE_STATUS_KO[f.status] ?? f.status}</span>}
+        {f.reference && f.status !== "OK" && <span className="bd miss">{FEE_STATUS_KO[f.status] ?? f.status}</span>}
         {f.source === "OVERRIDE" && <span className="bd pending">운영자 예외</span>}
         {f.negotiable && <span className="bd">협의 구간</span>}
+        {f.atMaxReference && <span className="bd pending">상한 기준 참고</span>}
         {f.capApplied && <span className="bd mt">한도액 적용</span>}
       </div>
+      {ad ? (
+        <dl className="rs-kv">
+          <dt>광고료 (부가세 제외)</dt>
+          <dd className="money"><b>{won(f.feeAmount)}</b></dd>
+          <dt>부가세</dt>
+          <dd className="money">{won(f.brokerVatAmount ?? 0)}</dd>
+          <dt>합계 (중개사가 내는 금액)</dt>
+          <dd className="money">{won((f.feeAmount ?? 0) + (f.brokerVatAmount ?? 0))}</dd>
+        </dl>
+      ) : (
       <dl className="rs-kv">
         {f.transactionAmount != null && (
           <>
@@ -215,13 +238,14 @@ export function FeeCard({ f, sharesTitle, showShares = true, extra }: { f: FeeVi
         <dt>부가세</dt>
         <dd className="money">{f.brokerVatAmount !== null ? `${won(f.brokerVatAmount)} (별도 수령 · 표시만, 배분 안 함)` : "별도 수령 안 함"}</dd>
       </dl>
+      )}
       {f.lines.length > 0 && (
         <details className="rs-lines" open>
           <summary>계산 설명</summary>
           <ol>{f.lines.map((l, i) => <li key={i}>{l}</li>)}</ol>
         </details>
       )}
-      {showShares && f.shares && (
+      {showShares && f.shares && !f.reference && (
         <div className="tblwrap" style={{ marginTop: 8 }}>
           <table className="tbl">
             <caption className="rs-cap">{sharesTitle ?? "배분"}</caption>

@@ -68,7 +68,7 @@ export function pct(bp: number): string {
 
 const CLASS_KO: Record<FeePropertyClass, string> = { HOUSING: "주택", OFFICETEL: "오피스텔(주거용 요건 충족)", OTHER: "그 외(토지·상가·오피스텔 등)" };
 const DEAL_KO: Record<FeeDealKind, string> = { SALE: "매매·교환", LEASE: "임대차" };
-export const SIDE_KO: Record<FeeSide, string> = { TENANT: "임차인 측", LANDLORD: "임대인 측", BUYER: "매수인 측", SELLER: "매도인 측" };
+export const SIDE_KO: Record<FeeSide, string> = { TENANT: "임차인 측", LANDLORD: "임대인 측", BUYER: "매수인 측", SELLER: "매도인 측", AD_FEE: "광고료" };
 
 // ───────────────────────────── property class ─────────────────────────────
 
@@ -216,6 +216,12 @@ export interface FeeInput extends TransactionInput {
   brokerVatBp: number | null;
   /** manual fee per side (contract override feeAmounts) — replaces the computed fee */
   manualFees?: Partial<Record<FeeSide, bigint>>;
+  /**
+   * 참고용 계산 (ad-fee contracts, owner decision 2026-12-12): the fee is only a reference for the broker, so a negotiable
+   * bracket without an agreed rate is computed at the bracket maximum ("상한 기준 참고") instead of throwing
+   * AGREED_RATE_REQUIRED. An agreed rate above the maximum is still an input error.
+   */
+  reference?: boolean;
 }
 
 export interface SideFee {
@@ -235,6 +241,8 @@ export interface SideFee {
   fee: bigint;
   /** VAT charged on top by the broker (display only) */
   vatAmount: bigint | null;
+  /** reference calculation of a negotiable bracket without an agreed rate: computed at the bracket maximum */
+  atMaxReference: boolean;
   lines: string[];
 }
 
@@ -262,23 +270,30 @@ export function computeBrokerageFee(s: FeeSnapshot, input: FeeInput): BrokerageF
       lines.push(`운영자 예외: ${SIDE_KO[side]} 중개보수 ${won(manual)} (계약 건별 예외)`);
       out = {
         side, status: "OK", source: "OVERRIDE", transactionAmount: transaction.amount, bracket, maxRateBp: bracket?.rateBp ?? null, agreedRateBp: agreed,
-        rateAppliedBp: null, capAmount: bracket?.capAmount != null ? B(bracket.capAmount) : null, capApplied: false, rawFee: null, fee: manual, vatAmount: null, lines,
+        rateAppliedBp: null, capAmount: bracket?.capAmount != null ? B(bracket.capAmount) : null, capApplied: false, rawFee: null, fee: manual, vatAmount: null, atMaxReference: false, lines,
       };
     } else if (!bracket) {
       lines.push(`적용할 요율 구간이 없습니다 (${CLASS_KO[input.propertyClass]} ${DEAL_KO[input.dealKind]}, 거래금액 ${won(transaction.amount)}). 운영자 확인 필요`);
       out = {
         side, status: "BRACKET_MISSING", source: "RULES", transactionAmount: transaction.amount, bracket: null, maxRateBp: null, agreedRateBp: agreed,
-        rateAppliedBp: null, capAmount: null, capApplied: false, rawFee: null, fee: ZERO, vatAmount: null, lines,
+        rateAppliedBp: null, capAmount: null, capApplied: false, rawFee: null, fee: ZERO, vatAmount: null, atMaxReference: false, lines,
       };
     } else {
       const negotiable = bracket.negotiable === true;
-      if (agreed === null && negotiable)
+      const atMaxReference = agreed === null && negotiable && input.reference === true;
+      if (agreed === null && negotiable && !atMaxReference)
         throw new ApiError(422, "AGREED_RATE_REQUIRED", `${SIDE_KO[side]} 합의 요율을 입력하세요 (상한 ${pct(bracket.rateBp)} 이내 협의 구간).`, { side, maxRateBp: bracket.rateBp });
       if (agreed !== null && agreed > bracket.rateBp)
         throw new ApiError(422, "AGREED_RATE_EXCEEDS_MAX", `${SIDE_KO[side]} 합의 요율 ${pct(agreed)}이 상한요율 ${pct(bracket.rateBp)}을 넘습니다.`, { side, agreedRateBp: agreed, maxRateBp: bracket.rateBp });
       const rate = agreed ?? bracket.rateBp;
       lines.push(`적용 구간: ${bracketLabel(bracket)}`);
-      lines.push(agreed !== null ? `적용 요율: 합의 요율 ${pct(agreed)} (상한 ${pct(bracket.rateBp)})` : `적용 요율: 상한요율 ${pct(rate)}`);
+      lines.push(
+        agreed !== null
+          ? `적용 요율: 합의 요율 ${pct(agreed)} (상한 ${pct(bracket.rateBp)})`
+          : atMaxReference
+            ? `적용 요율: 상한요율 ${pct(rate)} — 협의 구간이라 상한 기준 참고 금액입니다 (실제 요율은 고객과 정합니다)`
+            : `적용 요율: 상한요율 ${pct(rate)}`,
+      );
       const raw = applyRounding(transaction.amount * B(rate), rounding, BP_SCALE_BIG);
       lines.push(`산출: ${won(transaction.amount)} × ${pct(rate)} = ${won(raw)} (${roundingKo(rounding)})`);
       const cap = bracket.capAmount === null ? null : B(bracket.capAmount);
@@ -287,7 +302,7 @@ export function computeBrokerageFee(s: FeeSnapshot, input: FeeInput): BrokerageF
       if (capApplied) lines.push(`한도액 적용: ${won(cap)}`);
       out = {
         side, status: "OK", source: "RULES", transactionAmount: transaction.amount, bracket, maxRateBp: bracket.rateBp, agreedRateBp: agreed,
-        rateAppliedBp: rate, capAmount: cap, capApplied, rawFee: raw, fee, vatAmount: null, lines,
+        rateAppliedBp: rate, capAmount: cap, capApplied, rawFee: raw, fee, vatAmount: null, atMaxReference, lines,
       };
     }
     lines.push(`${SIDE_KO[side]} 중개보수: ${won(out.fee)}${input.brokerVatBp !== null ? " (부가세 별도)" : ""}`);
@@ -295,6 +310,7 @@ export function computeBrokerageFee(s: FeeSnapshot, input: FeeInput): BrokerageF
       out.vatAmount = applyRounding(out.fee * B(input.brokerVatBp), rounding, BP_SCALE_BIG);
       lines.push(`부가세 ${pct(input.brokerVatBp)}: ${won(out.vatAmount)} — 중개보수와 별도로 받는 금액이며 배분하지 않습니다`);
     }
+    if (input.reference) lines.push("참고용 계산입니다. 이 금액은 배분·지급하지 않습니다 (중개보수는 고객과 직접 정산)");
     return out;
   });
   return { propertyClass: input.propertyClass, transaction, sides };
@@ -399,7 +415,9 @@ export function splitFee(
 export type ShareStatus = "ESTIMATED" | "PAYABLE" | "IN_PAYOUT" | "PAID" | "RETAINED" | "UNRESOLVED";
 
 /**
- * ESTIMATED: contract confirmed, payment not completed. PAYABLE: payment completed, not yet in a payout.
+ * `paymentCompletedAt` is the share's settlement basis instant: the ad fee receipt date for AD_FEE shares (2026-12-12),
+ * the payment completion for legacy shares (see ad-fee.ts shareBasisAt).
+ * ESTIMATED: contract confirmed, basis not reached (ad fee not received / payment not completed). PAYABLE: reached, not yet in a payout.
  * IN_PAYOUT: in a PENDING monthly payout. PAID: payout paid. RETAINED: party type without payee account (resolver
  * PLATFORM, or note UNRESOLVED_TO_PLATFORM) — kept by the platform. UNRESOLVED: payee account missing (e.g. no
  * interpreter assigned) under the HOLD rule — not payable.

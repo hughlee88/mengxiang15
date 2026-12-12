@@ -97,11 +97,14 @@ describe("platform revenue = seller-item fees + platform-item margins (+ ads)", 
     const v = revenueView(acc, B(300_000));
     expect(v).toEqual({
       sellerItemFees: 12_000, platformItemShare: 100_000, purchaseCost: 60_000, platformItemMargin: 40_000, total: 352_000, adFees: 300_000,
-      travelCommission: 0, travelBookings: 0, costMissing: { orders: 1, platformShare: 50_000 },
+      travelCommission: 0, travelBookings: 0, realEstateAd: 0, realEstateAdContracts: 0, costMissing: { orders: 1, platformShare: 50_000 },
     });
     // agency travel-booking commission (VAT excluded) is part of the platform's revenue
     const t = revenueView(acc, B(300_000), B(20_000), 2);
     expect([t.travelCommission, t.travelBookings, t.total]).toEqual([20_000, 2, 372_000]);
+    // 부동산 광고 수익 (2026-12-12): platform share of received broker ad fees
+    const re = revenueView(acc, B(300_000), B(20_000), 2, { platform: B(266_668), count: 1 });
+    expect([re.realEstateAd, re.realEstateAdContracts, re.total]).toEqual([266_668, 1, 638_668]);
     // a return reverses the cost (negative cost row) together with the split adjustments → margin can go negative
     acc.purchaseCost = B(120_000);
     expect(revenueView(acc).platformItemMargin).toBe(-20_000);

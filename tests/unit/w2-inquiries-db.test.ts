@@ -321,7 +321,7 @@ d("W2 QR / inquiries / notifications — DB", () => {
     const doc = await raw.uploadRawAsset(broker1, "seed_r1", {
       body: new ReadableStream({ start(c) { c.enqueue(pdf); c.close(); } }), name: "contract.pdf", contentLength: pdf.length, contentType: "application/pdf", purpose: "contract",
     }, "ip");
-    await svc.subs.submitContract(db, broker1, id, { dealKind: "LEASE", contractDate: "2026-12-01", deposit: 1000000, monthlyRent: 850000, leaseStart: "2027-01-10", leaseEnd: "2027-03-10", documentRawAssetId: doc.asset.id }, "ip");
+    await svc.subs.submitContract(db, broker1, id, { dealKind: "LEASE", contractDate: "2026-12-01", deposit: 1000000, monthlyRent: 850000, leaseStart: "2027-01-10", leaseEnd: "2027-03-10", documentRawAssetId: doc.asset.id, adFeeAmount: 100_000 }, "ip");
     await svc.subs.confirmContractSubmission(db, admin, id, {}, "ip");
     expect(await code(svc.inq.overrideAttribution(admin, id, { storeId: sA, reason: "다시" }, "ip"))).toBe("PAYEE_FROZEN");
     expect(await code(db.$executeRawUnsafe(`UPDATE inquiries SET store_id = '${sA}' WHERE id = '${id}'`))).toBe("IMMUTABLE_ATTRIBUTION");
@@ -421,7 +421,7 @@ d("W2 QR / inquiries / notifications — DB", () => {
   it("contract submission → CONTRACT_SUBMITTED_V1 to ADMIN; rejection → CONTRACT_REJECTED_V1 to brokers", async () => {
     const r = await svc.inq.submitInquiry(rentBody(), { visitorId: vid(), userId: null, ip: "1.0.1.1" });
     const id = r.inquiry.id;
-    const sub = await svc.subs.submitContract(db, broker1, id, { dealKind: "LEASE", contractDate: "2026-12-01", deposit: 1000000, monthlyRent: 850000, leaseStart: "2027-01-10", leaseEnd: "2027-03-10" }, "ip");
+    const sub = await svc.subs.submitContract(db, broker1, id, { dealKind: "LEASE", contractDate: "2026-12-01", deposit: 1000000, monthlyRent: 850000, leaseStart: "2027-01-10", leaseEnd: "2027-03-10", adFeeAmount: 100_000 }, "ip");
     const s1 = await db.notification.findMany({ where: { relatedType: "contract_submission", relatedId: sub.id, template: "CONTRACT_SUBMITTED_V1" } });
     expect(s1.length).toBeGreaterThan(0);
     expect(await db.user.count({ where: { id: { in: s1.map((x) => x.recipientUserId!) }, role: { not: "ADMIN" } } })).toBe(0);

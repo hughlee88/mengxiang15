@@ -33,6 +33,8 @@ const fields = {
   feeCollectedFrom: z.enum(["TENANT", "LANDLORD", "BUYER", "SELLER", "BOTH"]).optional(),
   /** the broker charges VAT on top of the fee (display only) */
   brokerVatIncluded: z.boolean().optional(),
+  /** 광고료 (부가세 별도, 원) the broker pays the platform — required to submit (owner decision 2026-12-12) */
+  adFeeAmount: zWonNullable.optional(),
 };
 
 export const submissionCreateSchema = z.object(fields).strict();
@@ -64,6 +66,8 @@ export interface SubmissionValues {
   agreedRateBp: Partial<Record<"TENANT" | "LANDLORD" | "BUYER" | "SELLER", number>>;
   feeCollectedFrom: "TENANT" | "LANDLORD" | "BUYER" | "SELLER" | "BOTH";
   brokerVatIncluded: boolean;
+  /** 광고료 excl. VAT; null only on legacy submissions (and in a live preview before it is typed) */
+  adFeeAmount: bigint | null;
 }
 
 export const toDate = (s: string) => new Date(`${s}T00:00:00.000Z`);
@@ -89,4 +93,10 @@ export function validateSubmissionValues(v: SubmissionValues, now = new Date()) 
     throw new ApiError(400, "LEASE_PERIOD_INVALID", "임대 종료일은 시작일보다 늦어야 합니다.");
   if (v.paymentCompletedAt && v.paymentCompletedAt.getTime() > now.getTime() + PAYMENT_FUTURE_TOLERANCE_MS)
     throw new ApiError(400, "PAYMENT_IN_FUTURE", "대금 집행 완료 시각은 미래일 수 없습니다.");
+}
+
+/** 광고료 is required to submit / confirm (owner decision 2026-12-12): 400 CONTRACT_FIELDS_REQUIRED [adFeeAmount] / AD_FEE_INVALID. */
+export function assertAdFee(v: Pick<SubmissionValues, "adFeeAmount">) {
+  if (v.adFeeAmount === null) throw new ApiError(400, "CONTRACT_FIELDS_REQUIRED", "광고료(부가세 별도)를 입력하세요.", { missing: ["adFeeAmount"] });
+  if (v.adFeeAmount <= BigInt(0)) throw new ApiError(400, "AD_FEE_INVALID", "광고료는 1원 이상이어야 합니다.");
 }

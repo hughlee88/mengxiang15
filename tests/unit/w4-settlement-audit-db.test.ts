@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ApiError } from "@/server/errors";
 import type { Actor } from "@/server/rbac/ownership";
 import { SPEC_BRACKETS } from "./w4-settlement-audit-engine.test";
+import { confirmLegacy } from "./legacy-confirm";
 
 const URL = process.env.M15_AUDIT_DATABASE_URL;
 const d = URL ? describe : describe.skip;
@@ -54,7 +55,7 @@ d("W4 settlement audit (DB)", () => {
   let INQ: typeof import("@/server/inquiries/service");
   let admin: Actor, broker1: Actor, broker3: Actor, interp1: Actor, interp2: Actor, store1: Actor, store2: Actor;
   const lease = (deposit: number, monthlyRent: number | null, extra: Record<string, unknown> = {}) =>
-    ({ dealKind: "LEASE", contractDate: "2026-11-20", deposit, monthlyRent, leaseStart: "2026-12-01", leaseEnd: "2027-11-30", ...extra });
+    ({ dealKind: "LEASE", contractDate: "2026-11-20", deposit, monthlyRent, leaseStart: "2026-12-01", leaseEnd: "2027-11-30", adFeeAmount: 300_000, ...extra });
 
   async function newInquiry(tag: string, patch: Record<string, unknown> = {}) {
     const src = await db.inquiry.findUniqueOrThrow({ where: { id: "seed_inq_1" } });
@@ -72,8 +73,8 @@ d("W4 settlement audit (DB)", () => {
     const listing = opts.listing ?? "seed_r1";
     const inq = await newInquiry(tag, { ...(listing !== "seed_r1" ? { targetId: listing } : {}), ...(opts.inq ?? {}) });
     const dd = await doc(listing);
-    await S.submitContract(db, broker1, inq, { ...body, documentRawAssetId: dd.id });
-    const conf = await S.confirmContractSubmission(db, admin, inq, {});
+    await S.submitContract(db, broker1, inq, { adFeeAmount: 300_000, ...body, documentRawAssetId: dd.id });
+    const conf = await confirmLegacy(db, admin, inq); // legacy split model (before the 광고료 model of 2026-12-12)
     if (opts.paidAt) await S.patchContractSubmission(db, admin, inq, { paymentCompletedAt: opts.paidAt, reason: "대금 집행 확인" });
     return { inq, conf, contractId: conf.contract.id, fees: conf.settlement as unknown as Fee[] };
   }
@@ -158,7 +159,7 @@ d("W4 settlement audit (DB)", () => {
     expect(h.map((x) => [x.fromStoreId, x.toStoreId, x.method, x.reason])).toEqual([["seed_store_1", "seed_store_2", "ADMIN_OVERRIDE", "고객 확인 결과 매장 변경"]]);
     const dd = await doc("seed_r1");
     await S.submitContract(db, broker1, inq, { ...lease(30_000_000, 250_000), documentRawAssetId: dd.id });
-    const conf = await S.confirmContractSubmission(db, admin, inq, {});
+    const conf = await confirmLegacy(db, admin, inq);
     const st = side(conf.settlement as unknown as Fee[], "TENANT").splits.find((s) => s.partyCode === "STORE")!;
     expect([st.accountId, st.amount]).toEqual(["seed_store_2", 13_200]);
     expect(await code(INQ.overrideAttribution(admin, inq, { storeId: "seed_store_1", reason: "다시 변경" }, "ip", db))).toBe("PAYEE_FROZEN");
@@ -178,7 +179,7 @@ d("W4 settlement audit (DB)", () => {
     const ownRows = await db.feeSplit.findMany({ where: { id: { in: [...s1Ids] } } });
     expect(ownRows.every((r) => r.accountKind === "STORE" && r.accountId === "seed_store_1")).toBe(true);
     const keys = new Set(s1.items.flatMap((i) => Object.keys(i)));
-    expect([...keys].sort()).toEqual(["amount", "contractDate", "dealKind", "id", "listingNo", "payerSide", "payout", "paymentCompletedAt", "ratioBp", "settleMonth", "status"].sort());
+    expect([...keys].sort()).toEqual(["adFeeReceivedOn", "amount", "contractDate", "dealKind", "id", "listingNo", "payerSide", "payout", "paymentCompletedAt", "ratioBp", "settleMonth", "status"].sort());
     expect(JSON.stringify(s1)).not.toMatch(/order|product|shop|travel|commerce|feeAmount|transactionAmount|inquiryId|contractId/i);
     const i1 = await R.ownSettlement(db, interp1, PERIOD);
     expect(i1.items.length).toBeGreaterThan(0);
@@ -256,11 +257,14 @@ d("W4 settlement audit (DB)", () => {
     expect(nov.payouts.find((p) => p.partyCode === "STORE")!.total).toBe(26_400);
   });
 
-  it("F. SALE: RULES_MISSING; negotiable sale needs agreed rate; apply-current-rules needs a reason and rules; history kept", async () => {
+  it("F. SALE: RULES_MISSING; negotiable sale needs agreed rate (legacy split only); apply-current-rules needs a reason and rules; history kept", async () => {
     expect(await code(async () => {
       const inq = await newInquiry("s1b", { kind: "ESTATE", targetId: "seed_e1" });
       const dd = await doc("seed_e1");
-      await S.submitContract(db, broker1, inq, { dealKind: "SALE", contractDate: "2026-11-20", salePrice: 1_000_000_000, documentRawAssetId: dd.id });
+      // 2026-12-12: the brokerage fee is a reference → submit is fine without an agreed rate (computed at the max);
+      // a legacy split confirm still needs the agreed rate
+      await S.submitContract(db, broker1, inq, { dealKind: "SALE", contractDate: "2026-11-20", salePrice: 1_000_000_000, documentRawAssetId: dd.id, adFeeAmount: 1_000_000 });
+      await confirmLegacy(db, admin, inq);
     })).toBe("AGREED_RATE_REQUIRED");
     const s = await confirmed("sale", { dealKind: "SALE", contractDate: "2026-11-20", salePrice: 49_999_999, paymentCompletedAt: "2026-11-21T10:00:00+09:00" }, { listing: "seed_e1", inq: { kind: "ESTATE" } });
     expect(s.conf.warnings).toEqual(expect.arrayContaining(["SALE_RULES_MISSING", "RULES_MISSING:BUYER", "RULES_MISSING:SELLER"]));

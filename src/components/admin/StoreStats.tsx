@@ -97,7 +97,7 @@ export function StatsCards({ s }: { s: StoreStatsFull }) {
       </div>
       <p className="note" style={{ margin: "10px 0 0" }}>
         {s.shares
-          ? `인센티브 (대금 집행월 기준 · 집행 전 건은 계약일): 예상 ${formatWon(s.shares.estimated)} · 확정 ${formatWon(s.shares.confirmed)} · 지급 완료 ${formatWon(s.shares.paid)}`
+          ? `인센티브 (광고료 입금 확인월 기준 · 입금 전 건은 계약일): 예상 ${formatWon(s.shares.estimated)} · 확정 ${formatWon(s.shares.confirmed)} · 지급 완료 ${formatWon(s.shares.paid)}`
           : "정산 금액은 정산 기능 오픈 후 표시됩니다."}
       </p>
       {commerce && (

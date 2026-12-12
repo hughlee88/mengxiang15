@@ -54,6 +54,8 @@ export interface PayeeSnapshot {
  */
 export async function resolveContractPayees(
   tx: Tx | Db, inquiryId: string, dealKind: FeeDealKind, snapshot: { splits: { dealKind: string; partyTypeId: string; ratioBp: number }[]; remainderPartyTypeId: string; partyTypes: Record<string, { code: string; resolver: string }> },
+  /** ad-fee contracts (2026-12-12): the party types of the ad fee split replace the snapshot's split rows */
+  adFeeRows?: readonly { partyTypeId: string; code: string; resolver: string; ratioBp: number }[] | null,
 ): Promise<{ payees: PayeeSnapshot; warnings: string[] }> {
   const inq = await tx.inquiry.findUniqueOrThrow({ where: { id: inquiryId }, select: { storeId: true, officeId: true, interpreterId: true, targetType: true, targetId: true } });
   const listing = inq.targetType === "listing" && inq.targetId ? await tx.listing.findUnique({ where: { id: inq.targetId }, select: { officeId: true } }) : null;
@@ -61,15 +63,17 @@ export async function resolveContractPayees(
   const byResolver: Partial<Record<PartyResolver, string | null>> = {
     [PartyResolver.OFFICE]: sources.officeId, [PartyResolver.ATTRIBUTED_STORE]: sources.storeId, [PartyResolver.ASSIGNED_INTERPRETER]: sources.interpreterId,
   };
-  const ids = [...new Set([...snapshot.splits.filter((s) => s.dealKind === dealKind).map((s) => s.partyTypeId), snapshot.remainderPartyTypeId])];
+  const rows = adFeeRows ? adFeeRows.map((r) => ({ partyTypeId: r.partyTypeId, ratioBp: r.ratioBp })) : snapshot.splits.filter((s) => s.dealKind === dealKind);
+  const ids = [...new Set([...rows.map((s) => s.partyTypeId), snapshot.remainderPartyTypeId])];
+  const info = (id: string) => adFeeRows?.find((r) => r.partyTypeId === id) ?? snapshot.partyTypes[id];
   const warnings: string[] = [];
   const parties = ids.map((id): PayeeEntry => {
-    const pt = snapshot.partyTypes[id];
+    const pt = info(id)!;
     const resolver = pt.resolver as PartyResolver;
     const kind = RESOLVER_ACCOUNT_KIND[resolver];
     const accountKind = kind === null || kind === "BY_PRODUCT" || kind === "EXPLICIT" ? null : kind;
     const accountId = accountKind ? (byResolver[resolver] ?? null) : null;
-    const share = snapshot.splits.some((s) => s.dealKind === dealKind && s.partyTypeId === id && s.ratioBp > 0);
+    const share = rows.some((s) => s.partyTypeId === id && s.ratioBp > 0);
     if (kind !== null && !accountId && share) warnings.push(`PAYEE_UNRESOLVED:${pt.code}`);
     return { partyTypeId: id, code: pt.code, resolver, accountKind, accountId };
   });
@@ -87,7 +91,7 @@ export async function createContract(tx: Tx, input: CreateContractInput & { supe
   const version = await getFeeRuleVersionAt(tx, input.at ?? new Date());
   if (!version) throw new ApiError(500, "FEE_RULES_MISSING", "적용할 수수료 규칙 버전이 없습니다.");
   const snapshot = await buildFeeRuleSnapshot(tx, version);
-  const { payees, warnings: payeeWarnings } = await resolveContractPayees(tx, input.inquiryId, input.dealKind, snapshot);
+  const { payees, warnings: payeeWarnings } = await resolveContractPayees(tx, input.inquiryId, input.dealKind, snapshot, input.feeInputs?.adFee?.rows ?? null);
   const contract = await tx.contract.create({
     data: {
       inquiryId: input.inquiryId, currentForInquiryId: input.inquiryId, supersedesId: input.supersedesId ?? null,
@@ -99,7 +103,8 @@ export async function createContract(tx: Tx, input: CreateContractInput & { supe
   });
   await writeAudit(tx, { actor, action: "contract.create", targetType: "contract", targetId: contract.id, after: { ...contract, feeRuleSnapshot: undefined, feeRuleVersion: version.version } });
   const warnings: string[] = [];
-  if (input.dealKind === FeeDealKind.SALE && !checkSaleRulesConfigured(version).configured) warnings.push("SALE_RULES_MISSING");
+  // ad-fee contracts never split the brokerage fee → missing sale rules do not matter
+  if (input.dealKind === FeeDealKind.SALE && !input.feeInputs?.adFee && !checkSaleRulesConfigured(version).configured) warnings.push("SALE_RULES_MISSING");
   warnings.push(...payeeWarnings);
   return { contract, warnings };
 }
@@ -115,17 +120,23 @@ export async function createContract(tx: Tx, input: CreateContractInput & { supe
 export async function setContractOverride(db: Db, contractId: string, overrideBody: unknown | null, reason: string, actor: Actor, ip?: string) {
   const why = (reason ?? "").trim();
   if (!why) throw new ApiError(400, "OVERRIDE_REASON_REQUIRED", "예외 처리 사유를 입력하세요.");
-  const contract = await db.contract.findUnique({ where: { id: contractId } });
+  const contract = await db.contract.findUnique({ where: { id: contractId }, include: { submission: { select: { adFeeReceivedOn: true } } } });
   if (!contract) throw notFound();
   if (contract.supersededAt) throw new ApiError(409, "CONTRACT_SUPERSEDED", "대체된 (이력) 계약은 바꿀 수 없습니다.");
+  const adFee = !!(contract.feeInputs as ContractFeeInputs | null)?.adFee;
   let next: Prisma.InputJsonValue | null = null;
   const feeWarnings: string[] = [];
   if (overrideBody !== null) {
-    const o = validateContractOverride(contractOverrideSchema.parse(overrideBody), contract.dealKind, await loadPartyTypes(db));
+    const o = validateContractOverride(contractOverrideSchema.parse(overrideBody), contract.dealKind, await loadPartyTypes(db), { adFee });
     await assertAccountsExist(db, o.splits);
-    feeWarnings.push(...overrideFeeWarnings(o, contract));
+    if (!adFee) feeWarnings.push(...overrideFeeWarnings(o, contract));
     next = toJsonSafe(o) as Prisma.InputJsonValue;
   }
+  // the receipt was checked against the ad fee + VAT: correct the amount only after undoing the receipt record
+  const prevAd = (contract.override as { feeAmounts?: Record<string, unknown> } | null)?.feeAmounts?.AD_FEE ?? null;
+  const nextAd = (next as { feeAmounts?: Record<string, unknown> } | null)?.feeAmounts?.AD_FEE ?? null;
+  if (adFee && contract.submission?.adFeeReceivedOn && String(prevAd) !== String(nextAd))
+    throw new ApiError(409, "AD_FEE_RECEIVED", "광고료 입금이 이미 기록되어 금액을 바꿀 수 없습니다. 입금 기록을 먼저 취소하세요.");
   const now = new Date();
   let warnings: string[] = [];
   const updated = await db.$transaction(async (tx) => {
@@ -175,8 +186,10 @@ function overrideFeeWarnings(
  * has no rows for the deal kind either.
  */
 export async function applyCurrentRulesToContract(db: Db, contractId: string, reason: string, actor: Actor, ip?: string) {
-  const contract = await db.contract.findUnique({ where: { id: contractId }, select: { id: true, dealKind: true, override: true } });
+  const contract = await db.contract.findUnique({ where: { id: contractId }, select: { id: true, dealKind: true, override: true, feeInputs: true } });
   if (!contract) throw notFound();
+  if ((contract.feeInputs as ContractFeeInputs | null)?.adFee)
+    throw new ApiError(409, "AD_FEE_CONTRACT", "광고료 계약은 중개보수를 배분하지 않아 '현재 규칙 적용'이 없습니다. 광고료 배분을 바꾸려면 건별 예외를 쓰세요.");
   const v = await getFeeRuleVersionAt(db);
   if (!v) throw new ApiError(500, "FEE_RULES_MISSING", "적용할 수수료 규칙 버전이 없습니다.");
   const rows = v.splitRules.filter((s) => s.dealKind === contract.dealKind);

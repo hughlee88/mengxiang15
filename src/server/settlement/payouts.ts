@@ -2,7 +2,8 @@
  * Monthly closing (월 결산) and payouts of real-estate fee shares (HANDOFF 2.3: 매월 말 당월 실적 합산 → 익월 5일 이전 지급).
  *
  *  - A share is payable when its contract is ADMIN-confirmed, live, its fee is computed (status OK), the payee account is
- *    resolved, and the contract's paymentCompletedAt is set. Its settlement month = KST month of paymentCompletedAt.
+ *    resolved, and its settlement basis is set: AD_FEE shares (광고료, 2026-12-12) — the ad fee receipt date
+ *    (adFeeReceivedOn, a KST date), settlement month = its month; legacy shares — paymentCompletedAt, month = its KST month.
  *  - closeMonth(month): one payout per (party type, account) with all payable unpaid shares of that month. Refused when
  *    the month is already closed (409 MONTH_ALREADY_CLOSED) unless `reopen: true`, which deletes the month's PENDING
  *    payouts and rebuilds them (PAID payouts and their shares stay; a key already paid gets a payout with seq + 1).
@@ -11,7 +12,8 @@
  *  - Concurrency with a payment-time change (patchContractSubmission): both lock the contract_submissions row, then the
  *    fee_splits rows (FOR UPDATE, same order) inside SERIALIZABLE transactions, retried once on a serialization
  *    failure. DB guard: trigger fee_splits_payout_month (PAYOUT_MONTH_MISMATCH) — a share only enters a payout of the
- *    KST month of its contract's CURRENT paymentCompletedAt.
+ *    month of its contract's CURRENT basis (AD_FEE: ad_fee_received_on, legacy: payment_completed_at); a receipt record can
+ *    no longer change once an AD_FEE share is in a payout (trigger contract_submissions_ad_fee_payout_lock).
  */
 import { z } from "zod";
 import { moneyToApi } from "@/lib/money";
@@ -22,6 +24,7 @@ import { withSerializationRetry } from "../db/retry";
 import { getSetting } from "../settings";
 import type { PartyResolver } from "../db/generated/enums";
 import { RESOLVER_ACCOUNT_KIND, resolverHasNoAccount } from "./accounts";
+import { kstDateRange } from "./ad-fee";
 import { accountNames } from "./contract-settlement";
 import { assertMonth, kstMonthRange, payoutDueDate } from "./months";
 
@@ -35,14 +38,21 @@ export const payBodySchema = z
   .object({ paidAt: z.iso.datetime({ offset: true }), bankRef: z.string().trim().min(1).max(100), memo: z.string().trim().max(500).optional() })
   .strict();
 
-/** Where-filter of payable shares (not yet in a payout) whose payment completed in [start, end). */
+/**
+ * Where-filter of payable shares (not yet in a payout) whose settlement basis lies in the KST period [start, end):
+ * AD_FEE shares by the ad fee receipt date, legacy shares by the payment completion time.
+ */
 export function payableShareWhere(start: Date, end: Date): Prisma.FeeSplitWhereInput {
+  const live = { currentForInquiryId: { not: null } };
   return {
     payoutId: null,
     accountKind: { not: null },
     accountId: { not: null },
     amount: { gt: 0 },
-    fee: { status: "OK", contract: { currentForInquiryId: { not: null }, submission: { is: { status: "CONFIRMED", paymentCompletedAt: { gte: start, lt: end } } } } },
+    OR: [
+      { fee: { status: "OK", side: "AD_FEE", contract: { ...live, submission: { is: { status: "CONFIRMED", adFeeReceivedOn: kstDateRange(start, end) } } } } },
+      { fee: { status: "OK", side: { not: "AD_FEE" }, contract: { ...live, submission: { is: { status: "CONFIRMED", paymentCompletedAt: { gte: start, lt: end } } } } } },
+    ],
   };
 }
 
@@ -169,12 +179,15 @@ export async function closeMonth(db: Db, body: unknown, actor: Actor, ip?: strin
 }
 
 /**
- * Locks (FOR UPDATE) the confirmed submissions paid in [start, end) that still have shares outside a payout, then those
+ * Locks (FOR UPDATE) the confirmed submissions paid / ad fee received in [start, end) that still have shares outside a payout, then those
  * shares. Lock order submissions → fee_splits (same as patchContractSubmission). Returns the locked share ids.
  */
 async function lockMonthCandidates(tx: Tx, start: Date, end: Date): Promise<string[]> {
   const subs = await tx.contractSubmission.findMany({
-    where: { status: "CONFIRMED", contractId: { not: null }, paymentCompletedAt: { gte: start, lt: end }, contract: { fees: { some: { splits: { some: { payoutId: null } } } } } },
+    where: {
+      status: "CONFIRMED", contractId: { not: null }, OR: [{ paymentCompletedAt: { gte: start, lt: end } }, { adFeeReceivedOn: kstDateRange(start, end) }],
+      contract: { fees: { some: { splits: { some: { payoutId: null } } } } },
+    },
     select: { id: true },
     orderBy: { id: "asc" },
   });

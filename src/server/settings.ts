@@ -105,7 +105,22 @@ export const SETTING_SCHEMAS = {
    * code or migrations). Edited via /api/admin/business-info; shown by /api/public/business-info and the customer footer.
    */
   "business.info": businessInfoSettingSchema,
+  /**
+   * 부동산 광고료 배분 (사업자 결정 2026-12-12): share of the broker's ad fee (VAT excluded) per party type code, in bp; the
+   * platform (remainder party of the fee rule version) keeps the rest incl. rounding and shares without a payee.
+   * Initial {"STORE":800,"INTERPRETER":1200} (migration ad_fee_model). Frozen per contract at confirmation; changes need a
+   * reason and cannot be backdated (setSetting).
+   */
+  "realestate.adFee.splitBp": z
+    .object({ STORE: bp, INTERPRETER: bp })
+    .strict()
+    .refine((v) => v.STORE + v.INTERPRETER <= BP_SCALE, "QR 매장과 통역원 비율의 합이 100%를 넘습니다"),
 } as const;
+
+/** settings that must not be backdated (a past effectiveFrom would silently change what earlier confirms should have used) */
+const NO_BACKDATE: ReadonlySet<string> = new Set(["realestate.adFee.splitBp"]);
+/** clock-skew tolerance for NO_BACKDATE keys (technical) */
+const BACKDATE_TOLERANCE_MS = 5 * 60 * 1000;
 
 export type SettingKey = keyof typeof SETTING_SCHEMAS;
 export type SettingValue<K extends SettingKey> = z.infer<(typeof SETTING_SCHEMAS)[K]>;
@@ -143,6 +158,11 @@ export async function setSetting<K extends SettingKey>(
 ) {
   // JSON round trip: drops keys whose parsed value is undefined (optional object fields left empty)
   const parsed = JSON.parse(JSON.stringify(parseSettingValue(key, value))) as SettingValue<K>;
+  if (NO_BACKDATE.has(key)) {
+    if (!opts.reason?.trim()) throw new ApiError(400, "REASON_REQUIRED", "변경 사유를 입력하세요.");
+    if (opts.effectiveFrom && opts.effectiveFrom.getTime() < Date.now() - BACKDATE_TOLERANCE_MS)
+      throw new ApiError(400, "EFFECTIVE_FROM_IN_PAST", "적용 시작일은 과거로 지정할 수 없습니다(소급 적용 불가).");
+  }
   const before = await getSettingRow(db, key);
   const row = await db.setting.create({
     data: { key, value: parsed as never, effectiveFrom: opts.effectiveFrom ?? new Date(), changedBy: actor.id, reason: opts.reason ?? null },

@@ -2,7 +2,9 @@
  * Settlement audit — contract submission → ADMIN confirm (2026-12-01 revision; findings on legacy contracts, DB freeze,
  * payee freeze and payout lock fixed by migration 20261201170000_contract_confirm_freeze). THROWAWAY database only
  * (`prisma migrate deploy` + `prisma db seed`), skipped unless M15_AUDIT_DATABASE_URL is set. Creates its own inquiries
- * and fee rule versions, so run it on a freshly seeded DB (not shared with settlement-audit-db / w1-broker-flow-db):
+ * and fee rule versions, so run it on a freshly seeded DB (not shared with settlement-audit-db / w1-broker-flow-db).
+ * Since the 광고료 model (2026-12-12) confirm creates ad-fee contracts; the checks of the old brokerage-fee split and
+ * payment-date payability use confirmLegacy (contracts confirmed before then):
  *   M15_AUDIT_DATABASE_URL=postgresql://…/m15_audit_xxx npx vitest run tests/unit/settlement-audit-contract-confirm-db.test.ts
  */
 import { mkdtemp, rm } from "node:fs/promises";
@@ -12,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ApiError } from "@/server/errors";
 import type { Actor } from "@/server/rbac/ownership";
 import { splitAmount } from "@/server/settlement/split";
+import { confirmLegacy } from "./legacy-confirm";
 
 const URL = process.env.M15_AUDIT_DATABASE_URL;
 const d = URL ? describe : describe.skip;
@@ -75,7 +78,7 @@ d("settlement audit — contract confirm (DB)", () => {
   let C: typeof import("@/server/settlement/contracts");
   let admin: Actor, broker1: Actor, broker2: Actor, interp: Actor, store: Actor, otherBroker: Actor;
   const lease = (deposit: number, monthlyRent: number, extra: Record<string, unknown> = {}) =>
-    ({ dealKind: "LEASE", contractDate: "2026-12-01", deposit, monthlyRent, leaseStart: "2026-12-05", leaseEnd: "2027-06-05", ...extra });
+    ({ dealKind: "LEASE", contractDate: "2026-12-01", deposit, monthlyRent, leaseStart: "2026-12-05", leaseEnd: "2027-06-05", adFeeAmount: 300_000, ...extra });
 
   async function newInquiry(tag: string, patch: Record<string, unknown> = {}) {
     const src = await db.inquiry.findUniqueOrThrow({ where: { id: "seed_inq_1" } });
@@ -131,7 +134,7 @@ d("settlement audit — contract confirm (DB)", () => {
     const paidAt = new Date(Date.now() - 3_600_000).toISOString();
     const s = await S.submitContract(db, broker1, inq, lease(10_000_000, 650_000, { documentRawAssetId: doc.id, paymentCompletedAt: paidAt }));
     expect(s).toMatchObject({ status: "SUBMITTED", payable: false });
-    const conf = await S.confirmContractSubmission(db, admin, inq, {});
+    const conf = await confirmLegacy(db, admin, inq);
     expect(conf.submission).toMatchObject({ status: "CONFIRMED", payable: true });
     expect(JSON.stringify(conf)).not.toMatch(/consult|guarantee|incentive/i);
     const c = await db.contract.findUniqueOrThrow({ where: { currentForInquiryId: inq } });
@@ -246,12 +249,13 @@ d("settlement audit — contract confirm (DB)", () => {
     const byResolver = (p: typeof conf.contract.payees, r: string) => p?.parties.filter((x) => x.resolver === r).map((x) => x.accountId);
     expect(byResolver(conf.contract.payees, "ATTRIBUTED_STORE")).toEqual(["seed_store_1"]);
     expect(byResolver(conf.contract.payees, "ASSIGNED_INTERPRETER")).toEqual([src.interpreterId]);
-    expect(byResolver(conf.contract.payees, "OFFICE")).toEqual([broker1.officeId]);
+    // 광고료 model: the office pays the ad fee and has no share → no OFFICE payee
+    expect(byResolver(conf.contract.payees, "OFFICE")).toEqual([]);
     expect(byResolver(conf.contract.payees, "PLATFORM")?.every((x) => x === null)).toBe(true);
-    // every party type with a share in the snapshot (LEASE) has a payee entry — found through data, not names
+    // every party type with a share of the frozen ad fee split has a payee entry — found through data, not names
     const c = await db.contract.findUniqueOrThrow({ where: { currentForInquiryId: inq } });
-    const snap = c.feeRuleSnapshot as unknown as Snap;
-    const ids = new Set(snap.splits.filter((x) => x.dealKind === "LEASE").map((x) => x.partyTypeId));
+    const ids = new Set((c.feeInputs as { adFee: { rows: { partyTypeId: string }[] } }).adFee.rows.map((x) => x.partyTypeId));
+    expect(ids.size).toBe(3);
     for (const id of ids) expect(conf.contract.payees?.parties.some((p) => p.partyTypeId === id)).toBe(true);
     // re-attribution after confirm: since W2 the DB itself refuses it (inquiries_attribution_guard → IMMUTABLE_ATTRIBUTION);
     // an interpreter change is still possible and must not change the frozen payees either
@@ -289,7 +293,7 @@ d("settlement audit — contract confirm (DB)", () => {
     const inq = await newInquiry("lock");
     const doc = await contractDoc();
     await S.submitContract(db, broker1, inq, lease(10_000_000, 650_000, { documentRawAssetId: doc.id }));
-    await S.confirmContractSubmission(db, admin, inq, {});
+    await confirmLegacy(db, admin, inq); // payment-date payability is the legacy model
     expect(await code(S.patchContractSubmission(db, broker1, inq, { deposit: 1 }))).toBe("SUBMISSION_CONFIRMED");
     expect(await code(S.patchContractSubmission(db, admin, inq, { deposit: 1, reason: "x" } as never))).toMatch(/^ZodError/);
     expect(await code(S.patchContractSubmission(db, admin, inq, { paymentCompletedAt: new Date(Date.now() - 1000).toISOString() }))).toMatch(/^ZodError/); // reason required
@@ -339,8 +343,9 @@ d("settlement audit — contract confirm (DB)", () => {
   it("SALE confirm with empty 매매 rules → SALE_RULES_MISSING warning (contract still created, snapshot has no SALE rows)", async () => {
     const inq = await newInquiry("sale");
     const doc = await contractDoc();
-    await S.submitContract(db, broker1, inq, { dealKind: "SALE", contractDate: "2026-12-01", salePrice: 300_000_000, documentRawAssetId: doc.id });
-    const conf = await S.confirmContractSubmission(db, admin, inq, {});
+    await S.submitContract(db, broker1, inq, { dealKind: "SALE", contractDate: "2026-12-01", salePrice: 300_000_000, documentRawAssetId: doc.id, adFeeAmount: 1_000_000 });
+    // legacy model only: ad-fee contracts do not use the 매매 split rules, so no SALE_RULES_MISSING (see realestate-ad-fee-db)
+    const conf = await confirmLegacy(db, admin, inq);
     expect(conf.warnings).toContain("SALE_RULES_MISSING");
     const snap = (await db.contract.findUniqueOrThrow({ where: { currentForInquiryId: inq } })).feeRuleSnapshot as unknown as Snap;
     expect(snap.splits.filter((x) => x.dealKind === "SALE")).toEqual([]);

@@ -30,7 +30,7 @@ function closeErrorKo(e: unknown): unknown {
   }
   if (e.code === "MONTH_ALREADY_CLOSED") {
     const d = e.details as { closedAt?: string; payouts?: number } | undefined;
-    return new Error(`이미 결산한 달입니다 (${d?.closedAt ? fmtKst(d.closedAt) : ""}, 지급 ${d?.payouts ?? 0}건). 결산 뒤 대금 집행이 기록된 건을 넣으려면 '다시 결산'을 누르세요.`);
+    return new Error(`이미 결산한 달입니다 (${d?.closedAt ? fmtKst(d.closedAt) : ""}, 지급 ${d?.payouts ?? 0}건). 결산 뒤 광고료 입금(이전 방식: 대금 집행)이 기록된 건을 넣으려면 '다시 결산'을 누르세요.`);
   }
   return e;
 }
@@ -107,7 +107,7 @@ export function PayoutMonth() {
               {due ? ` · ${due.dueDateNote}` : isWeekend(dueDate) ? " · 지급 기한이 주말입니다. 날짜는 옮기지 않았습니다(공휴일도 같음) — 직전 영업일 지급을 권장합니다." : " · 주말·공휴일이어도 지급 기한 날짜는 옮기지 않습니다."}
             </p>
           )}
-          {v.closing && v.notInPayout.count > 0 && <div className="rs-note warn">결산 뒤에 대금 집행이 기록된 몫이 {v.notInPayout.count}건 있습니다. &lsquo;다시 결산&rsquo;을 누르면 지급 건에 들어갑니다.</div>}
+          {v.closing && v.notInPayout.count > 0 && <div className="rs-note warn">결산 뒤에 광고료 입금(이전 방식: 대금 집행)이 기록된 몫이 {v.notInPayout.count}건 있습니다. &lsquo;다시 결산&rsquo;을 누르면 지급 건에 들어갑니다.</div>}
           {v.unresolvedShares.count > 0 && <div className="rs-note warn">받을 계정이 없어 지급할 수 없는 몫이 {v.unresolvedShares.count}건 있습니다. &lsquo;건별&rsquo;에서 예외 배분으로 받을 계정을 지정하세요.</div>}
           {v.payouts.length === 0 ? (
             <p className="empty">{v.closing ? "이 달에 지급할 건이 없습니다." : "아직 결산하지 않았습니다. 달이 끝난 뒤 '월 결산'을 누르면 지급 건이 만들어집니다."}</p>
@@ -137,7 +137,7 @@ export function PayoutMonth() {
           )}
         </>
       )}
-      <p className="fine">결산 단위: 대금 집행 완료일(KST)이 속한 달. 지급 처리는 되돌릴 수 없습니다.</p>
+      <p className="fine">결산 단위: 광고료 입금 확인일이 속한 달 (이전 방식 계약은 대금 집행 완료일). 지급 처리는 되돌릴 수 없습니다.</p>
       {paying && (
         <PayDialog
           p={paying}

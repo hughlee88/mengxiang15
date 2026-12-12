@@ -23,6 +23,13 @@ describe("settings validation", () => {
     expect(() => parseSettingValue("tax.vat.bp", 10001)).toThrow(ApiError);
     expect(() => parseSettingValue("payout.dueDay", 0)).toThrow(ApiError);
   });
+  it("realestate.adFee.splitBp: QR 매장 / 통역원 bp, platform = rest (Σ ≤ 100%), no other parties", () => {
+    expect(isSettingKey("realestate.adFee.splitBp")).toBe(true);
+    expect(parseSettingValue("realestate.adFee.splitBp", { STORE: 800, INTERPRETER: 1200 })).toEqual({ STORE: 800, INTERPRETER: 1200 });
+    expect(parseSettingValue("realestate.adFee.splitBp", { STORE: 0, INTERPRETER: 10000 })).toEqual({ STORE: 0, INTERPRETER: 10000 });
+    for (const bad of [{ STORE: 6000, INTERPRETER: 5000 }, { STORE: 8.5, INTERPRETER: 1200 }, { STORE: -1, INTERPRETER: 1200 }, { STORE: 800 }, { STORE: 800, INTERPRETER: 1200, BROKER: 100 }])
+      expect(() => parseSettingValue("realestate.adFee.splitBp", bad)).toThrow(ApiError);
+  });
   it("revenue-split values are NOT settings any more (they live in fee_rule_versions / templates)", () => {
     for (const k of ["fee.split.tenant", "fee.split.landlord", "commerce.platformFee.bp", "rent.txAmount", "incentive.consult.amount", "incentive.min.amount", "commerce.vat.bp"]) {
       expect(isSettingKey(k)).toBe(false);

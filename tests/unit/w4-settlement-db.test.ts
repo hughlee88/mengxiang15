@@ -1,5 +1,6 @@
 /**
- * W4 settlement engine — DB flow. THROWAWAY database only (`prisma migrate deploy` + `prisma db seed`), skipped unless
+ * W4 settlement engine — DB flow. LEGACY model: contracts confirmed before the 광고료 model (owner decision 2026-12-12)
+ * keep their brokerage-fee split; they are built here with confirmLegacy (the ad-fee model: realestate-ad-fee-db). THROWAWAY database only (`prisma migrate deploy` + `prisma db seed`), skipped unless
  * M15_TEST_DATABASE_URL is set. Creates its own inquiries / fee rule versions / payouts — run it on a fresh DB:
  *   M15_TEST_DATABASE_URL=postgresql://…/m15_tmp_xxx npx vitest run tests/unit/w4-settlement-db.test.ts
  */
@@ -9,6 +10,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ApiError } from "@/server/errors";
 import type { Actor } from "@/server/rbac/ownership";
+import { confirmLegacy } from "./legacy-confirm";
 
 const URL = process.env.M15_TEST_DATABASE_URL;
 const d = URL ? describe : describe.skip;
@@ -51,7 +53,7 @@ d("W4 settlement engine (DB)", () => {
   let R: typeof import("@/server/settlement/reports");
   let admin: Actor, broker1: Actor, broker3: Actor, interp: Actor, store: Actor;
   const lease = (deposit: number, monthlyRent: number | null, extra: Record<string, unknown> = {}) =>
-    ({ dealKind: "LEASE", contractDate: "2026-12-01", deposit, monthlyRent, leaseStart: "2026-12-05", leaseEnd: "2027-06-05", ...extra });
+    ({ dealKind: "LEASE", contractDate: "2026-12-01", deposit, monthlyRent, leaseStart: "2026-12-05", leaseEnd: "2027-06-05", adFeeAmount: 300_000, ...extra });
 
   async function newInquiry(tag: string, patch: Record<string, unknown> = {}) {
     const src = await db.inquiry.findUniqueOrThrow({ where: { id: "seed_inq_1" } });
@@ -70,7 +72,7 @@ d("W4 settlement engine (DB)", () => {
     const inq = await newInquiry(tag);
     const doc = await contractDoc();
     await S.submitContract(db, broker1, inq, { ...body, documentRawAssetId: doc.id });
-    const conf = await S.confirmContractSubmission(db, admin, inq, {});
+    const conf = await confirmLegacy(db, admin, inq);
     if (paidAt) await S.patchContractSubmission(db, admin, inq, { paymentCompletedAt: paidAt, reason: "대금 집행 확인" });
     return { inq, conf, contractId: conf.contract.id };
   }
@@ -162,23 +164,25 @@ d("W4 settlement engine (DB)", () => {
     const doc = await contractDoc("seed_r2");
     const base = { ...lease(10_000_000, 650_000), documentRawAssetId: doc.id };
     expect(await code(S.submitContract(db, broker1, inq, base))).toBe("OFFICETEL_QUALIFICATION_REQUIRED");
-    // unqualified officetel → OTHER (0.9% 이내 협의)
-    expect(await code(S.submitContract(db, broker1, inq, { ...base, officetelQualified: false }))).toBe("AGREED_RATE_REQUIRED");
+    // unqualified officetel → OTHER (0.9% 이내 협의). The brokerage fee is a reference now: no agreed rate → computed at the max
+    const atMax = await S.previewContractFee(db, broker1, inq, { ...base, officetelQualified: false });
+    expect(atMax.sides.map((s) => [s.side, s.feeAmount, s.atMaxReference])).toEqual([["TENANT", 675_000, true], ["LANDLORD", 675_000, true]]);
     expect(await code(S.submitContract(db, broker1, inq, { ...base, officetelQualified: false, agreedRateBp: { TENANT: 91, LANDLORD: 90 } }))).toBe("AGREED_RATE_EXCEEDS_MAX");
     expect(await code(S.submitContract(db, broker1, inq, { ...base, officetelQualified: false, feeCollectedFrom: "TENANT", agreedRateBp: { LANDLORD: 50 } }))).toBe("AGREED_RATE_SIDE_INVALID");
     expect(await code(S.submitContract(db, broker1, inq, { ...base, feeCollectedFrom: "BUYER", officetelQualified: true }))).toBe("FEE_COLLECTED_FROM_INVALID");
     const pv = await S.previewContractFee(db, broker1, inq, { ...base, officetelQualified: false, agreedRateBp: { TENANT: 90, LANDLORD: 50 } });
     expect(pv.propertyClass).toBe("OTHER");
     expect(pv.sides.map((s) => [s.side, s.feeAmount, s.negotiable])).toEqual([["TENANT", 675_000, true], ["LANDLORD", 375_000, true]]);
-    expect(pv.sides[0]!.shares).toBeNull(); // broker preview: no share detail
+    expect(pv.sides[0]!.shares).toBeNull(); // reference fee: never split
+    expect(pv.adFee).toMatchObject({ amount: 300_000, vatAmount: 30_000, total: 330_000, shares: null }); // broker: no share detail
     await S.submitContract(db, broker1, inq, { ...base, officetelQualified: false, agreedRateBp: { TENANT: 90, LANDLORD: 50 } });
     const g = await S.getContractSubmission(db, admin, inq);
     expect(g.officetel).toMatchObject({ suggested: true, maxAreaM2: 85 });
-    expect((g.feePreview as { sides: { shares: unknown[] }[] }).sides[0]!.shares!.length).toBeGreaterThan(0); // ADMIN preview has shares
+    expect((g.feePreview as unknown as { adFee: { shares: unknown[] } }).adFee.shares.length).toBe(3); // ADMIN preview: ad fee split
     // broker confirms the residential requirements → OFFICETEL 0.4% (agreed rate above 0.4% now refused)
     expect(await code(S.patchContractSubmission(db, broker1, inq, { officetelQualified: true }))).toBe("AGREED_RATE_EXCEEDS_MAX");
     await S.patchContractSubmission(db, broker1, inq, { officetelQualified: true, agreedRateBp: null });
-    const conf = await S.confirmContractSubmission(db, admin, inq, {});
+    const conf = await confirmLegacy(db, admin, inq);
     const fees = conf.settlement as unknown as Fee[];
     expect(fees.map((f) => [f.side, f.feeAmount])).toEqual([["TENANT", 300_000], ["LANDLORD", 300_000]]);
     expect((await db.brokerageFee.findFirstOrThrow({ where: { contractId: conf.contract.id } })).propertyClass).toBe("OFFICETEL");
@@ -255,7 +259,7 @@ d("W4 settlement engine (DB)", () => {
     const inq = await newInquiry("noint", { interpreterId: null });
     const doc = await contractDoc();
     await S.submitContract(db, broker1, inq, { ...lease(10_000_000, 650_000), documentRawAssetId: doc.id });
-    const conf = await S.confirmContractSubmission(db, admin, inq, {});
+    const conf = await confirmLegacy(db, admin, inq);
     expect(conf.warnings).toEqual(expect.arrayContaining(["PAYEE_UNRESOLVED:INTERPRETER", "UNRESOLVED_TO_PLATFORM:TENANT:INTERPRETER"]));
     const t = (conf.settlement as unknown as Fee[]).find((f) => f.side === "TENANT")!;
     expect(t.splits.find((s) => s.partyCode === "INTERPRETER")).toMatchObject({ status: "RETAINED", accountId: null, note: "UNRESOLVED_TO_PLATFORM", amount: 42_000 });
@@ -301,8 +305,8 @@ d("W4 settlement engine (DB)", () => {
   it("SALE: no rules → fees RULES_MISSING (not payable); derive adds SALE groups; 'apply current rules' records an override", async () => {
     const inq = await newInquiry("sale", { kind: "ESTATE", targetId: "seed_e1" });
     const doc = await contractDoc("seed_e1");
-    await S.submitContract(db, broker1, inq, { dealKind: "SALE", contractDate: "2026-12-01", salePrice: 550_000_000, documentRawAssetId: doc.id, paymentCompletedAt: "2026-12-01T12:00:00+09:00" });
-    const conf = await S.confirmContractSubmission(db, admin, inq, {});
+    await S.submitContract(db, broker1, inq, { dealKind: "SALE", contractDate: "2026-12-01", salePrice: 550_000_000, documentRawAssetId: doc.id, paymentCompletedAt: "2026-12-01T12:00:00+09:00", adFeeAmount: 1_000_000 });
+    const conf = await confirmLegacy(db, admin, inq);
     expect(conf.warnings).toEqual(expect.arrayContaining(["SALE_RULES_MISSING", "RULES_MISSING:BUYER", "RULES_MISSING:SELLER"]));
     const fees = conf.settlement as unknown as Fee[];
     expect(fees.map((f) => [f.side, f.status, f.feeAmount, f.splits.length])).toEqual([["BUYER", "RULES_MISSING", 2_200_000, 0], ["SELLER", "RULES_MISSING", 2_200_000, 0]]);
@@ -423,7 +427,7 @@ d("W4 settlement engine (DB)", () => {
     const inq = await newInquiry("hold", { interpreterId: null });
     const doc = await contractDoc();
     await S.submitContract(db, broker1, inq, { ...lease(10_000_000, 650_000), documentRawAssetId: doc.id });
-    const conf = await S.confirmContractSubmission(db, admin, inq, {});
+    const conf = await confirmLegacy(db, admin, inq);
     expect(conf.warnings).toContain("PAYEE_UNRESOLVED:INTERPRETER");
     expect(conf.warnings.some((w) => w.startsWith("UNRESOLVED_TO_PLATFORM"))).toBe(false);
     const share = () => db.feeSplit.findFirstOrThrow({ where: { fee: { contractId: conf.contract.id, side: "TENANT" }, partyTypeId: "pt_interpreter" } });
@@ -437,7 +441,7 @@ d("W4 settlement engine (DB)", () => {
     const inq2 = await newInquiry("rp", { interpreterId: null });
     const doc2 = await contractDoc();
     await S.submitContract(db, broker1, inq2, { ...lease(10_000_000, 650_000), documentRawAssetId: doc2.id });
-    const conf2 = await S.confirmContractSubmission(db, admin, inq2, {});
+    const conf2 = await confirmLegacy(db, admin, inq2);
     expect(conf2.warnings).toContain("UNRESOLVED_TO_PLATFORM:TENANT:INTERPRETER");
   });
 });

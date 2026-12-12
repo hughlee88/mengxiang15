@@ -59,7 +59,7 @@ export async function computeStoreStats(db: Db, storeId: string, p: Period, opts
     period: { from: p.start.toISOString(), to: p.end.toISOString() },
     scans, visitors: visitorGroups.length, inquiries, consulted, contracts,
     shares: await storeShares(db, storeId, p),
-    sharesNote: "정산 기준일: 대금 집행 완료일(집행 전 건은 계약일). estimated = 예상, confirmed = 지급 대상(대금 집행 완료), paid = 지급 완료",
+    sharesNote: "정산 기준일: 광고료 입금 확인일(입금 전 건은 계약일, 이전 방식 계약은 대금 집행 완료일). estimated = 예상, confirmed = 지급 대상, paid = 지급 완료",
   };
   if (opts.includeCommerce) {
     // shop / travel orders of customers attributed to the store, by payment date (KST period; sales statistics — the

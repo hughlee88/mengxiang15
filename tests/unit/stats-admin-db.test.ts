@@ -67,10 +67,12 @@ d("admin stats (DB)", () => {
     pdf.set([..."%PDF-1.7\n"].map((c) => c.charCodeAt(0)));
     pdf.set([...`%stats-${Date.now()}-${++seq}`].map((c) => c.charCodeAt(0)), 16);
     const doc = (await raw.uploadRawAsset(broker1, "seed_r1", { body: streamOf(pdf), name: "c.pdf", contentLength: pdf.length, contentType: "application/pdf", purpose: "contract" }, "ip")).asset;
-    await S.submitContract(db, broker1, inq, { leaseStart: "2026-12-01", leaseEnd: "2027-11-30", ...body, dealKind: "LEASE", documentRawAssetId: doc.id });
+    await S.submitContract(db, broker1, inq, { leaseStart: "2026-12-01", leaseEnd: "2027-11-30", ...body, dealKind: "LEASE", documentRawAssetId: doc.id, adFeeAmount: 77_000 });
     await S.confirmContractSubmission(db, admin, inq, {});
-    const fees = await db.brokerageFee.findMany({ where: { contract: { currentForInquiryId: inq } }, select: { feeAmount: true } });
-    return fees.reduce((a, f) => a + Number(f.feeAmount), 0);
+    // 중개보수 (reference rows) only — the AD_FEE row (77,000) must not be counted again as brokerage fee
+    const fees = await db.brokerageFee.findMany({ where: { contract: { currentForInquiryId: inq } }, select: { feeAmount: true, side: true } });
+    expect(fees.filter((f) => f.side === "AD_FEE").map((f) => Number(f.feeAmount))).toEqual([77_000]);
+    return fees.filter((f) => f.side !== "AD_FEE").reduce((a, f) => a + Number(f.feeAmount), 0);
   }
 
   beforeAll(async () => {
@@ -143,7 +145,7 @@ d("admin stats (DB)", () => {
     const pdf = new Uint8Array(3000).fill(0x43);
     pdf.set([..."%PDF-1.7\n"].map((c) => c.charCodeAt(0)));
     const doc = (await raw.uploadRawAsset(broker1, "seed_r1", { body: streamOf(pdf), name: "p.pdf", contentLength: pdf.length, contentType: "application/pdf", purpose: "contract" }, "ip")).asset;
-    await S.submitContract(db, broker1, pending, { dealKind: "LEASE", contractDate: "2026-11-02", deposit: 99_000_000, leaseStart: "2026-12-01", leaseEnd: "2027-11-30", documentRawAssetId: doc.id });
+    await S.submitContract(db, broker1, pending, { dealKind: "LEASE", contractDate: "2026-11-02", deposit: 99_000_000, leaseStart: "2026-12-01", leaseEnd: "2027-11-30", documentRawAssetId: doc.id, adFeeAmount: 100_000 });
 
     // commerce: one order paid on the first KST instant of November
     const o = await O.createOrder(db, admin as never, { kind: "SHOP", itemId: "seed_shop_x3" });

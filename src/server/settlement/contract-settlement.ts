@@ -11,6 +11,7 @@ import { ApiError } from "../errors";
 import { Prisma, type Db, type Tx } from "../db";
 import { AccountKind, type FeeCollectedFrom, type FeeDealKind, type FeePropertyClass, type FeeSide } from "../db/generated/enums";
 import { getSetting } from "../settings";
+import { adFeeLines, adFeeVat, shareBasisAt, splitAdFee, type AdFeeInputs } from "./ad-fee";
 import type { PayeeSnapshot } from "./contracts";
 import {
   computeBrokerageFee, isOfficetel, paySidesOf, resolvePayee, resolvePropertyClass, shareStatus, splitFee, unresolvedShareRule, UNRESOLVED_TO_PLATFORM, won,
@@ -31,6 +32,11 @@ export interface ContractFeeInputs {
   brokerVatIncluded: boolean;
   /** settings tax.vat.bp at confirm when brokerVatIncluded, else null */
   brokerVatBp: number | null;
+  /**
+   * 광고료 (owner decision 2026-12-12): present on every contract confirmed since then. The brokerage fees above are then
+   * a REFERENCE only (stored, never split); the ad fee is split instead. Absent = legacy contract (old split model).
+   */
+  adFee?: AdFeeInputs;
 }
 
 export interface FeeInputSource {
@@ -93,6 +99,9 @@ function manualFeesOf(o: StoredOverride | null): Partial<Record<FeeSide, bigint>
  * (Re)builds brokerage_fees + fee_splits of a contract from its frozen data. Returns warnings:
  * RULES_MISSING:<side> (no split rows → not payable until an override), FEE_BRACKET_MISSING:<side>,
  * UNRESOLVED_TO_PLATFORM:<side>:<party code> (no payee; kept by the remainder party per the snapshot rule).
+ * Ad-fee contracts (feeInputs.adFee): reference fee rows per paying side (no splits, no RULES_MISSING, a negotiable
+ * bracket without agreed rate is computed at the maximum) + one AD_FEE row split by the frozen ad-fee rows (or the
+ * override rows with payerSide AD_FEE / override amount feeAmounts.AD_FEE).
  * Throws 422 AGREED_RATE_* (engine) and 409 PAYOUT_LOCKED.
  */
 export async function persistContractSettlement(tx: Tx, contractId: string, actor: { id: string }) {
@@ -108,9 +117,11 @@ export async function persistContractSettlement(tx: Tx, contractId: string, acto
   const inputs = c.feeInputs as unknown as ContractFeeInputs;
   const payees = c.payeeSnapshot as unknown as PayeeSnapshot | null;
   const override = (c.override ?? null) as unknown as StoredOverride | null;
+  const adFee = inputs.adFee ?? null;
   const result = computeBrokerageFee(snap, {
     dealKind: c.dealKind, deposit: c.deposit, monthlyRent: c.monthlyRent, annualRent: c.annualRent, salePrice: c.contractAmount,
-    propertyClass: inputs.propertyClass, paySides: inputs.paySides, agreedRateBp: inputs.agreedRateBp, brokerVatBp: inputs.brokerVatBp, manualFees: manualFeesOf(override),
+    propertyClass: inputs.propertyClass, paySides: inputs.paySides, agreedRateBp: inputs.agreedRateBp, brokerVatBp: inputs.brokerVatBp,
+    manualFees: adFee ? {} : manualFeesOf(override), reference: !!adFee,
   });
 
   // party types for payees not in the payee snapshot (override rows) — resolver is immutable per party type
@@ -123,12 +134,57 @@ export async function persistContractSettlement(tx: Tx, contractId: string, acto
     const r = extra.find((x) => x.id === partyTypeId)?.resolver ?? snap.partyTypes[partyTypeId]?.resolver;
     return r ? resolvePayee(r, sources) : { accountKind: null, accountId: null };
   };
-  const resolverOf = (partyTypeId: string) => extra.find((x) => x.id === partyTypeId)?.resolver ?? snap.partyTypes[partyTypeId]?.resolver ?? payees?.parties.find((x) => x.partyTypeId === partyTypeId)?.resolver;
-  const codeOf = (partyTypeId: string) => snap.partyTypes[partyTypeId]?.code ?? payees?.parties.find((x) => x.partyTypeId === partyTypeId)?.code ?? partyTypeId;
+  const adRow = (partyTypeId: string) => adFee?.rows.find((r) => r.partyTypeId === partyTypeId);
+  const resolverOf = (partyTypeId: string) =>
+    extra.find((x) => x.id === partyTypeId)?.resolver ?? adRow(partyTypeId)?.resolver ?? snap.partyTypes[partyTypeId]?.resolver ?? payees?.parties.find((x) => x.partyTypeId === partyTypeId)?.resolver;
+  const codeOf = (partyTypeId: string) => adRow(partyTypeId)?.code ?? snap.partyTypes[partyTypeId]?.code ?? payees?.parties.find((x) => x.partyTypeId === partyTypeId)?.code ?? partyTypeId;
   const unresolvedShareTo = unresolvedShareRule(snap);
 
   await tx.brokerageFee.deleteMany({ where: { contractId } });
   const warnings: string[] = [];
+  if (adFee) {
+    // 참고용 중개보수: kept for the record, never split
+    for (const sf of result.sides) {
+      if (sf.status === "BRACKET_MISSING") warnings.push(`FEE_BRACKET_MISSING:${sf.side}`);
+      await tx.brokerageFee.create({
+        data: {
+          contractId, side: sf.side, transactionAmount: sf.transactionAmount, rateAppliedBp: sf.rateAppliedBp, capAmount: sf.capAmount, feeAmount: sf.fee,
+          bracketId: sf.bracket?.id ?? null, propertyClass: result.propertyClass, maxRateBp: sf.maxRateBp, agreedRateBp: sf.agreedRateBp,
+          negotiable: sf.bracket?.negotiable === true, capApplied: sf.capApplied, brokerVatAmount: sf.vatAmount, status: sf.status, source: "RULES", reference: true,
+          explanation: { basis: jsonSafe(result.transaction.basis), feeVersion: snap.version, atMaxReference: sf.atMaxReference, lines: [...result.transaction.lines, ...sf.lines] } as Prisma.InputJsonValue,
+          createdBy: actor.id,
+        },
+      });
+    }
+    // 광고료: split by the frozen rows (or the operator's override rows / amount)
+    const ovRows = (override?.splits ?? []).filter((s) => s.payerSide === "AD_FEE");
+    const manualRaw = override?.feeAmounts?.AD_FEE;
+    const manual = manualRaw !== undefined && manualRaw !== null ? BigInt(manualRaw) : null;
+    const amount = manual ?? BigInt(adFee.amount);
+    const vat = manual !== null ? adFeeVat(amount, adFee.vatBp, adFee.rounding) : BigInt(adFee.vatAmount);
+    const rows = ovRows.length
+      ? ovRows.map((r) => ({ partyTypeId: r.partyTypeId, ratioBp: r.ratioBp, accountKind: (r.accountKind ?? null) as PayeeAccount["accountKind"], accountId: r.accountId ?? null }))
+      : adFee.rows.map((r) => ({ partyTypeId: r.partyTypeId, ratioBp: r.ratioBp }));
+    const shares = splitAdFee(amount, rows, adFee.rounding, adFee.remainderPartyTypeId, payeeOf, resolverOf);
+    const nameOf = (id: string) => adRow(id)?.nameKo ?? snap.partyTypes[id]?.nameKo ?? codeOf(id);
+    const lines = adFeeLines({ amount, vatBp: adFee.vatBp, vatAmount: vat, rows: rows.map((r) => ({ nameKo: nameOf(r.partyTypeId), ratioBp: r.ratioBp })), remainderName: nameOf(adFee.remainderPartyTypeId), splitSettingFrom: ovRows.length ? null : adFee.splitSettingFrom, manual: manual !== null });
+    if (ovRows.length) lines.push("배분: 운영자 예외 규칙");
+    for (const sh of shares) {
+      if (sh.note !== UNRESOLVED_TO_PLATFORM) continue;
+      warnings.push(`UNRESOLVED_TO_PLATFORM:AD_FEE:${codeOf(sh.partyTypeId)}`);
+      lines.push(`${nameOf(sh.partyTypeId)} 몫 ${won(sh.amount)}: 받을 계정이 없어 ${nameOf(adFee.remainderPartyTypeId)} 귀속`);
+    }
+    await tx.brokerageFee.create({
+      data: {
+        contractId, side: "AD_FEE", transactionAmount: amount, feeAmount: amount, brokerVatAmount: vat, status: "OK",
+        source: manual !== null || ovRows.length ? "OVERRIDE" : "RULES", reference: false,
+        explanation: { adFee: true, lines } as Prisma.InputJsonValue,
+        createdBy: actor.id,
+        splits: { create: shares.map((s) => ({ partyTypeId: s.partyTypeId, accountKind: s.accountKind, accountId: s.accountId, ratioBp: s.ratioBp, amount: s.amount, isRemainder: s.isRemainder, note: s.note })) },
+      },
+    });
+    return { warnings };
+  }
   for (const sf of result.sides) {
     const ovRows = (override?.splits ?? []).filter((s) => s.payerSide === sf.side);
     const useOverride = ovRows.length > 0;
@@ -171,7 +227,11 @@ export const feeInclude = {
 } satisfies Prisma.BrokerageFeeInclude;
 export type FeeWithSplits = Prisma.BrokerageFeeGetPayload<{ include: typeof feeInclude }>;
 
-export function serializeShare(s: FeeWithSplits["splits"][number], paymentCompletedAt: Date | null, accountName?: string | null) {
+/** settlement basis facts of the contract's submission (null: none) */
+export type SubmissionBasis = { paymentCompletedAt: Date | null; adFeeReceivedOn?: Date | null } | null;
+
+/** `basisAt`: the share's settlement basis (ad fee receipt for AD_FEE, payment completion for legacy) — see shareBasisAt */
+export function serializeShare(s: FeeWithSplits["splits"][number], basisAt: Date | null, accountName?: string | null) {
   return {
     id: s.id,
     partyTypeId: s.partyTypeId,
@@ -185,16 +245,21 @@ export function serializeShare(s: FeeWithSplits["splits"][number], paymentComple
     isRemainder: s.isRemainder,
     /** UNRESOLVED_TO_PLATFORM: no payee — kept by the platform (status RETAINED) */
     note: s.note,
-    status: shareStatus({ resolver: s.partyType.resolver, accountId: s.accountId, note: s.note, paymentCompletedAt, payout: s.payout }),
+    status: shareStatus({ resolver: s.partyType.resolver, accountId: s.accountId, note: s.note, paymentCompletedAt: basisAt, payout: s.payout }),
     payout: s.payout ? { id: s.payout.id, month: s.payout.month, status: s.payout.status, dueDate: s.payout.dueDate.toISOString().slice(0, 10), paidAt: s.payout.paidAt?.toISOString() ?? null } : null,
   };
 }
 
-export function serializeFee(f: FeeWithSplits, paymentCompletedAt: Date | null, names: Map<string, string> = new Map()) {
-  const ex = (f.explanation ?? {}) as { basis?: Record<string, unknown>; lines?: string[]; feeVersion?: number };
+export function serializeFee(f: FeeWithSplits, sub: SubmissionBasis, names: Map<string, string> = new Map()) {
+  const ex = (f.explanation ?? {}) as { basis?: Record<string, unknown>; lines?: string[]; feeVersion?: number; atMaxReference?: boolean };
+  const basisAt = shareBasisAt(f.side, sub);
   return {
     id: f.id,
     side: f.side,
+    /** 참고용 중개보수 (ad-fee contracts): never split */
+    reference: f.reference,
+    /** reference fee of a negotiable bracket without an agreed rate: computed at the bracket maximum (상한 기준 참고) */
+    atMaxReference: ex.atMaxReference === true,
     status: f.status,
     source: f.source,
     propertyClass: f.propertyClass,
@@ -211,7 +276,7 @@ export function serializeFee(f: FeeWithSplits, paymentCompletedAt: Date | null, 
     /** VAT the broker charges on top — display only, not split */
     brokerVatAmount: moneyToApi(f.brokerVatAmount),
     lines: ex.lines ?? [],
-    splits: f.splits.map((s) => serializeShare(s, paymentCompletedAt, s.accountKind && s.accountId ? (names.get(`${s.accountKind}:${s.accountId}`) ?? null) : null)),
+    splits: f.splits.map((s) => serializeShare(s, basisAt, s.accountKind && s.accountId ? (names.get(`${s.accountKind}:${s.accountId}`) ?? null) : null)),
   };
 }
 
@@ -233,9 +298,9 @@ export async function accountNames(db: DbLike, accounts: { accountKind: string |
   return m;
 }
 
-/** Fees + shares of a contract for API responses. */
-export async function contractSettlement(db: DbLike, contractId: string, paymentCompletedAt: Date | null) {
+/** Fees + shares of a contract for API responses (AD_FEE row last). */
+export async function contractSettlement(db: DbLike, contractId: string, sub: SubmissionBasis) {
   const fees = await db.brokerageFee.findMany({ where: { contractId }, include: feeInclude, orderBy: { side: "asc" } });
   const names = await accountNames(db, fees.flatMap((f) => f.splits));
-  return fees.map((f) => serializeFee(f, paymentCompletedAt, names));
+  return fees.map((f) => serializeFee(f, sub, names));
 }

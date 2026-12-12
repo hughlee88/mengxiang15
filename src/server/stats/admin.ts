@@ -6,7 +6,8 @@
  *  - qrScans    = scans rows
  *  - inquiries  = inquiries by createdAt (+ per kind); consulted = inquiries by consultedAt (상담진행 시각)
  *  - contracts  = ADMIN-confirmed contract submissions whose contract is live, by contractDate (계약일, a KST calendar
- *                 date); amounts from the confirmed contract; brokerageFee = Σ brokerage_fees.fee_amount (VAT excluded)
+ *                 date); amounts from the confirmed contract; brokerageFee = Σ brokerage_fees.fee_amount of the paying sides (VAT excluded;
+ *                 a reference figure for ad-fee contracts — the 광고료 row (side AD_FEE) is not counted)
  *  - commerce   = shop / travel orders by paidAt: count, Σ paid, Σ refunded (of those orders)
  *  - travelBookings = agency travel bookings (agency collects the money, 2026-12-09) by the KST date the agency received
  *                 the payment: count, Σ received, Σ refunded to customers
@@ -101,7 +102,7 @@ export async function computeAdminStats(db: Db, q: z.infer<typeof statsQuery>, n
   const confirmed = Prisma.sql`
     FROM contract_submissions cs
     JOIN contracts c ON c.id = cs.contract_id AND c.current_for_inquiry_id IS NOT NULL
-    LEFT JOIN LATERAL (SELECT SUM(bf.fee_amount) AS fee FROM brokerage_fees bf WHERE bf.contract_id = c.id) f ON TRUE
+    LEFT JOIN LATERAL (SELECT SUM(bf.fee_amount) FILTER (WHERE bf.side <> 'AD_FEE') AS fee FROM brokerage_fees bf WHERE bf.contract_id = c.id) f ON TRUE
     WHERE cs.status = 'CONFIRMED' AND cs.contract_date >= ${p.dateFrom}::date AND cs.contract_date < ${p.dateEnd}::date`;
   const listingViewId = Prisma.raw(`substring(pv.path from '^(?:/[A-Za-z-]{2,10})?/listings/([^/]+)/?$')`);
 
@@ -138,7 +139,7 @@ export async function computeAdminStats(db: Db, q: z.infer<typeof statsQuery>, n
       FROM contract_submissions cs
       JOIN contracts c ON c.id = cs.contract_id AND c.current_for_inquiry_id IS NOT NULL
       JOIN inquiries i ON i.id = cs.inquiry_id
-      LEFT JOIN LATERAL (SELECT SUM(bf.fee_amount) AS fee FROM brokerage_fees bf WHERE bf.contract_id = c.id) f ON TRUE
+      LEFT JOIN LATERAL (SELECT SUM(bf.fee_amount) FILTER (WHERE bf.side <> 'AD_FEE') AS fee FROM brokerage_fees bf WHERE bf.contract_id = c.id) f ON TRUE
       WHERE cs.status = 'CONFIRMED' AND cs.contract_date >= ${p.dateFrom}::date AND cs.contract_date < ${p.dateEnd}::date
       GROUP BY 1`,
     db.store.findMany({ select: { id: true, code: true, name: true, nameZh: true }, orderBy: { code: "asc" } }),

@@ -85,7 +85,7 @@ d("정산 검증 — QR 매장 귀속 (DB)", () => {
     const doc = await raw.uploadRawAsset(broker1, "seed_r1", {
       body: new ReadableStream({ start(c) { c.enqueue(pdf); c.close(); } }), name: "c.pdf", contentLength: pdf.length, contentType: "application/pdf", purpose: "contract",
     }, "ip");
-    await subs.submitContract(db, broker1, inquiryId, { dealKind: "LEASE", contractDate: "2026-12-01", deposit: 1000000, monthlyRent: 850000, leaseStart: "2027-01-10", leaseEnd: "2027-03-10", documentRawAssetId: doc.asset.id }, "ip");
+    await subs.submitContract(db, broker1, inquiryId, { dealKind: "LEASE", contractDate: "2026-12-01", deposit: 1000000, monthlyRent: 850000, leaseStart: "2027-01-10", leaseEnd: "2027-03-10", documentRawAssetId: doc.asset.id, adFeeAmount: 100_000 }, "ip");
     return subs.confirmContractSubmission(db, admin, inquiryId, {}, "ip");
   }
 
@@ -302,7 +302,7 @@ d("정산 검증 — QR 매장 귀속 (DB)", () => {
       const id = r.inquiry.id;
       const pdf = new TextEncoder().encode("%PDF-1.7\n" + "y".repeat(4000) + id);
       const doc = await raw.uploadRawAsset(broker1, "seed_r1", { body: new ReadableStream({ start(c) { c.enqueue(pdf); c.close(); } }), name: "c.pdf", contentLength: pdf.length, contentType: "application/pdf", purpose: "contract" }, "ip");
-      await subs.submitContract(db, broker1, id, { dealKind: "LEASE", contractDate: "2026-12-01", deposit: 1000000, monthlyRent: 850000, leaseStart: "2027-01-10", leaseEnd: "2027-03-10", documentRawAssetId: doc.asset.id }, "ip");
+      await subs.submitContract(db, broker1, id, { dealKind: "LEASE", contractDate: "2026-12-01", deposit: 1000000, monthlyRent: 850000, leaseStart: "2027-01-10", leaseEnd: "2027-03-10", documentRawAssetId: doc.asset.id, adFeeAmount: 100_000 }, "ip");
       await Promise.allSettled([
         subs.confirmContractSubmission(db, admin, id, {}, "ip"),
         inq.overrideAttribution(admin, id, { storeId: b, reason: "경합" }, "ip"),

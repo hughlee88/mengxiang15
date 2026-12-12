@@ -3,7 +3,10 @@
  * completion, 계약서 사본) on an inquiry of their office's listing; ADMIN confirms → a Contract is created with the fee
  * rule snapshot and the payees in force at confirmation (createContract), and the inquiry gets contractedAt / paidAt.
  * A legacy contract of the inquiry (no confirmed submission) is superseded, never edited; a confirmed one is final.
- * Settlement (W4) pays the split shares — incl. the QR store share — only for CONFIRMED submissions with payment done.
+ * Owner decision 2026-12-12: the broker also enters the 광고료 (advertising fee, VAT on top) he pays the platform; the
+ * brokerage fee is only a REFERENCE (stored, never split). The ad fee is split QR store / interpreter / platform
+ * (settlement/ad-fee.ts) and its shares become payable once ADMIN records the ad fee as received.
+ * Legacy contracts (confirmed before, no ad fee) keep their brokerage-fee splits paid on payment completion.
  */
 import { moneyToApi } from "@/lib/money";
 import { writeAudit } from "../audit";
@@ -15,11 +18,14 @@ import type { Actor } from "../rbac/ownership";
 import { serializeRawAsset } from "../raw/service";
 import { createContract, resolveContractPayees, type PayeeSnapshot } from "../settlement/contracts";
 import { accountNames, agreedRatesOf, assertFeeFields, buildFeeInputs, contractSettlement, persistContractSettlement, type ContractFeeInputs } from "../settlement/contract-settlement";
-import { computeBrokerageFee, isOfficetel, resolvePayee, splitFee, suggestOfficetelQualified, unresolvedShareRule, type FeeSnapshot } from "../settlement/engine";
+import { adFeeRowsOf, adFeeVat, buildAdFeeInputs, serializeAdFeeReceipt, splitAdFee } from "../settlement/ad-fee";
+import { computeBrokerageFee, isOfficetel, resolvePayee, suggestOfficetelQualified, type FeeSnapshot } from "../settlement/engine";
 import { buildFeeRuleSnapshot, getFeeRuleVersionAt } from "../settlement/fee-rules";
+import { getSetting } from "../settings";
+import { transitionListing } from "../listings/service";
 import { notifyContractRejected, notifyContractSubmitted } from "../notify/service";
 import {
-  confirmSchema, rejectSchema, submissionAdminPatchSchema, submissionCreateSchema, submissionPatchSchema, toDate, validateSubmissionValues,
+  assertAdFee, confirmSchema, rejectSchema, submissionAdminPatchSchema, submissionCreateSchema, submissionPatchSchema, toDate, validateSubmissionValues,
   type SubmissionValues,
 } from "./validate";
 
@@ -48,6 +54,10 @@ export function serializeSubmission(s: SubmissionFull) {
     leaseStart: day(s.leaseStart),
     leaseEnd: day(s.leaseEnd),
     paymentCompletedAt: s.paymentCompletedAt?.toISOString() ?? null,
+    /** 광고료 excl. VAT (null: legacy submission) */
+    adFeeAmount: moneyToApi(s.adFeeAmount),
+    /** 광고료 입금 확인 record (ADMIN) or null */
+    adFeeReceipt: serializeAdFeeReceipt(s),
     document: s.document ? serializeRawAsset(s.document) : null,
     note: s.note,
     status: s.status,
@@ -55,8 +65,8 @@ export function serializeSubmission(s: SubmissionFull) {
     reviewedAt: s.reviewedAt?.toISOString() ?? null,
     rejectReason: s.rejectReason,
     contractId: s.contractId,
-    /** confirmed by ADMIN and payment completed → split shares (incl. QR store) become payable */
-    payable: s.status === "CONFIRMED" && s.paymentCompletedAt !== null,
+    /** confirmed by ADMIN and ad fee received (legacy: payment completed) → split shares (QR store, interpreter) are payable */
+    payable: s.status === "CONFIRMED" && (s.adFeeAmount !== null ? s.adFeeReceivedOn !== null : s.paymentCompletedAt !== null),
     /** broker may still edit (SUBMITTED / REJECTED) — UI hint; the server re-checks */
     editable: s.status !== "CONFIRMED",
     createdAt: s.createdAt.toISOString(),
@@ -76,7 +86,7 @@ async function loadInquiryScope(db: DbLike, actor: Actor, inquiryId: string) {
   if (!inq) throw notFound();
   const listing =
     inq.targetType === "listing" && inq.targetId
-      ? await db.listing.findUnique({ where: { id: inq.targetId }, select: { id: true, listingNo: true, officeId: true, sec: true, objType: true, ptype: true, areaM2: true } })
+      ? await db.listing.findUnique({ where: { id: inq.targetId }, select: { id: true, listingNo: true, officeId: true, sec: true, objType: true, ptype: true, areaM2: true, status: true } })
       : null;
   if (actor.role === "BROKER") {
     if (!listing || !actor.officeId || listing.officeId !== actor.officeId || (inq.officeId && inq.officeId !== actor.officeId)) throw notFound();
@@ -118,7 +128,7 @@ function valuesOf(s: ContractSubmission): SubmissionValues {
     dealKind: s.dealKind, contractDate: s.contractDate, deposit: s.deposit, monthlyRent: s.monthlyRent, salePrice: s.salePrice,
     leaseStart: s.leaseStart, leaseEnd: s.leaseEnd, paymentCompletedAt: s.paymentCompletedAt, documentRawAssetId: s.documentRawAssetId, note: s.note,
     annualRent: s.annualRent, officetelQualified: s.officetelQualified, agreedRateBp: agreedRatesOf(s.agreedRateBp), feeCollectedFrom: s.feeCollectedFrom,
-    brokerVatIncluded: s.brokerVatIncluded,
+    brokerVatIncluded: s.brokerVatIncluded, adFeeAmount: s.adFeeAmount,
   };
 }
 
@@ -130,9 +140,11 @@ function feeColumns(v: SubmissionValues) {
 }
 
 /**
- * 중개보수 미리 계산 with the fee rule version in force NOW (the confirmed contract uses the version in force at
- * confirmation). ADMIN additionally gets the share preview with the payees resolved now.
- * Throws the engine / fee-field errors (422 AGREED_RATE_REQUIRED / AGREED_RATE_EXCEEDS_MAX / PROPERTY_CLASS_UNKNOWN, 400 …).
+ * 참고용 중개보수 + 광고료 미리 계산 with the fee rule version and settings in force NOW (the confirmed contract uses
+ * those in force at confirmation). The brokerage fee is a reference only (owner decision 2026-12-12): a negotiable bracket
+ * without an agreed rate is computed at the maximum ("상한 기준 참고"); no split. The ad fee (when given) gets its VAT and,
+ * for ADMIN (`withShares`), the split preview with the payees resolved now (QR store / interpreter / platform).
+ * Throws the engine / fee-field errors (422 AGREED_RATE_EXCEEDS_MAX / PROPERTY_CLASS_UNKNOWN, 400 …).
  */
 export async function computeFeePreview(db: DbLike, v: SubmissionValues, listing: ListingFacts, opts: { inquiryId: string; withShares: boolean }) {
   const version = await getFeeRuleVersionAt(db);
@@ -141,40 +153,55 @@ export async function computeFeePreview(db: DbLike, v: SubmissionValues, listing
   const inputs = await buildFeeInputs(db, v, listing);
   const r = computeBrokerageFee(snap, {
     dealKind: v.dealKind, deposit: v.deposit, monthlyRent: v.monthlyRent, annualRent: v.annualRent, salePrice: v.salePrice,
-    propertyClass: inputs.propertyClass, paySides: inputs.paySides, agreedRateBp: inputs.agreedRateBp, brokerVatBp: inputs.brokerVatBp,
+    propertyClass: inputs.propertyClass, paySides: inputs.paySides, agreedRateBp: inputs.agreedRateBp, brokerVatBp: inputs.brokerVatBp, reference: true,
   });
-  const payees = opts.withShares ? (await resolveContractPayees(db, opts.inquiryId, v.dealKind, snap)).payees : null;
-  const out = {
+  return {
     feeRuleVersion: version.version,
+    /** the brokerage fee is a reference for the broker — never split */
+    reference: true,
     propertyClass: inputs.propertyClass,
     paySides: inputs.paySides,
     transactionAmount: moneyToApi(r.transaction.amount),
     basis: Object.fromEntries(Object.entries(r.transaction.basis).map(([k, x]) => [k, typeof x === "bigint" ? moneyToApi(x) : x])),
-    sides: r.sides.map((sf) => {
-      const rows = snap.splits.filter((x) => x.dealKind === v.dealKind && x.payerSide === sf.side);
-      const shares =
-        payees && sf.status === "OK" && rows.length
-          ? splitFee(sf.fee, rows, snap.rounding, snap.remainderPartyTypeId, (id) => {
-              const p = payees.parties.find((x) => x.partyTypeId === id);
-              return p ? { accountKind: p.accountKind, accountId: p.accountId } : resolvePayee(snap.partyTypes[id]?.resolver ?? "MANUAL", payees.sources);
-            }, { unresolvedShareTo: unresolvedShareRule(snap), resolverOf: (id) => snap.partyTypes[id]?.resolver }).map((x) => ({ partyTypeId: x.partyTypeId, partyCode: snap.partyTypes[x.partyTypeId]?.code ?? null, partyName: snap.partyTypes[x.partyTypeId]?.nameKo ?? null, ratioBp: x.ratioBp, amount: moneyToApi(x.amount), isRemainder: x.isRemainder, accountKind: x.accountKind, accountId: x.accountId, note: x.note }))
-          : null;
+    sides: r.sides.map((sf) => ({
+      side: sf.side, status: sf.status, maxRateBp: sf.maxRateBp, agreedRateBp: sf.agreedRateBp, atMaxReference: sf.atMaxReference,
+      rateAppliedBp: sf.rateAppliedBp, negotiable: sf.bracket?.negotiable === true, capAmount: moneyToApi(sf.capAmount), capApplied: sf.capApplied,
+      feeAmount: moneyToApi(sf.fee), brokerVatAmount: moneyToApi(sf.vatAmount), lines: [...r.transaction.lines, ...sf.lines], shares: null,
+    })),
+    adFee: v.adFeeAmount !== null && v.adFeeAmount > BigInt(0) ? await adFeePreview(db, v.adFeeAmount, version, opts) : null,
+  };
+}
+
+/** 광고료 + 부가세 (+ ADMIN: split preview with the payees resolved now) under the settings in force now */
+async function adFeePreview(
+  db: DbLike, amount: bigint, version: NonNullable<Awaited<ReturnType<typeof getFeeRuleVersionAt>>>, opts: { inquiryId: string; withShares: boolean },
+) {
+  const vatBp = await getSetting(db, "tax.vat.bp");
+  const rounding = { mode: version.roundingMode, unit: version.roundingUnit };
+  const vat = adFeeVat(amount, vatBp, rounding);
+  const base = { amount: moneyToApi(amount), vatBp, vatAmount: moneyToApi(vat), total: moneyToApi(amount + vat), shares: null as null | Record<string, unknown>[] };
+  if (!opts.withShares) return base;
+  const splitBp = await getSetting(db, "realestate.adFee.splitBp");
+  const parties = await db.partyType.findMany({ where: { OR: [{ code: { in: Object.keys(splitBp) } }, { id: version.remainderPartyTypeId }] } });
+  const rows = adFeeRowsOf(splitBp, parties, version.remainderPartyTypeId);
+  // the ad fee rows replace the deal kind's split rows, so the deal kind does not matter here
+  const payees = (await resolveContractPayees(db, opts.inquiryId, "LEASE", { splits: [], remainderPartyTypeId: version.remainderPartyTypeId, partyTypes: {} }, rows)).payees;
+  const resolverOf = (id: string) => rows.find((r) => r.partyTypeId === id)?.resolver;
+  const shares = splitAdFee(amount, rows, rounding, version.remainderPartyTypeId, (id) => {
+    const p = payees.parties.find((x) => x.partyTypeId === id);
+    return p ? { accountKind: p.accountKind, accountId: p.accountId } : resolvePayee(resolverOf(id) ?? "MANUAL", payees.sources);
+  }, resolverOf);
+  const names = await accountNames(db, shares);
+  return {
+    ...base,
+    splitBp,
+    shares: shares.map((x) => {
+      const row = rows.find((r) => r.partyTypeId === x.partyTypeId);
       return {
-        side: sf.side, status: sf.status === "OK" && rows.length === 0 ? "RULES_MISSING" : sf.status, maxRateBp: sf.maxRateBp, agreedRateBp: sf.agreedRateBp,
-        rateAppliedBp: sf.rateAppliedBp, negotiable: sf.bracket?.negotiable === true, capAmount: moneyToApi(sf.capAmount), capApplied: sf.capApplied,
-        feeAmount: moneyToApi(sf.fee), brokerVatAmount: moneyToApi(sf.vatAmount), lines: [...r.transaction.lines, ...sf.lines], shares,
+        partyTypeId: x.partyTypeId, partyCode: row?.code ?? null, partyName: row?.nameKo ?? null, ratioBp: x.ratioBp, amount: moneyToApi(x.amount), isRemainder: x.isRemainder,
+        accountKind: x.accountKind, accountId: x.accountId, note: x.note, accountName: x.accountKind && x.accountId ? (names.get(`${x.accountKind}:${x.accountId}`) ?? null) : null,
       };
     }),
-  };
-  // payee display names (office name, "store name (code)", user name) instead of internal ids
-  const shares = out.sides.flatMap((sd) => sd.shares ?? []);
-  const names = shares.length ? await accountNames(db, shares) : new Map<string, string>();
-  return {
-    ...out,
-    sides: out.sides.map((sd) => ({
-      ...sd,
-      shares: sd.shares?.map((x) => ({ ...x, accountName: x.accountKind && x.accountId ? (names.get(`${x.accountKind}:${x.accountId}`) ?? null) : null })) ?? null,
-    })),
   };
 }
 
@@ -188,8 +215,9 @@ async function feePreviewOrError(db: DbLike, v: SubmissionValues, listing: Listi
   }
 }
 
-/** Submit / patch: fee fields must fit the listing and the CURRENT brackets (agreed rate required / ≤ max). */
+/** Submit / patch: 광고료 required; fee fields must fit the listing and the CURRENT brackets (agreed rate ≤ max). */
 async function assertFeeInputsNow(db: DbLike, v: SubmissionValues, listing: ListingFacts, inquiryId: string) {
+  assertAdFee(v);
   assertFeeFields(v, listing);
   await computeFeePreview(db, v, listing, { inquiryId, withShares: false });
 }
@@ -237,14 +265,19 @@ export async function getContractSubmission(db: Db, actor: Actor, inquiryId: str
   }
   let settlement: Awaited<ReturnType<typeof contractSettlement>> | null = null;
   if (s?.contractId && s.status === "CONFIRMED") {
-    settlement = await contractSettlement(db, s.contractId, s.paymentCompletedAt);
-    // BROKER: fee amounts + only the office's own shares
+    settlement = await contractSettlement(db, s.contractId, s);
+    // BROKER: fee amounts + only the office's own shares (ad-fee contracts: none — the QR store / interpreter shares stay hidden)
     if (actor.role === "BROKER") settlement = settlement.map((f) => ({ ...f, splits: f.splits.filter((x) => x.accountKind === "OFFICE" && x.accountId === actor.officeId) }));
   }
   const vatType = await officeVatType(db, listing.officeId);
   const feePreview = s && s.status !== "CONFIRMED" ? await feePreviewOrError(db, valuesOf(s), listing, { inquiryId: inq.id, withShares: actor.role === "ADMIN" }) : null;
+  const version = await getFeeRuleVersionAt(db);
   return {
     inquiryId: inq.id, listingId: listing.id, listingNo: listing.listingNo, submission: s ? serializeSubmission(s) : null, contract,
+    /** listing status: "approved" = public → BROKER (own office) / ADMIN may take it down after the contract */
+    listingStatus: listing.status,
+    /** today's VAT rate + rounding for the live 광고료 VAT display in the form (the server recomputes on save / confirm) */
+    adFeeConfig: { vatBp: await getSetting(db, "tax.vat.bp"), rounding: version ? { mode: version.roundingMode, unit: version.roundingUnit } : { mode: "FLOOR", unit: 1 } },
     /** confirmed: persisted fees + shares (BROKER: own office's shares only) */
     settlement,
     /** not yet confirmed: computed with the rules in force now ({ error } when the inputs are incomplete) */
@@ -273,7 +306,7 @@ function valuesFromCreate(b: ReturnType<typeof submissionCreateSchema.parse>, br
     leaseStart: b.leaseStart ? toDate(b.leaseStart) : null, leaseEnd: b.leaseEnd ? toDate(b.leaseEnd) : null,
     paymentCompletedAt: b.paymentCompletedAt ? new Date(b.paymentCompletedAt) : null, documentRawAssetId: b.documentRawAssetId ?? null, note: (b.note ?? "").trim(),
     annualRent: b.annualRent ?? null, officetelQualified: b.officetelQualified ?? null, agreedRateBp: b.agreedRateBp ?? {},
-    feeCollectedFrom: b.feeCollectedFrom ?? "BOTH", brokerVatIncluded: b.brokerVatIncluded ?? brokerVatDefault,
+    feeCollectedFrom: b.feeCollectedFrom ?? "BOTH", brokerVatIncluded: b.brokerVatIncluded ?? brokerVatDefault, adFeeAmount: b.adFeeAmount ?? null,
   };
 }
 
@@ -327,9 +360,10 @@ export async function patchContractSubmission(db: Db, actor: Actor, inquiryId: s
       if (fresh.contractId) {
         await tx.$queryRaw`SELECT fs."id" FROM "fee_splits" fs JOIN "brokerage_fees" bf ON bf."id" = fs."fee_id" WHERE bf."contract_id" = ${fresh.contractId} ORDER BY fs."id" FOR UPDATE OF fs`;
       }
-      // W4 linkage: once any fee share of this contract is in a payout, the payment record that made it payable is fixed
+      // W4 linkage: once a legacy fee share of this contract is in a payout, the payment record that made it payable is
+      // fixed (ad-fee shares are paid on the ad fee receipt — the payment date is information only for them)
       if (fresh.paymentCompletedAt && paid?.getTime() !== fresh.paymentCompletedAt.getTime() && fresh.contractId) {
-        const locked = await tx.feeSplit.count({ where: { payoutId: { not: null }, fee: { contractId: fresh.contractId } } });
+        const locked = await tx.feeSplit.count({ where: { payoutId: { not: null }, fee: { contractId: fresh.contractId, side: { not: "AD_FEE" } } } });
         if (locked > 0) throw new ApiError(409, "PAYOUT_LOCKED", "이미 지급(정산)에 포함된 계약이라 대금 집행 시각을 바꾸거나 지울 수 없습니다.", { paidShares: locked });
       }
       await tx.contractSubmission.update({ where: { id: cur.id }, data: { paymentCompletedAt: paid } });
@@ -358,6 +392,7 @@ export async function patchContractSubmission(db: Db, actor: Actor, inquiryId: s
   if (b.agreedRateBp !== undefined) next.agreedRateBp = b.agreedRateBp ?? {};
   if (b.feeCollectedFrom !== undefined) next.feeCollectedFrom = b.feeCollectedFrom;
   if (b.brokerVatIncluded !== undefined) next.brokerVatIncluded = b.brokerVatIncluded;
+  if (b.adFeeAmount !== undefined) next.adFeeAmount = b.adFeeAmount;
   validateSubmissionValues(next);
   await assertFeeInputsNow(db, next, listing, inquiryId);
   await db.$transaction(async (tx) => {
@@ -405,8 +440,13 @@ export async function confirmContractSubmission(db: Db, actor: Actor, inquiryId:
   if (!cur.documentRawAssetId || cur.document?.status === "discarded") throw new ApiError(409, "DOCUMENT_REQUIRED", "계약서 사본이 없어 확인할 수 없습니다.");
   const curValues = valuesOf(cur);
   validateSubmissionValues(curValues);
+  if (cur.adFeeAmount === null) throw new ApiError(409, "AD_FEE_REQUIRED", "광고료가 입력되지 않은 계약입니다. 반려해서 중개사가 광고료를 입력하게 하세요.");
+  assertAdFee(curValues);
   const now = new Date();
-  const feeInputs: ContractFeeInputs = await buildFeeInputs(db, curValues, listing, now);
+  const version = await getFeeRuleVersionAt(db, now);
+  if (!version) throw new ApiError(500, "FEE_RULES_MISSING", "적용할 수수료 규칙 버전이 없습니다.");
+  // 광고료 model (2026-12-12): the split values and VAT in force now are frozen with the contract
+  const feeInputs: ContractFeeInputs = { ...(await buildFeeInputs(db, curValues, listing, now)), adFee: await buildAdFeeInputs(db, cur.adFeeAmount, version, now) };
   const out = await db.$transaction(
     async (tx) => {
       const existing = await tx.contract.findUnique({ where: { currentForInquiryId: inquiryId }, include: { submission: { select: { id: true, status: true } } } });
@@ -455,7 +495,7 @@ export async function confirmContractSubmission(db: Db, actor: Actor, inquiryId:
   return {
     submission: serializeSubmission(sub),
     contract: serializeContract(c),
-    settlement: await contractSettlement(db, out.contractId, sub.paymentCompletedAt),
+    settlement: await contractSettlement(db, out.contractId, sub),
     warnings: out.warnings,
   };
 }
@@ -478,4 +518,27 @@ export async function rejectContractSubmission(db: Db, actor: Actor, inquiryId: 
     await notifyContractRejected(tx, { inquiryId, submissionId: cur.id, listingNo: listing.listingNo, officeId: cur.officeId, submittedBy: cur.submittedBy, reason: b.reason, at: new Date() });
   });
   return serializeSubmission((await loadSubmission(db, inquiryId))!);
+}
+
+/**
+ * POST /api/inquiries/:id/contract-submission/take-down — 매물 공개 중단 (계약 완료), owner decision 2026-12-12: the BROKER of
+ * the listing's office or ADMIN, once a contract was submitted for the inquiry (not a rejected one). Uses the normal
+ * listing transition "withdraw" (공개 → 작성 중, audited as listing.withdraw with the reason) so the broker can re-list
+ * later through the usual approval. Whoever is first takes it down; afterwards → { alreadyDown: true }.
+ */
+export async function takeDownListingAfterContract(db: Db, actor: Actor, inquiryId: string, ip?: string) {
+  if (!can(actor.role, "contract:submit") && !can(actor.role, "contract:review")) throw forbidden();
+  const { listing } = await loadInquiryScope(db, actor, inquiryId);
+  const s = await db.contractSubmission.findUnique({ where: { inquiryId }, select: { status: true } });
+  if (!s || s.status === "REJECTED") throw new ApiError(409, "CONTRACT_REQUIRED", "계약 내용이 제출된 문의에서만 매물 공개를 중단할 수 있습니다.");
+  const now = async () => (await db.listing.findUniqueOrThrow({ where: { id: listing.id }, select: { status: true } })).status;
+  if (listing.status !== "approved") return { listingId: listing.id, listingNo: listing.listingNo, status: listing.status, alreadyDown: true };
+  try {
+    await transitionListing(actor, listing.id, "withdraw", "계약 완료 — 매물 공개 중단", ip ?? "");
+  } catch (e) {
+    // the other side was faster (optimistic status check)
+    if (e instanceof ApiError && (e.code === "STATUS_CHANGED" || e.code === "INVALID_TRANSITION")) return { listingId: listing.id, listingNo: listing.listingNo, status: await now(), alreadyDown: true };
+    throw e;
+  }
+  return { listingId: listing.id, listingNo: listing.listingNo, status: await now(), alreadyDown: false };
 }

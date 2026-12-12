@@ -54,13 +54,9 @@ function effectiveIso(v: string): string | undefined {
   return d.toISOString();
 }
 
-function saleMissing(v: Version | null) {
-  return !!v && !v.splits.some((s) => s.dealKind === "SALE");
-}
-
-/** /admin/settings — ADMIN: 중개보수 요율표 · 배분 규칙 · 당사자 유형 · 쇼핑·여행·광고 기본 템플릿 */
+/** /admin/settings — ADMIN: 부동산 광고료 배분 · 중개보수 요율표(참고용) · 당사자 유형 · 쇼핑·여행·광고 기본 템플릿 */
 export function FeeRulesSettings({ footerLabels }: { footerLabels: FooterLabelsByLang }) {
-  const [tab, setTab] = useState<"rates" | "splits" | "parties" | "templates" | "flags" | "business">("rates");
+  const [tab, setTab] = useState<"adfee" | "rates" | "parties" | "templates" | "flags" | "business">("adfee");
   const [ov, setOv] = useState<Overview | null>(null);
   const [loadErr, setLoadErr] = useState<unknown>(null);
   const load = useCallback(async () => {
@@ -76,27 +72,19 @@ export function FeeRulesSettings({ footerLabels }: { footerLabels: FooterLabelsB
     load();
   }, [load]);
 
-  const cur = ov?.current ?? null;
   return (
     <>
       <h1 style={{ fontSize: 20, margin: "0 0 10px" }}>설정 · 수익 배분</h1>
       <ErrorBox error={loadErr} />
-      {saleMissing(cur) && (
-        <div className="rs-banner" role="alert">
-          <b>매매 배분 미설정</b>
-          <span>매매 계약의 중개보수를 누구에게 얼마나 나눌지 아직 정하지 않았습니다. 그동안 확인된 매매 계약은 &lsquo;규칙 미설정&rsquo;으로 지급되지 않습니다.</span>
-          {tab !== "splits" && <button className="mini pri" onClick={() => setTab("splits")}>매매 배분 입력하기</button>}
-        </div>
-      )}
       <RsTabs
         label="설정 항목"
         value={tab}
         onChange={setTab}
-        tabs={[["rates", "중개보수 요율표"], ["splits", "배분 규칙"], ["parties", "당사자 유형"], ["templates", "쇼핑·여행·광고 기본 수수료"], ["flags", "기능 켜기/끄기"], ["business", "사업자 정보"]]}
+        tabs={[["adfee", "부동산 광고료 배분"], ["rates", "중개보수 요율표 (참고용 계산)"], ["parties", "당사자 유형"], ["templates", "쇼핑·여행·광고 기본 수수료"], ["flags", "기능 켜기/끄기"], ["business", "사업자 정보"]]}
       />
       {!ov && !loadErr && <div className="empty" role="status">불러오는 중…</div>}
       {ov && tab === "rates" && <RatesTab ov={ov} reload={load} />}
-      {ov && tab === "splits" && <SplitsTab ov={ov} reload={load} />}
+      {tab === "adfee" && <AdFeeSplitTab />}
       {tab === "parties" && <PartyTypesPanel onChanged={load} />}
       {tab === "templates" && <FeeRulesTemplates />}
       {tab === "flags" && <FeatureFlagsPanel />}
@@ -206,7 +194,11 @@ function RatesTab({ ov, reload }: { ov: Overview; reload: () => Promise<void> })
   return (
     <>
       <section className="asec" aria-labelledby="r-cur">
-        <h2 id="r-cur">중개보수 요율표 <span className="lock">운영자만 수정 · 바꾸면 새 버전</span></h2>
+        <h2 id="r-cur">중개보수 요율표 (참고용 계산) <span className="lock">운영자만 수정 · 바꾸면 새 버전</span></h2>
+        <p className="fine">
+          중개보수는 계약서에 참고로 계산해 보여 줄 뿐, 나누거나 지급하지 않습니다. 실제로 나누는 돈은 중개사무소가 내는 광고료입니다
+          (&lsquo;부동산 광고료 배분&rsquo; 탭). 협의 구간에 합의 요율이 없으면 상한 요율로 계산해 &lsquo;상한 기준 참고&rsquo;로 표시합니다.
+        </p>
         {ov.drafts.length > 0 && (
           <div className="rs-banner" role="note">
             <b>검토 대기 초안</b>
@@ -287,7 +279,7 @@ function RatesTab({ ov, reload }: { ov: Overview; reload: () => Promise<void> })
             <BracketTables v={view} />
             <h3>환산식 · 끝수 처리</h3>
             <FormulaView v={view} ov={ov} />
-            <h3>배분 규칙</h3>
+            <h3>배분 규칙 (이전 방식 — 광고료 도입 전 계약에만 쓰임)</h3>
             <SplitTables v={view} ov={ov} />
           </div>
         )}
@@ -540,133 +532,151 @@ function SplitTables({ v, ov }: { v: Version; ov: Overview }) {
   );
 }
 
-interface EditSplit { partyTypeId: string; pct: string }
+// ───────────────────────────── (c) 부동산 광고료 배분 ─────────────────────────────
 
-function SplitsTab({ ov, reload }: { ov: Overview; reload: () => Promise<void> }) {
-  const cur = ov.current;
-  const sale = saleMissing(cur);
-  const [editing, setEditing] = useState(sale);
+const AD_KEY = "realestate.adFee.splitBp";
+interface AdSplitValue { STORE: number; INTERPRETER: number }
+interface AdHistory { id: string; value: AdSplitValue; effectiveFrom: string; changedBy: string | null; reason: string | null; createdAt: string }
+
+/**
+ * 부동산 광고료 배분 — the broker's ad fee (부가세 제외) is split QR 매장 % / 통역원 % / 플랫폼 (나머지).
+ * Versioned setting realestate.adFee.splitBp; each contract keeps the % in force when it was confirmed.
+ */
+function AdFeeSplitTab() {
+  const [hist, setHist] = useState<AdHistory[] | null>(null);
+  const [err, setErr] = useState<unknown>(null);
+  const [editing, setEditing] = useState(false);
   const [ok, setOk] = useState<string | null>(null);
-  if (!cur) return <p className="empty">적용 중인 규칙 버전이 없습니다.</p>;
+  const [now, setNow] = useState(0);
+  const load = useCallback(async () => {
+    try {
+      setNow(Date.now());
+      setHist((await api<{ history: AdHistory[] }>(`/api/admin/settings/${AD_KEY}`)).history);
+      setErr(null);
+    } catch (e) {
+      setErr(e);
+    }
+  }, []);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- initial fetch
+    load();
+  }, [load]);
+  const cur = hist?.find((h) => new Date(h.effectiveFrom).getTime() <= now) ?? null;
+  const upcoming = hist?.filter((h) => new Date(h.effectiveFrom).getTime() > now) ?? [];
   return (
-    <section className="asec" aria-labelledby="s-split">
-      <h2 id="s-split">배분 규칙 <span className="lock">거래 종류 × 수수료 내는 쪽 → 당사자 유형별 %</span></h2>
-      <VersionMeta v={cur} />
+    <section className="asec" aria-labelledby="ad-split">
+      <h2 id="ad-split">부동산 광고료 배분 <span className="lock">광고료(부가세 제외)를 나누는 비율 · 바꾸면 새 버전</span></h2>
+      <ErrorBox error={err} />
       {ok && <p className="msg-ok" role="status">{ok}</p>}
-      {!editing ? (
+      {cur && !editing && (
         <>
-          <SplitTables v={cur} ov={ov} />
-          <p className="fine">나머지(끝수)는 {partyName(ov, cur.remainderPartyTypeId)}에 귀속됩니다. 각 행 합계는 100%여야 합니다.</p>
-          <div className="acts-row"><button className="mini pri" onClick={() => { setOk(null); setEditing(true); }}>배분 규칙 수정 (새 버전)</button></div>
+          <AdSplitTable v={cur.value} />
+          <p className="fine">
+            {fmtKst(cur.effectiveFrom)}부터 적용 중. 계약을 확인할 때의 비율이 그 계약에 저장되므로, 바꿔도 이미 확인된 계약은 그대로입니다.
+            받을 QR 매장이나 통역원이 없으면 그 몫은 플랫폼이 가집니다. 원 단위 끝수도 플랫폼 몫입니다.
+          </p>
+          <div className="acts-row"><button className="mini pri" onClick={() => { setOk(null); setEditing(true); }}>배분 비율 바꾸기 (새 버전)</button></div>
         </>
-      ) : (
-        <SplitsEditor
-          key={cur.version}
-          cur={cur}
-          ov={ov}
+      )}
+      {hist && !cur && !editing && <p className="empty">적용 중인 비율이 없습니다. 이대로면 광고료 계약을 확인할 수 없습니다.</p>}
+      {editing && (
+        <AdSplitEditor
+          cur={cur?.value ?? { STORE: 800, INTERPRETER: 1200 }}
           onCancel={() => setEditing(false)}
-          onSaved={async (n, w, dr) => {
+          onSaved={async (when) => {
             setEditing(false);
-            setOk(`${dr ? `초안 v${n}을 만들었습니다 (아직 적용 전 — 버전 이력에서 확인 후 적용).` : `버전 ${n}을 만들었습니다.`}${w.length ? ` 경고: ${warnsText(w)}` : ""}`);
-            await reload();
+            setOk(`새 비율을 저장했습니다 (${when}부터 적용).`);
+            await load();
           }}
         />
+      )}
+      {upcoming.length > 0 && <p className="fine">적용 예정: {upcoming.map((u) => `${fmtKst(u.effectiveFrom)} — QR 매장 ${pctBp(u.value.STORE)} · 통역원 ${pctBp(u.value.INTERPRETER)}`).join(" / ")}</p>}
+      {hist && hist.length > 0 && (
+        <details>
+          <summary>바꾼 기록 ({hist.length})</summary>
+          <div className="tblwrap">
+            <table className="tbl">
+              <caption className="sr-only">광고료 배분 비율 바꾼 기록</caption>
+              <thead><tr><th scope="col">적용 시작</th><th scope="col">QR 매장</th><th scope="col">통역원</th><th scope="col">플랫폼</th><th scope="col">이유</th><th scope="col">저장한 때</th></tr></thead>
+              <tbody>
+                {hist.map((h) => (
+                  <tr key={h.id}>
+                    <td className="nw">{fmtKst(h.effectiveFrom)}</td>
+                    <td className="money">{pctBp(h.value.STORE)}</td>
+                    <td className="money">{pctBp(h.value.INTERPRETER)}</td>
+                    <td className="money">{pctBp(10000 - h.value.STORE - h.value.INTERPRETER)}</td>
+                    <td>{h.reason ?? "—"}</td>
+                    <td className="nw fine">{fmtKst(h.createdAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
       )}
     </section>
   );
 }
 
-function SplitsEditor({ cur, ov, onCancel, onSaved }: { cur: Version; ov: Overview; onCancel: () => void; onSaved: (version: number, warnings: string[], draft: boolean) => void }) {
-  const initial = useMemo(() => {
-    const m: Record<string, EditSplit[]> = {};
-    for (const g of GROUPS) m[`${g.dealKind}|${g.payerSide}`] = cur.splits.filter((s) => s.dealKind === g.dealKind && s.payerSide === g.payerSide).map((s) => ({ partyTypeId: s.partyTypeId, pct: bpToInput(s.ratioBp) }));
-    return m;
-  }, [cur]);
-  const [groups, setGroups] = useState(initial);
+function AdSplitTable({ v }: { v: AdSplitValue }) {
+  return (
+    <div className="tblwrap">
+      <table className="tbl">
+        <caption className="rs-cap">광고료 배분 (부가세 제외 금액 기준)</caption>
+        <thead><tr><th scope="col">받는 곳</th><th scope="col">비율</th></tr></thead>
+        <tbody>
+          <tr><td>QR 매장 (손님이 QR을 찍은 매장)</td><td className="money">{pctBp(v.STORE)}</td></tr>
+          <tr><td>통역원 (상담을 맡은 통역원)</td><td className="money">{pctBp(v.INTERPRETER)}</td></tr>
+          <tr><td>플랫폼 (나머지)</td><td className="money">{pctBp(10000 - v.STORE - v.INTERPRETER)}</td></tr>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function AdSplitEditor({ cur, onCancel, onSaved }: { cur: AdSplitValue; onCancel: () => void; onSaved: (when: string) => void }) {
+  const [store, setStore] = useState(bpToInput(cur.STORE));
+  const [interp, setInterp] = useState(bpToInput(cur.INTERPRETER));
   const [reason, setReason] = useState("");
   const [eff, setEff] = useState("");
-  const [draft, setDraft] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
-  const parties = ov.partyTypes.filter((p) => p.active && p.resolver !== "PRODUCT_SUPPLIER");
-
-  const setGroup = (k: string, rows: EditSplit[]) => setGroups({ ...groups, [k]: rows });
-  const changed = Object.keys(groups).filter((k) => JSON.stringify(groups[k]) !== JSON.stringify(initial[k]));
-
+  const sBp = parsePct(store);
+  const iBp = parsePct(interp);
+  const platform = sBp !== null && iBp !== null ? 10000 - sBp - iBp : null;
+  const valid = platform !== null && platform >= 0;
   async function save() {
     setErr(null);
     try {
-      if (!changed.length) throw new Error("바뀐 내용이 없습니다.");
-      if (!reason.trim()) throw new Error("변경 사유를 입력하세요.");
-      const splitGroups = changed.map((k) => {
-        const [dealKind, payerSide] = k.split("|");
-        const label = `${dealKind === "LEASE" ? "임대" : "매매"} · ${SIDE_KO[payerSide!]}`;
-        const rows = groups[k]!.map((r, i) => {
-          if (!r.partyTypeId) throw new Error(`${label} ${i + 1}번째 행: 당사자 유형을 고르세요.`);
-          const bp = parsePct(r.pct);
-          if (bp === null) throw new Error(`${label} ${i + 1}번째 행: 비율을 0~100(%)로 입력하세요 (소수점 2자리까지).`);
-          return { partyTypeId: r.partyTypeId, ratioBp: bp };
-        });
-        if (new Set(rows.map((r) => r.partyTypeId)).size !== rows.length) throw new Error(`${label}: 같은 당사자 유형이 두 번 있습니다.`);
-        const sum = rows.reduce((a, r) => a + r.ratioBp, 0);
-        if (rows.length && sum !== 10000) throw new Error(`${label}: 합계가 ${pctBp(sum)}입니다. 100%가 되어야 저장됩니다.`);
-        return { dealKind, payerSide, rows };
-      });
-      const effectiveFrom = draft ? undefined : effectiveIso(eff);
+      if (!valid) throw new Error("QR 매장 %와 통역원 %를 숫자로 넣으세요. 둘을 더해 100%를 넘으면 안 됩니다.");
+      if (!reason.trim()) throw new Error("바꾸는 이유를 적어 주세요.");
+      if (!eff) throw new Error("적용 시작 일시를 정해 주세요.");
+      const effectiveFrom = effectiveIso(eff);
       setBusy(true);
-      const r = await api<{ version: number; warnings: string[] }>("/api/admin/fee-rules/derive", {
-        method: "POST",
-        json: { from: cur.version, reason: reason.trim(), ...(effectiveFrom ? { effectiveFrom } : {}), ...(draft ? { draft: true } : {}), changes: { splitGroups } },
-      });
-      onSaved(r.version, r.warnings ?? [], draft);
+      await api(`/api/admin/settings/${AD_KEY}`, { method: "PUT", json: { value: { STORE: sBp, INTERPRETER: iBp }, reason: reason.trim(), effectiveFrom } });
+      onSaved(fmtKst(effectiveFrom ?? new Date().toISOString()));
     } catch (e) {
       setErr(e);
     }
     setBusy(false);
   }
-
   return (
     <div className="rs-sub">
-      <div className="rs-grid">
-        {GROUPS.map((g) => {
-          const k = `${g.dealKind}|${g.payerSide}`;
-          const rows = groups[k] ?? [];
-          const bps = rows.map((r) => parsePct(r.pct));
-          const sum = bps.reduce<number>((a, b) => a + (b ?? 0), 0);
-          const okSum = rows.length === 0 || (sum === 10000 && bps.every((b) => b !== null));
-          const title = `${g.dealKind === "LEASE" ? "임대" : "매매"} · ${SIDE_KO[g.payerSide]} 수수료`;
-          return (
-            <fieldset key={k} className={`rs-row rs-split${g.dealKind === "SALE" && rows.length === 0 ? " rs-warn" : ""}`}>
-              <legend>{title}{changed.includes(k) ? " (수정함)" : ""}</legend>
-              {rows.length === 0 && <p className="fine" style={{ margin: 0 }}>{g.dealKind === "SALE" ? "미설정 — 행을 추가해 매매 배분을 입력하세요." : "행 없음 (비워 두면 이 쪽 수수료는 '규칙 미설정')"}</p>}
-              {rows.map((r, i) => (
-                <div key={i} className="rs-srow">
-                  <label>
-                    <span className="sr-only">{title} {i + 1}번째 당사자 유형</span>
-                    <select value={r.partyTypeId} onChange={(e) => setGroup(k, rows.map((x, j) => (j === i ? { ...x, partyTypeId: e.target.value } : x)))}>
-                      <option value="">당사자 유형 선택</option>
-                      {parties.map((p) => <option key={p.id} value={p.id}>{p.nameKo}</option>)}
-                    </select>
-                  </label>
-                  <label className="rs-pct">
-                    <span className="sr-only">{title} {i + 1}번째 비율(%)</span>
-                    <input inputMode="decimal" value={r.pct} onChange={(e) => setGroup(k, rows.map((x, j) => (j === i ? { ...x, pct: e.target.value } : x)))} aria-invalid={parsePct(r.pct) === null || undefined} />
-                    <span aria-hidden="true">%</span>
-                  </label>
-                  <button type="button" className="mini sm" onClick={() => setGroup(k, rows.filter((_, j) => j !== i))} aria-label={`${title} ${i + 1}번째 행 삭제`}>삭제</button>
-                </div>
-              ))}
-              <div className="acts-row">
-                <button type="button" className="mini sm" onClick={() => setGroup(k, [...rows, { partyTypeId: "", pct: "" }])}>＋ 행 추가</button>
-                <span className={okSum ? "rs-sum ok" : "rs-sum bad"} aria-live="polite">합계 {pctBp(sum)}{rows.length && !okSum ? " — 100%가 되어야 합니다" : ""}</span>
-              </div>
-            </fieldset>
-          );
-        })}
+      <div className="filters">
+        <label className="rs-pct">QR 매장 (%)<input inputMode="decimal" value={store} onChange={(e) => setStore(e.target.value)} aria-invalid={sBp === null || undefined} /></label>
+        <label className="rs-pct">통역원 (%)<input inputMode="decimal" value={interp} onChange={(e) => setInterp(e.target.value)} aria-invalid={iBp === null || undefined} /></label>
+        <span className={valid ? "rs-sum ok" : "rs-sum bad"} aria-live="polite">플랫폼 {platform === null ? "—" : pctBp(platform)}{platform !== null && platform < 0 ? " — 합계가 100%를 넘습니다" : ""}</span>
       </div>
-      <ChangeFooter reason={reason} setReason={setReason} eff={eff} setEff={setEff} busy={busy} onSave={save} onCancel={onCancel} draft={draft} setDraft={setDraft} />
+      <div className="filters">
+        <label>이유 (필수)<input value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} placeholder="예: 2027년 배분 조정" /></label>
+        <label>적용 시작 (한국 시간, 필수)<input type="datetime-local" value={eff} onChange={(e) => setEff(e.target.value)} /></label>
+      </div>
+      <div className="acts-row">
+        <button className="mini pri" disabled={busy || !valid} onClick={save}>새 비율 저장</button>
+        <button className="mini" onClick={onCancel}>취소</button>
+      </div>
       <ErrorBox error={err} />
-      <p className="fine">저장하면 새 규칙 버전이 생깁니다. 이미 확인된 계약 중 &lsquo;규칙 미설정&rsquo;인 건은 정산 화면에서 &lsquo;현재 규칙 적용&rsquo;을 눌러야 반영됩니다.</p>
+      <p className="fine">지난 날짜로는 적용할 수 없습니다. 적용 시작 뒤에 확인하는 계약부터 새 비율을 씁니다.</p>
     </div>
   );
 }

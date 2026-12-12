@@ -279,6 +279,9 @@ enum FeeSide {
   LANDLORD
   BUYER
   SELLER
+  /// 광고료 (owner decision 2026-12-12): the broker's advertising fee to the platform — one brokerage_fees row per
+  /// ad-fee contract whose fee_splits are the QR store / interpreter / platform shares. Not a paying side of the deal.
+  AD_FEE
 }
 
 /// Which side(s) of the contract pay the brokerage fee (contract submission). BOTH = both sides of the deal kind.
@@ -1310,7 +1313,7 @@ model BrokerageFee {
   rateAppliedBp     Int?              @map("rate_applied_bp")
   /// 한도액 of the bracket (원); null = no cap
   capAmount         BigInt?           @map("cap_amount")
-  /// fee EXCLUDING VAT (원) — the amount that is split
+  /// fee EXCLUDING VAT (원) — the amount that is split (side AD_FEE: the ad fee; reference rows: never split)
   feeAmount         BigInt            @map("fee_amount")
   /// fee_brackets.id of the snapshot bracket used
   bracketId         String?           @map("bracket_id")
@@ -1322,8 +1325,11 @@ model BrokerageFee {
   negotiable        Boolean           @default(false)
   /// true when the cap reduced the fee
   capApplied        Boolean           @default(false) @map("cap_applied")
-  /// VAT the broker charges ON TOP of the fee (display only — never split); null = broker charges no VAT
+  /// VAT the broker charges ON TOP of the fee (display only — never split); null = broker charges no VAT.
+  /// side AD_FEE: VAT on the ad fee (the broker pays fee + VAT to the platform; only the fee is split)
   brokerVatAmount   BigInt?           @map("broker_vat_amount")
+  /// 참고용 중개보수 (ad-fee contracts, 2026-12-12): computed and kept for the record, never split, no payouts
+  reference         Boolean           @default(false)
   status            FeeCalcStatus     @default(OK)
   source            FeeSource         @default(RULES)
   /// { basis: {...}, lines: string[] } — Korean explanation for the UI
@@ -1822,7 +1828,7 @@ model PartnerAdInvoice {
 /// payouts and recreates them (PAID payouts stay).
 model SettlementClosing {
   id           String    @id @default(cuid())
-  /// YYYY-MM (KST month of paymentCompletedAt)
+  /// YYYY-MM settlement month (ad-fee shares: month of the ad fee receipt date; legacy: KST month of paymentCompletedAt)
   month        String    @unique
   closedAt     DateTime  @map("closed_at")
   closedBy     String    @map("closed_by")
@@ -1986,8 +1992,19 @@ model ContractSubmission {
   brokerVatIncluded  Boolean                  @default(false) @map("broker_vat_included")
   leaseStart         DateTime?                @map("lease_start") @db.Date
   leaseEnd           DateTime?                @map("lease_end") @db.Date
-  /// 대금 집행 완료 시각 (null = not yet)
+  /// 대금 집행 완료 시각 (null = not yet). Ad-fee contracts: information only (settlement basis = ad fee receipt).
   paymentCompletedAt DateTime?                @map("payment_completed_at")
+  /// 광고료 (owner decision 2026-12-12): amount EXCLUDING VAT the broker pays the platform for this contract (VAT on
+  /// top, setting tax.vat.bp). Required for every submission since 2026-12-12; null only on legacy submissions.
+  adFeeAmount        BigInt?                  @map("ad_fee_amount")
+  /// 광고료 입금 확인 (ADMIN): one full payment record. Date of receipt (KST) = settlement month of the ad-fee shares.
+  adFeeReceivedOn     DateTime?               @map("ad_fee_received_on") @db.Date
+  adFeeReceivedAmount BigInt?                 @map("ad_fee_received_amount")
+  adFeeReceivedMethod String?                 @map("ad_fee_received_method")
+  adFeeReceivedRef    String?                 @map("ad_fee_received_ref")
+  adFeeReceivedBy     String?                 @map("ad_fee_received_by")
+  /// when the receipt was recorded
+  adFeeReceivedAt     DateTime?               @map("ad_fee_received_at")
   /// 계약서 사본: raw_assets row with purpose=contract, kind=document
   documentRawAssetId String?                  @map("document_raw_asset_id")
   note               String                   @default("")
@@ -2010,6 +2027,8 @@ model ContractSubmission {
   @@index([listingId])
   /// 통계 (GET /api/admin/stats): confirmed contracts by 계약일
   @@index([status, contractDate])
+  /// 광고료 입금 대기 / settlement month of ad-fee shares
+  @@index([status, adFeeReceivedOn])
   @@map("contract_submissions")
 }
 

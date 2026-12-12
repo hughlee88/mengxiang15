@@ -313,12 +313,15 @@ d("broker workflow — DB", () => {
   // ───────────── E. contract submission ─────────────
   it("E: broker submits → ADMIN rejects (reason) → broker re-submits with 계약서 사본 → ADMIN confirms → Contract snapshot + inquiry", async () => {
     const S = svc.subs;
-    const body = { dealKind: "LEASE", contractDate: "2026-12-10", deposit: 1_000_000, monthlyRent: 850_000, leaseStart: "2026-12-15", leaseEnd: "2027-03-15" };
+    const body = { dealKind: "LEASE", contractDate: "2026-12-10", deposit: 1_000_000, monthlyRent: 850_000, leaseStart: "2026-12-15", leaseEnd: "2027-03-15", adFeeAmount: 300_000 };
     expect((await S.getContractSubmission(db, broker1, "seed_inq_1")).submission).toBeNull();
     expect(await code(S.submitContract(db, otherBroker, "seed_inq_1", body))).toBe("NOT_FOUND");
     expect(await code(S.submitContract(db, admin, "seed_inq_1", body))).toBe("FORBIDDEN");
     expect(await code(S.getContractSubmission(db, interp, "seed_inq_1"))).toBe("FORBIDDEN");
     expect(await code(S.submitContract(db, broker1, "seed_inq_1", { ...body, deposit: null }))).toBe("CONTRACT_FIELDS_REQUIRED");
+    // 광고료 (owner decision 2026-12-12): required, whole won > 0
+    expect(await code(S.submitContract(db, broker1, "seed_inq_1", { ...body, adFeeAmount: undefined }))).toBe("CONTRACT_FIELDS_REQUIRED");
+    expect(await code(S.submitContract(db, broker1, "seed_inq_1", { ...body, adFeeAmount: 0 }))).toBe("AD_FEE_INVALID");
 
     const s1 = await S.submitContract(db, broker1, "seed_inq_1", body);
     expect(s1).toMatchObject({ status: "SUBMITTED", deposit: 1_000_000, monthlyRent: 850_000, contractDate: "2026-12-10", payable: false, document: null });
@@ -356,7 +359,9 @@ d("broker workflow — DB", () => {
     const payeeOf = (resolver: string) => conf.contract.payees?.parties.find((p) => p.resolver === resolver)?.accountId;
     expect(payeeOf("ATTRIBUTED_STORE")).toBe("seed_store_1");
     expect(payeeOf("ASSIGNED_INTERPRETER")).toBe(inq0.interpreterId);
-    expect(payeeOf("OFFICE")).toBe(broker1.officeId);
+    // 광고료 model (2026-12-12): the office pays the ad fee and gets no share → no OFFICE payee (source still recorded)
+    expect(payeeOf("OFFICE")).toBeUndefined();
+    expect(conf.contract.payees?.parties.map((p) => p.code).sort()).toEqual(["INTERPRETER", "PLATFORM", "STORE"]);
     expect(conf.contract.payees?.sources).toEqual({ storeId: "seed_store_1", officeId: broker1.officeId, interpreterId: inq0.interpreterId });
     expect(c).toMatchObject({ dealKind: "LEASE", deposit: BigInt(1_000_000), monthlyRent: BigInt(850_000), contractAmount: null });
     const snap = c.feeRuleSnapshot as Record<string, unknown> & { splits: { partyTypeId: string; payerSide: string; ratioBp: number }[] };
@@ -374,12 +379,17 @@ d("broker workflow — DB", () => {
     expect(await code(S.patchContractSubmission(db, admin, "seed_inq_1", { paymentCompletedAt: future, reason: "입금 확인" }))).toBe("PAYMENT_IN_FUTURE");
     const paidAt = new Date(Date.now() - 60_000).toISOString();
     const paid = await S.patchContractSubmission(db, admin, "seed_inq_1", { paymentCompletedAt: paidAt, reason: "입금 확인" });
-    expect(paid).toMatchObject({ payable: true, paymentCompletedAt: paidAt });
+    // 광고료 model: the payment date is information only — payable once ADMIN records the ad fee receipt
+    expect(paid).toMatchObject({ payable: false, paymentCompletedAt: paidAt });
     expect((await db.inquiry.findUniqueOrThrow({ where: { id: "seed_inq_1" } })).paidAt?.toISOString()).toBe(paidAt);
+    const AF = await import("@/server/settlement/ad-fee");
+    expect(await code(AF.recordAdFeeReceipt(db, broker1, "seed_inq_1", { receivedOn: "2026-12-11", amount: 330_000, method: "TRANSFER" }))).toBe("FORBIDDEN");
+    await AF.recordAdFeeReceipt(db, admin, "seed_inq_1", { receivedOn: "2026-12-11", amount: 330_000, method: "TRANSFER" }, "ip", new Date("2026-12-12T01:00:00Z"));
+    expect((await S.getContractSubmission(db, broker1, "seed_inq_1")).submission).toMatchObject({ payable: true, adFeeReceipt: { receivedOn: "2026-12-11", amount: 330_000 } });
     // DB freeze trigger: a confirmed submission keeps its contract link and status (CHECK constraints sit behind it)
     expect(await code(db.$executeRawUnsafe(`UPDATE contract_submissions SET contract_id = NULL WHERE inquiry_id = 'seed_inq_1'`))).toBe("IMMUTABLE_CONFIRMED");
     expect(await code(db.$executeRawUnsafe(`UPDATE contract_submissions SET status = 'REJECTED', reject_reason = NULL WHERE inquiry_id = 'seed_inq_1'`))).toBe("IMMUTABLE_CONFIRMED");
     const actions = (await db.auditLog.findMany({ where: { targetType: "contract_submission" }, orderBy: { at: "asc" } })).map((a) => a.action);
-    expect(actions).toEqual(["contract.submission.create", "contract.submission.reject", "contract.submission.resubmit", "contract.submission.confirm", "contract.submission.payment"]);
+    expect(actions).toEqual(["contract.submission.create", "contract.submission.reject", "contract.submission.resubmit", "contract.submission.confirm", "contract.submission.payment", "contract.adFee.received"]);
   });
 });

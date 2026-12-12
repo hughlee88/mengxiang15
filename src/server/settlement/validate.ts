@@ -333,11 +333,23 @@ export interface ContractOverride {
  * Account EXISTENCE needs the DB: callers run assertAccountsExist (400 ACCOUNT_NOT_FOUND) on the returned rows.
  * Returns the override with normalized rows.
  */
-export function validateContractOverride(o: ContractOverride, dealKind: FeeDealKind, parties: PartyTypeMap): ContractOverride {
-  const asRules: SplitRuleInput[] = o.splits.map((s) => ({ dealKind, payerSide: s.payerSide, partyTypeId: s.partyTypeId, ratioBp: s.ratioBp }));
-  validateSplitRules(asRules, parties);
-  const badFeeSides = (Object.keys(o.feeAmounts) as FeeSide[]).filter((s) => !PAYER_SIDES[dealKind].includes(s));
-  if (badFeeSides.length) throw new ApiError(400, "SPLIT_SIDE_INVALID", "거래 종류와 수수료 부담 측이 맞지 않습니다.", { feeSides: badFeeSides });
+export function validateContractOverride(o: ContractOverride, dealKind: FeeDealKind, parties: PartyTypeMap, opts: { adFee?: boolean } = {}): ContractOverride {
+  if (opts.adFee) {
+    // ad-fee contracts (2026-12-12): only the ad fee split / amount can be overridden (the brokerage fee is a reference)
+    const badSides = [...new Set([...o.splits.map((s) => s.payerSide), ...(Object.keys(o.feeAmounts) as FeeSide[])].filter((s) => s !== FeeSide.AD_FEE))];
+    if (badSides.length) throw new ApiError(400, "SPLIT_SIDE_INVALID", "광고료 계약은 광고료 배분·금액만 예외로 바꿀 수 있습니다 (중개보수는 참고용).", { sides: badSides });
+    if (o.feeAmounts.AD_FEE !== undefined && o.feeAmounts.AD_FEE <= BigInt(0)) throw new ApiError(400, "AD_FEE_REQUIRED", "광고료는 1원 이상이어야 합니다.");
+    assertPartiesUsable(o.splits.map((s) => s.partyTypeId), parties);
+    const byProduct = o.splits.filter((s) => RESOLVER_ACCOUNT_KIND[parties.get(s.partyTypeId)!.resolver] === "BY_PRODUCT");
+    if (byProduct.length) throw new ApiError(400, "SPLIT_PARTY_NOT_ALLOWED", "상품 공급자 유형은 부동산 배분에 쓸 수 없습니다.", { partyTypeIds: byProduct.map((s) => s.partyTypeId) });
+    const sum = o.splits.reduce((a, s) => a + s.ratioBp, 0);
+    if (o.splits.length && sum !== BP_SCALE) throw new ApiError(400, "SPLIT_SUM_INVALID", "광고료 배분 합계는 100%여야 합니다.", { sumBp: sum, expectedBp: BP_SCALE });
+  } else {
+    const asRules: SplitRuleInput[] = o.splits.map((s) => ({ dealKind, payerSide: s.payerSide, partyTypeId: s.partyTypeId, ratioBp: s.ratioBp }));
+    validateSplitRules(asRules, parties);
+    const badFeeSides = (Object.keys(o.feeAmounts) as FeeSide[]).filter((s) => !PAYER_SIDES[dealKind].includes(s));
+    if (badFeeSides.length) throw new ApiError(400, "SPLIT_SIDE_INVALID", "거래 종류와 수수료 부담 측이 맞지 않습니다.", { feeSides: badFeeSides });
+  }
   const splits = o.splits.map((r, i): ContractOverrideSplit => {
     const fixed = RESOLVER_ACCOUNT_KIND[parties.get(r.partyTypeId)!.resolver];
     const hasAccount = !!r.accountId;
