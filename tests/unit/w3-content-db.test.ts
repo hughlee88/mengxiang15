@@ -199,7 +199,7 @@ d("W3 content — DB", () => {
     expect(await code(svc.content.createContent(agency1, "TOUR", { agencyId: "x" }, "ip"))).toBe("FORBIDDEN"); // ADMIN-only field
     const p = await svc.content.createContent(agency1, "TRAVEL_PRODUCT", { tourId: t.item.id, price: 70000, unit: "per_person", capacity: 6, minPeople: 2, ko: { title: "섭지코지 반일 투어" } }, "ip");
     const split = await svc.fees.productSplitOverview(db, agency1, "TRAVEL_PRODUCT", p.item.id);
-    expect(split.current?.rows.map((x) => [x.partyCode, x.valueBp])).toEqual([["PLATFORM", 1000], ["STORE", 0]]);
+    expect(split.current?.rows.map((x) => [x.partyCode, x.valueBp])).toEqual([["PLATFORM", 1500], ["STORE", 0]]); // TRAVEL template v2: 15% (2026-12-12)
     expect(await code(svc.content.createContent(agency2, "TRAVEL_PRODUCT", { tourId: t.item.id, price: 1000, ko: { title: "x" } }, "ip"))).toBe("TOUR_NOT_ALLOWED");
     expect(await code(svc.content.getContent(agency2, "TOUR", t.item.id))).toBe("NOT_FOUND");
     expect(await code(svc.content.updateContent(agency2, "TRAVEL_PRODUCT", p.item.id, { price: 1 }, "ip"))).toBe("NOT_FOUND");

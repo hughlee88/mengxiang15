@@ -71,6 +71,11 @@ d("travel agency collects — DB", () => {
     const ag = await db.agency.create({ data: { name: "다른 여행사(시험)", active: true } });
     const ub = await db.user.create({ data: { role: "AGENCY", email: "tb-agency-b@m15.local", name: "다른 여행사 담당", agencyId: ag.id } });
     agencyB = { id: ub.id, role: "AGENCY", agencyId: ag.id };
+    // fixture: amounts below are computed at a pinned 10% travel commission (the live default became 15% on
+    // 2026-12-12 — migration travel_commission_15; w3-content-db checks the new template)
+    const { putProductSplit: pinSplit } = await import("@/server/settlement/product-fee-splits");
+    for (const id of ["seed_travel_1", "seed_travel_2"])
+      await pinSplit(db, admin as never, "TRAVEL_PRODUCT", id, { rows: [{ partyTypeId: "pt_platform", mode: "PCT", valueBp: 1000 }, { partyTypeId: "pt_store", mode: "PCT", valueBp: 0 }], reason: "시험: 여행 수수료 10% 고정" });
   });
   afterAll(async () => {
     await db?.$disconnect();
