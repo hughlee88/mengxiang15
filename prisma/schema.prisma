@@ -2621,9 +2621,9 @@ model SellRequestPhoto {
 }
 
 /// 제주 생활 소식 (owner decision 2026-12-13): short notices for Chinese residents of Jeju, written by ADMIN only — title,
-/// body (≤ 200 characters) and hashtags in Korean, plus the Chinese version shown on zh-CN pages (ADMIN types it or
-/// fills it with the machine translator and checks it). Shown on /[locale]/life newest first while not hidden; a post
-/// without its Chinese title/body cannot be shown. Hide (reversible) or delete (audit keeps the last content).
+/// body (≤ 200 characters, optional when the post has a picture) and hashtags in Korean, plus the Chinese version shown on zh-CN pages (ADMIN types it or
+/// fills it with the machine translator and checks it). Shown on /[locale]/life newest first while not hidden; a visible
+/// post needs its Chinese title and (Chinese body or a picture). Hide (reversible) or delete (audit keeps the last content).
 model LifeNews {
   id        String   @id @default(cuid())
   titleKo   String   @map("title_ko")
@@ -2632,6 +2632,10 @@ model LifeNews {
   titleZh   String   @default("") @map("title_zh")
   bodyZh    String   @default("") @map("body_zh")
   tagsZh    String[] @default([]) @map("tags_zh")
+  /// one picture (owner 2026-12-13: title + picture + hashtags is a complete post): stored original (JPEG metadata
+  /// stripped) and the customer copy (re-encoded JPEG ≤ 1280 px wide, no metadata; null when ffmpeg failed → original)
+  imageKey    String? @map("image_key")
+  imageWebKey String? @map("image_web_key")
   hidden    Boolean  @default(false)
   createdBy String?  @map("created_by")
   updatedBy String?  @map("updated_by")

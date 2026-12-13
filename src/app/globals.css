@@ -35,6 +35,8 @@ a{color:inherit}
 .life-card{background:var(--card);border-radius:14px;padding:12px 14px}
 .life-card h2{font-size:1rem;margin:0 0 6px;line-height:1.35}
 .life-card p{margin:0 0 8px;line-height:1.6;white-space:pre-line}
+.life-img{display:block;margin:0 0 8px}
+.life-img img{display:block;width:100%;height:auto;border-radius:10px;background:var(--line)}
 .life-meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;font-size:.8125rem}
 .life-meta a{color:var(--brand);text-decoration:none;min-height:32px;display:inline-flex;align-items:center}
 .life-meta a[aria-current]{font-weight:700;text-decoration:underline}

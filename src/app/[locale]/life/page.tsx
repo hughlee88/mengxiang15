@@ -15,8 +15,9 @@ export async function generateMetadata({ params }: PageProps<"/[locale]/life">):
 }
 
 /**
- * 济州生活 / 제주 생활 (owner decision 2026-12-13): ADMIN-written short posts (title · ≤ 200 characters · hashtags), newest
- * first; a hashtag opens the posts with that tag (?tag=). Text only — no external scripts, images or embeds.
+ * 济州生活 / 제주 생활 (owner decision 2026-12-13): ADMIN-written short posts (title · ≤ 200 characters and / or one picture ·
+ * hashtags), newest first; a hashtag opens the posts with that tag (?tag=). Pictures come from our own /api/public route —
+ * no external scripts, hosts or embeds.
  */
 export default async function LifePage({ params, searchParams }: PageProps<"/[locale]/life">) {
   const { locale } = await params;
@@ -57,10 +58,17 @@ async function LifeBody({ locale, searchParams }: { locale: Locale; searchParams
         <div className="empty">{tr("jeju.empty")}</div>
       ) : (
         <ul className="life-list">
-          {items.map((x) => (
+          {items.map((x, i) => (
             <li key={x.id} className="life-card">
               <h2>{x.title}</h2>
-              <p>{x.body}</p>
+              {x.imageUrl && (
+                // tap → the picture alone (zoomable in the phone browser); own /api/public image, no external host
+                <a className="life-img" href={x.imageUrl} target="_blank" rel="noopener">
+                  {/* eslint-disable-next-line @next/next/no-img-element -- own /api/public/life-news image */}
+                  <img src={x.imageUrl} alt={x.title} loading={i < 2 ? "eager" : "lazy"} decoding="async" />
+                </a>
+              )}
+              {x.body && <p>{x.body}</p>}
               <div className="life-meta">
                 {x.tags.map((g) => (
                   <Link key={g} href={`${base}?tag=${encodeURIComponent(g)}`} prefetch={false} aria-current={g === tag ? "true" : undefined}>#{g}</Link>

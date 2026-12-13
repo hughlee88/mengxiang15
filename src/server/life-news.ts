@@ -1,9 +1,13 @@
 /**
  * 제주 생활 소식 (owner decision 2026-12-13): short posts for Chinese residents of Jeju, written by ADMIN only.
- * A post = title + body (≤ 200 characters) + hashtags, in Korean and Chinese. Customers see /[locale]/life (zh-CN pages
+ * A post = title + body (≤ 200 characters) + hashtags, in Korean and Chinese, plus optionally ONE picture — title +
+ * picture + hashtags is a complete post (owner 2026-12-13: an image explains things more easily); one picture for both
+ * languages. Customers see /[locale]/life (zh-CN pages
  * show the Chinese version, ko pages the Korean one), newest first, hidden posts excluded. ADMIN can hide (reversible) or
  * delete (the audit row keeps the deleted content). The Chinese version can be filled by the machine translator
- * (src/server/translate) and must be checked by ADMIN before saving — a visible post needs its Chinese title and body.
+ * (src/server/translate) and must be checked by ADMIN before saving — a visible post needs its Chinese title and (its
+ * Chinese body or a picture). Pictures: JPG/PNG/WebP ≤ UPLOAD.PHOTO_MAX_BYTES; customers get a re-encoded copy ≤ 1280 px
+ * wide without metadata (src/server/media/thumb.ts), the stored original has JPEG metadata (EXIF / GPS) stripped.
  */
 import { z } from "zod";
 import { getDb, type Db, type Role } from "./db";
@@ -11,8 +15,14 @@ import { ApiError, forbidden, notFound } from "./errors";
 import { writeAudit } from "./audit";
 import { can } from "./rbac/permissions";
 import { getTranslator } from "./translate";
+import { randomBytes } from "node:crypto";
+import { UPLOAD } from "./config";
+import { getStorage } from "./storage";
+import { sniff } from "./media/sniff";
+import { makePhotoThumb } from "./media/thumb";
+import { stripJpegMetadata } from "./media/exif";
 
-export const LIFE_NEWS_LIMITS = { title: 60, body: 200, tags: 5, tag: 20 } as const;
+export const LIFE_NEWS_LIMITS = { title: 60, body: 200, tags: 5, tag: 20, imageWidth: 1280 } as const;
 
 type Actor = { id: string; role: Role };
 
@@ -29,33 +39,45 @@ const tags = z
 export const lifeNewsSchema = z
   .object({
     titleKo: text(LIFE_NEWS_LIMITS.title).refine((s) => s.length > 0, "제목을 입력하세요."),
-    bodyKo: text(LIFE_NEWS_LIMITS.body).refine((s) => s.length > 0, "내용을 입력하세요."),
+    /** optional when the post has a picture */
+    bodyKo: text(LIFE_NEWS_LIMITS.body).default(""),
     tagsKo: tags.default([]),
     titleZh: text(LIFE_NEWS_LIMITS.title).default(""),
     bodyZh: text(LIFE_NEWS_LIMITS.body).default(""),
     tagsZh: tags.default([]),
     hidden: z.boolean().default(false),
+    /** the editor uploads a picture right after this save (saved hidden first, shown once the picture is in) */
+    withImage: z.boolean().optional(),
   })
-  .strict()
-  .refine((v) => v.hidden || (v.titleZh.length > 0 && v.bodyZh.length > 0), {
-    message: "고객에게 보이려면 중국어 제목과 내용이 필요합니다. 중국어를 채우거나 '숨김'으로 저장하세요.",
-    path: ["titleZh"],
-  });
+  .strict();
 export type LifeNewsInput = z.input<typeof lifeNewsSchema>;
 
 function assertAdmin(actor: Actor) {
   if (!can(actor.role, "life_news:manage")) throw forbidden();
 }
 
-function parse(body: unknown) {
+/** hasImage: the post already has a picture (update) */
+function parse(body: unknown, hasImage: boolean) {
   const r = lifeNewsSchema.safeParse(body);
   if (!r.success) throw new ApiError(400, "VALIDATION", r.error.issues[0]?.message ?? "입력값이 올바르지 않습니다.", r.error.issues);
-  return r.data;
+  const { withImage, ...v } = r.data;
+  if (withImage && !v.hidden) throw new ApiError(400, "VALIDATION", "그림을 함께 올릴 때는 먼저 숨김으로 저장한 뒤 그림을 올립니다.");
+  hasImage ||= !!withImage;
+  if (!hasImage && !v.bodyKo) throw new ApiError(400, "VALIDATION", "내용을 입력하거나 그림을 올리세요.");
+  if (!v.hidden) assertShowable(v, hasImage);
+  return v;
+}
+
+/** a visible post needs its Chinese title and (Chinese body or a picture) */
+function assertShowable(v: { titleZh: string; bodyZh: string }, hasImage: boolean) {
+  if (!v.titleZh || (!v.bodyZh && !hasImage))
+    throw new ApiError(400, "ZH_REQUIRED", hasImage ? "고객에게 보이려면 중국어 제목이 필요합니다. 채우거나 '숨김'으로 저장하세요." : "고객에게 보이려면 중국어 제목과 내용(또는 그림)이 필요합니다. 채우거나 '숨김'으로 저장하세요.");
 }
 
 type Row = Awaited<ReturnType<Db["lifeNews"]["findFirstOrThrow"]>>;
 const adminView = (r: Row) => ({
   id: r.id, titleKo: r.titleKo, bodyKo: r.bodyKo, tagsKo: r.tagsKo, titleZh: r.titleZh, bodyZh: r.bodyZh, tagsZh: r.tagsZh,
+  imageUrl: r.imageKey ? `/api/admin/life-news/${r.id}/image?v=${encodeURIComponent(r.imageKey.slice(-12))}` : null,
   hidden: r.hidden, createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString(),
 });
 export type LifeNewsAdminItem = ReturnType<typeof adminView>;
@@ -68,7 +90,7 @@ export async function listLifeNewsAdmin(actor: Actor, db: Db = getDb()) {
 
 export async function createLifeNews(actor: Actor, body: unknown, ip?: string, db: Db = getDb()) {
   assertAdmin(actor);
-  const v = parse(body);
+  const v = parse(body, false);
   const row = await db.$transaction(async (tx) => {
     const r = await tx.lifeNews.create({ data: { ...v, createdBy: actor.id, updatedBy: actor.id } });
     await writeAudit(tx, { actor, action: "life_news.create", targetType: "life_news", targetId: r.id, after: adminView(r), ip });
@@ -79,10 +101,10 @@ export async function createLifeNews(actor: Actor, body: unknown, ip?: string, d
 
 export async function updateLifeNews(actor: Actor, id: string, body: unknown, ip?: string, db: Db = getDb()) {
   assertAdmin(actor);
-  const v = parse(body);
   const row = await db.$transaction(async (tx) => {
     const before = await tx.lifeNews.findUnique({ where: { id } });
     if (!before) throw notFound("소식을 찾을 수 없습니다.");
+    const v = parse(body, !!before.imageKey);
     const r = await tx.lifeNews.update({ where: { id }, data: { ...v, updatedBy: actor.id } });
     await writeAudit(tx, { actor, action: "life_news.update", targetType: "life_news", targetId: id, before: adminView(before), after: adminView(r), ip });
     return r;
@@ -96,7 +118,7 @@ export async function setLifeNewsHidden(actor: Actor, id: string, hidden: boolea
   const row = await db.$transaction(async (tx) => {
     const before = await tx.lifeNews.findUnique({ where: { id } });
     if (!before) throw notFound("소식을 찾을 수 없습니다.");
-    if (!hidden && (!before.titleZh || !before.bodyZh)) throw new ApiError(400, "ZH_REQUIRED", "중국어 제목과 내용을 먼저 채워야 고객에게 보일 수 있습니다.");
+    if (!hidden) assertShowable(before, !!before.imageKey);
     if (before.hidden === hidden) return before;
     const r = await tx.lifeNews.update({ where: { id }, data: { hidden, updatedBy: actor.id } });
     await writeAudit(tx, { actor, action: hidden ? "life_news.hide" : "life_news.show", targetType: "life_news", targetId: id, ip });
@@ -113,8 +135,78 @@ export async function deleteLifeNews(actor: Actor, id: string, ip?: string, db: 
     if (!before) throw notFound("소식을 찾을 수 없습니다.");
     await tx.lifeNews.delete({ where: { id } });
     await writeAudit(tx, { actor, action: "life_news.delete", targetType: "life_news", targetId: id, before: adminView(before), ip });
-  });
+    return before;
+  }).then((before) => removeObjects(before.imageKey, before.imageWebKey));
   return { ok: true };
+}
+
+async function removeObjects(...keys: (string | null)[]) {
+  const st = getStorage();
+  for (const k of keys) if (k) await st.delete(k).catch(() => {});
+}
+
+/** PUT /api/admin/life-news/:id/image (multipart `file`, JPG/PNG/WebP) — adds or replaces the picture */
+export async function uploadLifeNewsImage(actor: Actor, id: string, form: FormData, ip?: string, db: Db = getDb()) {
+  assertAdmin(actor);
+  const before = await db.lifeNews.findUnique({ where: { id } });
+  if (!before) throw notFound("소식을 찾을 수 없습니다.");
+  const file = form.get("file");
+  if (!(file instanceof File)) throw new ApiError(400, "FILE_REQUIRED", "그림 파일을 선택하세요.");
+  if (file.size > UPLOAD.PHOTO_MAX_BYTES) throw new ApiError(413, "FILE_TOO_LARGE", `그림은 ${Math.floor(UPLOAD.PHOTO_MAX_BYTES / 1024 / 1024)}MB 이하만 올릴 수 있습니다.`);
+  let buf = new Uint8Array(await file.arrayBuffer());
+  const sn = sniff(buf);
+  if (!sn || sn.kind !== "photo") throw new ApiError(415, "UNSUPPORTED_TYPE", "그림은 JPG·PNG·WebP 파일만 올릴 수 있습니다.");
+  if (sn.ext === "jpg") {
+    const clean = stripJpegMetadata(buf);
+    if (!clean) throw new ApiError(415, "UNSUPPORTED_TYPE", "JPG 파일을 읽을 수 없습니다. 다른 파일로 올려 주세요.");
+    buf = new Uint8Array(clean);
+  }
+  const storage = getStorage();
+  const tag = randomBytes(6).toString("hex");
+  const key = `life-news/${id}/img-${tag}.${sn.ext}`;
+  await storage.put(key, buf, sn.mime);
+  const web = await makePhotoThumb(buf, sn.ext, LIFE_NEWS_LIMITS.imageWidth);
+  const webKey = web ? `life-news/${id}/web-${tag}.jpg` : null;
+  if (web && webKey) await storage.put(webKey, web, "image/jpeg");
+  let row: Row;
+  try {
+    row = await db.$transaction(async (tx) => {
+      const r = await tx.lifeNews.update({ where: { id }, data: { imageKey: key, imageWebKey: webKey, updatedBy: actor.id } });
+      await writeAudit(tx, { actor, action: "life_news.image", targetType: "life_news", targetId: id, before: { imageKey: before.imageKey }, after: { imageKey: key, imageWebKey: webKey, bytes: buf.byteLength }, ip });
+      return r;
+    });
+  } catch (e) {
+    await removeObjects(key, webKey);
+    throw e;
+  }
+  await removeObjects(before.imageKey, before.imageWebKey);
+  return adminView(row);
+}
+
+/** DELETE /api/admin/life-news/:id/image — a visible post without a Chinese body keeps its picture */
+export async function deleteLifeNewsImage(actor: Actor, id: string, ip?: string, db: Db = getDb()) {
+  assertAdmin(actor);
+  const before = await db.lifeNews.findUnique({ where: { id } });
+  if (!before) throw notFound("소식을 찾을 수 없습니다.");
+  if (!before.imageKey) return adminView(before);
+  if (!before.hidden && !before.bodyZh) throw new ApiError(409, "IMAGE_REQUIRED", "내용 없이 그림만 있는 공개 소식입니다. 먼저 숨기거나 내용을 채운 뒤 그림을 지우세요.");
+  if (!before.bodyKo) throw new ApiError(409, "IMAGE_REQUIRED", "한국어 내용이 없어 그림을 지울 수 없습니다. 먼저 내용을 채우세요.");
+  const row = await db.$transaction(async (tx) => {
+    const r = await tx.lifeNews.update({ where: { id }, data: { imageKey: null, imageWebKey: null, updatedBy: actor.id } });
+    await writeAudit(tx, { actor, action: "life_news.image.delete", targetType: "life_news", targetId: id, before: { imageKey: before.imageKey }, ip });
+    return r;
+  });
+  await removeObjects(before.imageKey, before.imageWebKey);
+  return adminView(row);
+}
+
+/** storage key + mime of a post picture — public: visible posts only, the customer copy preferred */
+export async function lifeNewsImageObject(id: string, opts: { publicOnly: boolean }, db: Db = getDb()) {
+  const r = await db.lifeNews.findUnique({ where: { id }, select: { hidden: true, imageKey: true, imageWebKey: true } });
+  if (!r?.imageKey || (opts.publicOnly && r.hidden)) throw notFound();
+  const key = opts.publicOnly && r.imageWebKey ? r.imageWebKey : r.imageKey;
+  const ext = key.split(".").pop();
+  return { key, mime: ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg" };
 }
 
 /** 중국어 자동 번역 (draft — ADMIN checks it before saving) */
@@ -141,6 +233,8 @@ export async function listLifeNewsPublic(lang: "zh-CN" | "ko", opts: { tag?: str
     title: zh ? r.titleZh : r.titleKo,
     body: zh ? r.bodyZh : r.bodyKo,
     tags: zh ? r.tagsZh : r.tagsKo,
+    /** cache-busting suffix: a replaced picture gets a new URL */
+    imageUrl: r.imageKey ? `/api/public/life-news/${r.id}/image?v=${encodeURIComponent((r.imageWebKey ?? r.imageKey).slice(-12))}` : null,
     date: r.createdAt.toISOString(),
   }));
 }
