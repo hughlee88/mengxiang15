@@ -34,8 +34,17 @@ const BEFORE: Record<Exclude<Role, "CUSTOMER">, string[]> = {
 };
 
 describe("staff navigation", () => {
-  it.each(Object.keys(BEFORE) as (keyof typeof BEFORE)[])("%s: same items as before (ADMIN + 상품공급자·판매자)", (role) => {
-    const expected = role === "ADMIN" ? [...BEFORE.ADMIN.slice(0, 7), "상품공급자·판매자 /admin/suppliers", ...BEFORE.ADMIN.slice(7)] : BEFORE[role];
+  /** 2026-12-13 거래처 변경 요청: ADMIN gets the queue, partners (STORE / BROKER / AGENCY / SELLER) get 내 정보 */
+  const MY_INFO = "내 정보 /admin/my-info";
+  const AFTER: Partial<Record<keyof typeof BEFORE, string[]>> = {
+    ADMIN: [...BEFORE.ADMIN.slice(0, 7), "상품공급자·판매자 /admin/suppliers", ...BEFORE.ADMIN.slice(7, 8), "거래처 변경 요청 /admin/partner-changes", ...BEFORE.ADMIN.slice(8)],
+    BROKER: [...BEFORE.BROKER, MY_INFO],
+    STORE: [...BEFORE.STORE, MY_INFO],
+    AGENCY: [...BEFORE.AGENCY.slice(0, 3), MY_INFO, ...BEFORE.AGENCY.slice(3)],
+    SELLER: [BEFORE.SELLER[0]!, MY_INFO, BEFORE.SELLER[1]!],
+  };
+  it.each(Object.keys(BEFORE) as (keyof typeof BEFORE)[])("%s: same items as before (+ 상품공급자·판매자, 거래처 변경 요청 / 내 정보)", (role) => {
+    const expected = AFTER[role] ?? BEFORE[role];
     expect(labels(role)).toEqual(expected);
   });
 
@@ -55,7 +64,7 @@ describe("staff navigation", () => {
       ["부동산", ["매물 관리", "자료 올리기", "부동산 정산"]],
       ["상담", ["상담 관리", "알림 발송함"]],
       ["상품·콘텐츠", ["콘텐츠", "승인 대기"]],
-      ["거래처", ["QR 매장", "여행사", "상품공급자·판매자", "사무소·직원 계정"]],
+      ["거래처", ["QR 매장", "여행사", "상품공급자·판매자", "거래처 변경 요청", "사무소·직원 계정"]],
       ["주문·정산", ["주문", "쇼핑·여행 정산", "여행사 실적·수수료", "광고비"]],
       ["운영", ["설정", "통계", "원본 보관"]],
     ]);
@@ -96,7 +105,7 @@ describe("staff navigation", () => {
     const t: OpsTodo = {
       approvals: 3, inquiriesOverdue: 2, reminderMinutes: 15, contractsToConfirm: 1, adFeeUnpaid: { count: 4, remaining: 308_000 },
       travelCommission: { unpaid: 2, overdue: 1, unpaidAmount: 50_000 },
-      payouts: { estate: { count: 5, amount: 100_000 }, commerce: { count: 6, amount: 200_000 } }, flags: { stats: true },
+      payouts: { estate: { count: 5, amount: 100_000 }, commerce: { count: 6, amount: 200_000 } }, partnerChanges: 2, flags: { stats: true },
     };
     const rows = todoItems(t);
     expect(rows.map((r) => [r.label, r.count, r.href])).toEqual([
@@ -107,15 +116,16 @@ describe("staff navigation", () => {
       ["여행사 수수료 미납", 2, "/admin/travel-bookings"],
       ["지급할 부동산 정산", 5, "/admin/settlement"],
       ["지급할 쇼핑·여행 정산", 6, "/admin/commerce"],
+      ["거래처 변경 요청", 2, "/admin/partner-changes"],
     ]);
     expect(rows.find((r) => r.key === "adfee")?.amount).toBe(308_000);
     expect(rows.find((r) => r.key === "travel")?.note).toBe("기한 지남 1건");
     const adminHrefs = new Set(navItemsFor(me("ADMIN")).map((i) => i.href));
     for (const r of rows) expect(adminHrefs.has(r.href), r.href).toBe(true);
-    expect(navBadges(t)).toEqual({ "/admin/approvals": 3, "/admin/inquiries": 3, "/admin/settlement": 9, "/admin/travel-bookings": 2, "/admin/commerce": 6 });
+    expect(navBadges(t)).toEqual({ "/admin/approvals": 3, "/admin/inquiries": 3, "/admin/settlement": 9, "/admin/travel-bookings": 2, "/admin/commerce": 6, "/admin/partner-changes": 2 });
     const m = navModel(me("ADMIN"), "listings", t);
     if (m.mode !== "grouped") throw new Error("grouped expected");
-    expect(Object.fromEntries(m.groups.map((g) => [g.label, g.badge]))).toEqual({ 부동산: 9, 상담: 3, "상품·콘텐츠": 3, 거래처: 0, "주문·정산": 8, 운영: 0 });
+    expect(Object.fromEntries(m.groups.map((g) => [g.label, g.badge]))).toEqual({ 부동산: 9, 상담: 3, "상품·콘텐츠": 3, 거래처: 2, "주문·정산": 8, 운영: 0 });
     expect(navBadges(null)).toEqual({});
     const m0 = navModel(me("ADMIN"), "listings", TODO0);
     if (m0.mode !== "grouped") throw new Error("grouped expected");

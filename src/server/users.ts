@@ -112,7 +112,8 @@ export async function createStaffUser(actor: Actor, body: unknown, ip: string) {
   }
 }
 
-const patchSchema = z
+/** exported: the 내 정보 change request of a direct seller (name / phone) is validated with the same rules */
+export const patchSchema = z
   .object({
     status: z.enum(["ACTIVE", "DISABLED"]).optional(),
     password: z.string().max(200).optional(),

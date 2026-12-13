@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { getOwnStore } from "@/server/stores/service";
 import { api } from "./api";
@@ -49,7 +50,7 @@ export function StoreOwnerHome() {
             <dt>연락처</dt><dd>{s.phone || "—"}</dd>
             <dt>정산 계좌</dt><dd>{s.bankName} <span translate="no">{s.bankAccountMasked}</span> {s.accountHolder}</dd>
           </dl>
-          <p className="fine">매장 정보나 계좌가 바뀌면 플랫폼 운영자에게 알려 주세요.</p>
+          <p className="fine">매장 정보나 계좌가 바뀌면 <Link href="/admin/my-info">내 정보</Link>에서 변경을 요청하세요. 운영자가 승인하면 반영됩니다.</p>
         </section>
       )}
       <section className="asec" aria-labelledby="s-period">

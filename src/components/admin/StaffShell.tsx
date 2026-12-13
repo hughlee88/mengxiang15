@@ -38,9 +38,9 @@ function useTodoFetch(enabled: boolean) {
 const STAFF_AREA_ROLES = ["ADMIN", "BROKER", "INTERPRETER", "STORE", "SELLER", "AGENCY", "ADVERTISER"];
 /** pages a supplier role may open (2026-12-09: travel agencies also handle their own travel inquiries and booking results) */
 const SUPPLIER_PAGES: Record<string, readonly ShellPage[]> = {
-  SELLER: ["content", "commerceown"],
+  SELLER: ["content", "commerceown", "myinfo"],
   ADVERTISER: ["content", "commerceown"],
-  AGENCY: ["content", "commerceown", "inquiries", "travelbookings"],
+  AGENCY: ["content", "commerceown", "inquiries", "travelbookings", "myinfo"],
 };
 
 export { contentHome, type ShellPage };
@@ -59,7 +59,7 @@ export function StaffShell({ current, need, children }: { current: ShellPage; ne
         if (!d.user) window.location.replace("/admin/login");
         else if (d.user.mustChangePassword && current !== "password") window.location.replace(PASSWORD_PAGE);
         else if (current === "password") setMe(d.user);
-        else if (d.user.role === "STORE" && current !== "store") window.location.replace(STORE_HOME);
+        else if (d.user.role === "STORE" && current !== "store" && current !== "myinfo") window.location.replace(STORE_HOME);
         else if (SUPPLIER_ROLES.includes(d.user.role) && !SUPPLIER_PAGES[d.user.role]?.includes(current)) window.location.replace(contentHome(d.user.role));
         else setMe(d.user);
       })

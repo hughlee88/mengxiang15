@@ -17,7 +17,7 @@ import { z } from "zod";
 import { moneyToApi } from "@/lib/money";
 import { logPiiAccess, writeAudit } from "../audit";
 import { ApiError, forbidden, notFound } from "../errors";
-import type { Db, ShopSupplier } from "../db";
+import type { Db, ShopSupplier, Tx } from "../db";
 import { can } from "../rbac/permissions";
 import type { Actor } from "../rbac/ownership";
 import { kstMonthOf, prevMonth } from "../settlement/months";
@@ -298,14 +298,20 @@ export async function putSellerAccount(db: Db, actor: Actor, id: string, body: u
   assertManager(actor);
   await sellerUser(db, id);
   const b = sellerAccountSchema.parse(body);
-  await db.$transaction(async (tx) => {
-    const before = await tx.sellerPayoutAccount.findUnique({ where: { userId: id } });
-    const pick = (x: typeof b) => ({ bankName: x.bankName, bankAccount: x.bankAccount, accountHolder: x.accountHolder, bizRegNo: x.bizRegNo });
-    if (before && JSON.stringify(pick(before)) === JSON.stringify(pick(b))) return;
-    await tx.sellerPayoutAccount.upsert({ where: { userId: id }, create: { userId: id, ...b, updatedBy: actor.id }, update: { ...b, updatedBy: actor.id } });
-    await writeAudit(tx, { actor, action: "seller_account.update", targetType: "seller_account", targetId: id, before: before ? pick(before) : null, after: pick(b), ip });
-  });
+  await db.$transaction((tx) => applySellerAccount(tx, actor, id, b, ip));
   return getSellerAccount(db, actor, id, ip, "admin.shop_sellers.account.update");
+}
+
+/**
+ * The seller account save itself (validated input, audited seller_account.update; no-op when nothing changed). Shared by
+ * the ADMIN edit above and the approval of the seller's own change request (src/server/partner-changes.ts).
+ */
+export async function applySellerAccount(tx: Tx, actor: Actor, id: string, b: z.infer<typeof sellerAccountSchema>, ip: string | undefined) {
+  const before = await tx.sellerPayoutAccount.findUnique({ where: { userId: id } });
+  const pick = (x: typeof b) => ({ bankName: x.bankName, bankAccount: x.bankAccount, accountHolder: x.accountHolder, bizRegNo: x.bizRegNo });
+  if (before && JSON.stringify(pick(before)) === JSON.stringify(pick(b))) return;
+  await tx.sellerPayoutAccount.upsert({ where: { userId: id }, create: { userId: id, ...b, updatedBy: actor.id }, update: { ...b, updatedBy: actor.id } });
+  await writeAudit(tx, { actor, action: "seller_account.update", targetType: "seller_account", targetId: id, before: before ? pick(before) : null, after: pick(b), ip });
 }
 
 /** the seller's own account, masked (내 정산) — never the full number */

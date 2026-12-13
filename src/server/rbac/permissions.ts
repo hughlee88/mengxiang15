@@ -116,6 +116,13 @@ export const ACTIONS = [
   "outbox:read",
   /** 원본 보관: export raw originals of listings to the operator's PC as ZIP, then purge them from storage — ADMIN */
   "archive:manage",
+  /**
+   * 거래처 변경 요청 (owner decision 2026-12-13): a partner (STORE / BROKER / AGENCY / SELLER) views its own business info
+   * + payout account (masked) and requests changes; nothing changes until ADMIN approves (src/server/partner-changes.ts)
+   */
+  "partner_info:request_own",
+  /** 거래처 변경 요청 queue: approve (applied then) / reject with a reason, full account reveal (PII-logged) — ADMIN */
+  "partner_change:review",
   /** DB 백업 내려받기 (pg_dump -Fc; contains all personal data — PII-logged, rate-limited) — ADMIN */
   "db:backup",
 ] as const;
@@ -134,12 +141,13 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Action[]> = {
     "listing:read", "listing:create", "listing:update", "listing:delete", "listing:submit", "listing:withdraw",
     "listing:media", "listing:i18n:original", "listing:raw", "office:read", "office:update_own", "inquiry:read", "inquiry:update",
     "contract:read", "contract:submit", "listing:import", "listing:confirm_legal", "property:read", "settlement:read_own",
+    "partner_info:request_own",
   ],
   INTERPRETER: ["listing:read", "listing:i18n:translate", "office:i18n:translate", "inquiry:read", "inquiry:update", "content:read", "content:i18n:translate", "settlement:read_own"],
-  STORE: ["store:read_own", "settlement:read_own"],
-  AGENCY: ["content:read", "tour:manage_own", "feesplit:read_own", "commerce:settlement_own", "inquiry:read", "inquiry:update", "travel_booking:read", "travel_booking:record"],
+  STORE: ["store:read_own", "settlement:read_own", "partner_info:request_own"],
+  AGENCY: ["content:read", "tour:manage_own", "feesplit:read_own", "commerce:settlement_own", "inquiry:read", "inquiry:update", "travel_booking:read", "travel_booking:record", "partner_info:request_own"],
   ADVERTISER: ["content:read", "partner:manage_own", "feesplit:read_own", "commerce:settlement_own"],
-  SELLER: ["content:read", "shop:manage_own", "feesplit:read_own", "commerce:settlement_own"],
+  SELLER: ["content:read", "shop:manage_own", "feesplit:read_own", "commerce:settlement_own", "partner_info:request_own"],
   CUSTOMER: ["me:favorites", "me:history"],
 };
 
