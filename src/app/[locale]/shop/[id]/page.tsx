@@ -1,4 +1,5 @@
 import { readableWon } from "@/components/customer/format";
+import { CnyRef } from "@/components/customer/CnyRef";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
@@ -58,6 +59,7 @@ async function Detail({ params }: { params: PageProps<"/[locale]/shop/[id]">["pa
           <h1 lang={x.text.lang} style={{ fontSize: 19, lineHeight: 1.3, margin: "4px 0 6px" }}>{x.text.title}</h1>
           <div className="price">
             {x.price ? readableWon(x.price, locale) : tr("price.negotiable")} {x.soldOut && <small>· {tr("shop.soldOut")}</small>}
+            <CnyRef won={x.price} locale={locale} />
           </div>
           {x.cat === "luxury" && x.authCertified && <span className="authb">{tr("shop.auth")}</span>}
           {x.text.desc && <p lang={x.text.lang} className="pre">{x.text.desc}</p>}

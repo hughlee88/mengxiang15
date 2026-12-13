@@ -36,6 +36,14 @@ export function readableWon(v: number | bigint, locale: Locale): string {
   return `${sign}${man}万韩元`;
 }
 
+/** reference yuan text for a won amount at `krwPerCny` won per yuan: "9,474" (rounded to whole yuan); null when rate ≤ 0 or nothing */
+export function cnyRefAmount(v: number | bigint, krwPerCny: number): string | null {
+  const n = typeof v === "bigint" ? Number(v) : v;
+  if (!Number.isFinite(n) || n <= 0 || !(krwPerCny > 0)) return null;
+  const y = Math.round(n / krwPerCny);
+  return y > 0 ? group(y) : null;
+}
+
 /** Bound money formatter for a customer locale. */
 export const wonFor = (locale: Locale) => (v: number | bigint) => readableWon(v, locale);
 

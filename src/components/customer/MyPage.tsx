@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import type { Locale } from "@/i18n";
 import type { listFavorites, myInquiries, myOrders } from "@/server/commerce/me";
 import { readableWon, wonFor } from "./format";
+import { inquiryRef } from "@/lib/inquiry-ref";
 import type { MyPageStrings } from "./MyPageKeys";
 import { saveResubmit, type ResubmitPrefill } from "./MyPageResubmit";
 
@@ -273,7 +274,9 @@ function Inquiries({ locale, s }: { locale: Locale; s: S }) {
             {href ? <Link href={href} prefetch={false} className="cm-ttl">{title}</Link> : <b className="cm-ttl">{title}</b>}
             {facts.length > 0 && <span className="fine">{facts.join(" · ")}</span>}
             {i.note && <p className="cm-note">{i.note}</p>}
-            <span className="fine">{fill(s["me.submittedAt"], { date: dateText(locale, i.createdAt) })}</span>
+            <span className="fine">
+              {fill(s["me.submittedAt"], { date: dateText(locale, i.createdAt) })} · <span translate="no">{fill(s["inq.done.ref"], { ref: inquiryRef(i.id) })}</span>
+            </span>
             {pre && path && (i.canResubmit ? (
               <Link
                 className="go alt cm-btn"

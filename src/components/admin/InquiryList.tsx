@@ -198,8 +198,8 @@ export function InquiryList() {
         }}
       >
         <label htmlFor="iq-no" style={{ flex: "1 1 180px" }}>
-          물건 번호
-          <input id="iq-no" type="search" value={noText} onChange={(e) => setNoText(e.target.value)} placeholder="예: R-00012 또는 12" maxLength={20} />
+          물건 번호 · 고객 접수 번호
+          <input id="iq-no" type="search" value={noText} onChange={(e) => setNoText(e.target.value)} placeholder="예: R-00012, 12, Q-AB12CD" maxLength={20} />
         </label>
         <button className="mini pri" type="submit">검색</button>
         {no && <button className="mini" type="button" onClick={() => { setNoText(""); setNo(""); }}>지우기</button>}

@@ -1,5 +1,6 @@
 "use client";
 
+import { inquiryRef } from "@/lib/inquiry-ref";
 import { ro } from "@/lib/josa";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
@@ -248,6 +249,7 @@ export function InquiryDetail({ id }: { id: string }) {
           <h1 style={{ fontSize: 20, margin: "0 0 6px" }}>
             {INQ_KIND_KO[d.kind] ?? d.kind} 문의 <span className={`bd ${INQ_STATUS_BD[d.status] ?? ""}`}>{inqStatusKo(d, d.status)}</span>
           </h1>
+          <p className="fine" style={{ margin: "0 0 6px" }}>고객 접수 번호 <b translate="no">{inquiryRef(d.id)}</b> <span className="hint">(고객이 문의 직후 받은 번호)</span></p>
           {d.listing && (
             <div className="acts-row">
               <CopyNo no={d.listing.listingNo} />

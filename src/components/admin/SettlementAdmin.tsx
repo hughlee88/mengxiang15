@@ -757,7 +757,8 @@ function MonthlyInvoiceTab() {
       <h2 id="inv-h">월별 광고료 합계 (세금계산서용) <span className="lock">기준: 운영자가 계약을 확인한 달</span></h2>
       <p className="fine" style={{ marginTop: 0 }}>
         광고료는 중개사가 최종 결정합니다(앱의 중개보수 계산은 참고값). 세금계산서는 플랫폼이 중개사무소별로 월 단위 발행합니다.
-        아래 금액을 보고 세금계산서를 따로 발행하세요(이 화면은 발행하지 않습니다).
+        아래 금액을 보고 세금계산서를 따로 발행하세요(이 화면은 발행하지 않습니다). QR 매장·통역원 몫의 월 결산은 &lsquo;광고료 전액 입금된 달&rsquo;
+        기준이라, 같은 계약이 두 화면에서 다른 달에 보일 수 있습니다.
       </p>
       <form
         className="filters"

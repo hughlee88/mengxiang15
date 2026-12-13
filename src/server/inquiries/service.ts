@@ -6,6 +6,7 @@
  *    attribution override (ADMIN, reason required, frozen after contract confirmation)
  * Personal data (wechatId, name, phone) is only in the detail view; every detail read is written to pii_access_logs.
  */
+import { parseInquiryRef } from "@/lib/inquiry-ref";
 import { z } from "zod";
 import { SELL_REQUEST_CATEGORIES, SHOP_CATEGORY_KEYS, type ShopCategory } from "@/lib/content-fields";
 import { PARTNERSHIP_LIMITS, PARTNERSHIP_MIN_CONTACTS, isContactEmail, isPartnerSector, partnershipContactCount } from "@/lib/partnership";
@@ -522,6 +523,7 @@ const listQuery = z.object({
   /** ADMIN: travel inquiries of one agency */
   agencyId: z.string().max(40).optional(),
   overdue: z.enum(["1", "true", "0", "false"]).optional(),
+  /** 물건 번호 (R-00012 / 12) or the customer's 접수 번호 (Q-AB12CD, src/lib/inquiry-ref.ts) */
   listingNo: z.string().max(20).optional(),
   storeId: z.string().max(40).optional(),
   interpreterId: z.string().max(40).optional(),
@@ -561,7 +563,9 @@ export async function listInquiries(actor: Actor, q: ListQuery, db: Db = getDb()
   if (q.interpreterId) and.push({ interpreterId: q.interpreterId === "none" ? null : q.interpreterId });
   if (q.from) and.push({ createdAt: { gte: new Date(q.from.length === 10 ? q.from + "T00:00:00+09:00" : q.from) } });
   if (q.to) and.push({ createdAt: { lt: q.to.length === 10 ? new Date(Date.parse(q.to + "T00:00:00+09:00") + 86_400_000) : new Date(q.to) } });
-  if (q.listingNo) {
+  const refMatch = q.listingNo ? parseInquiryRef(q.listingNo) : null;
+  if (refMatch) and.push({ id: { endsWith: refMatch } });
+  else if (q.listingNo) {
     const raw = q.listingNo.trim();
     const parsed = parseListingNo(raw);
     const nos = parsed ? [parsed.listingNo] : /^\d{1,9}$/.test(raw) ? [parseListingNo("R" + raw)!.listingNo, parseListingNo("E" + raw)!.listingNo] : [];

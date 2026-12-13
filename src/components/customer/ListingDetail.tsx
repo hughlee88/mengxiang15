@@ -20,6 +20,7 @@ import { locationLine } from "./ListingPost";
 import { LangMenu } from "./LangMenu";
 import { MapButtons } from "./MapButtons";
 import { FavoriteSlot } from "./MyPageFavorite";
+import { CnyRef } from "./CnyRef";
 import { priceLine, stayChip, subLabel, wonFor } from "./format";
 import type { PublicCard, PublicListing } from "./types";
 
@@ -189,6 +190,10 @@ export async function ListingDetail({ locale, id }: { locale: Locale; id: string
             <div className="price">
               {p1}
               {p2 && <small> · {p2}</small>}
+              {(() => {
+                const monthly = l.legal.dealType !== "SALE" && (l.sec === "rent" || l.legal.dealType === "MONTHLY" || l.legal.dealType === "LEASE");
+                return <CnyRef won={l.legal.dealType === "SALE" ? l.legal.sale : monthly ? l.legal.rent : l.legal.deposit} monthly={monthly} locale={locale} />;
+              })()}
             </div>
             <FavoriteSlot type="listing" id={l.id} locale={locale} />
           </div>

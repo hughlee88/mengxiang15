@@ -50,6 +50,8 @@
   "price.deposit": "押金{amount}",
   "price.rentNegotiable": "租金面议",
   "price.saleNegotiable": "售价面议",
+  "price.cnyRef": "约 ¥{amount}（按参考汇率）",
+  "price.cnyRefMonthly": "月租约 ¥{amount}（按参考汇率）",
   "price.negotiable": "面议",
   "detail.title": "房源详情",
   "detail.listingNo": "房源编号",

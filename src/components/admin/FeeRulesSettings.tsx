@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import { FeatureFlagsPanel } from "./FeatureFlagsPanel";
+import { CustomerDisplayPanel } from "./CustomerDisplayPanel";
 import { BusinessInfoPanel, type FooterLabelsByLang } from "./BusinessInfoPanel";
 import { FeeRulesTemplates } from "./FeeRulesTemplates";
 import { PartyTypesPanel, type PartyType } from "./PartyTypesPanel";
@@ -56,7 +57,7 @@ function effectiveIso(v: string): string | undefined {
 
 /** /admin/settings — ADMIN: 부동산 광고료 배분 · 중개보수 요율표(참고용) · 당사자 유형 · 쇼핑·여행·광고 기본 템플릿 */
 export function FeeRulesSettings({ footerLabels }: { footerLabels: FooterLabelsByLang }) {
-  const [tab, setTab] = useState<"adfee" | "rates" | "parties" | "templates" | "flags" | "business">("adfee");
+  const [tab, setTab] = useState<"adfee" | "rates" | "parties" | "templates" | "flags" | "business" | "display">("adfee");
   const [ov, setOv] = useState<Overview | null>(null);
   const [loadErr, setLoadErr] = useState<unknown>(null);
   const load = useCallback(async () => {
@@ -80,7 +81,7 @@ export function FeeRulesSettings({ footerLabels }: { footerLabels: FooterLabelsB
         label="설정 항목"
         value={tab}
         onChange={setTab}
-        tabs={[["adfee", "부동산 광고료 배분"], ["rates", "중개보수 요율표 (참고용 계산)"], ["parties", "당사자 유형"], ["templates", "쇼핑·여행·광고 기본 수수료"], ["flags", "기능 켜기/끄기"], ["business", "사업자 정보"]]}
+        tabs={[["adfee", "부동산 광고료 배분"], ["rates", "중개보수 요율표 (참고용 계산)"], ["parties", "당사자 유형"], ["templates", "쇼핑·여행·광고 기본 수수료"], ["flags", "기능 켜기/끄기"], ["business", "사업자 정보"], ["display", "고객 화면 표시"]]}
       />
       {!ov && !loadErr && <div className="empty" role="status">불러오는 중…</div>}
       {ov && tab === "rates" && <RatesTab ov={ov} reload={load} />}
@@ -89,6 +90,7 @@ export function FeeRulesSettings({ footerLabels }: { footerLabels: FooterLabelsB
       {tab === "templates" && <FeeRulesTemplates />}
       {tab === "flags" && <FeatureFlagsPanel />}
       {tab === "business" && <BusinessInfoPanel labels={footerLabels} />}
+      {tab === "display" && <CustomerDisplayPanel />}
     </>
   );
 }

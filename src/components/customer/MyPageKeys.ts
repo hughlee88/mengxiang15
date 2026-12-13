@@ -2,7 +2,7 @@ import type { MsgKey } from "@/i18n";
 
 /** Strings passed to the client <MyPage> (kept out of the "use client" module so the server can pick them). */
 export const MYPAGE_KEYS = [
-  "me.title", "me.tabFav", "me.tabInq", "me.tabOrders", "me.loginNeeded", "me.loginBtn", "me.hello", "me.loading", "me.error", "me.retry",
+  "inq.done.ref", "me.title", "me.tabFav", "me.tabInq", "me.tabOrders", "me.loginNeeded", "me.loginBtn", "me.hello", "me.loading", "me.error", "me.retry",
   "me.emptyFav", "me.emptyInq", "me.emptyOrders", "me.unavailable", "me.remove", "me.removeOf",
   "me.type.listing", "me.type.shop", "me.type.tour", "me.type.travel", "me.type.partner",
   "me.kind.RENT", "me.kind.ESTATE", "me.kind.ASK", "me.kind.SHOP", "me.kind.TOUR", "me.kind.AD", "me.kind.LAND_REPORT", "me.kind.SELL_REQUEST", "me.kind.FIND_REQUEST",
