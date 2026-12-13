@@ -240,6 +240,12 @@ d("상품공급자·판매자 (DB)", () => {
     const closed = await ST.closeCommerceMonth(db, admin as never, { month: "2026-06" });
     const st = closed.supplierStatements[0]!;
     expect(st).toMatchObject({ status: "CONFIRMED", payable: 180_000, dueDate: "2026-07-05" });
+    // where to send: the supplier's account memo, digits masked but the last 4; full memo only via the PII-logged reveal
+    expect(st.bankMemoMasked).toBe("예시은행 **0-000");
+    const PB = await import("@/server/settlement/payee-bank");
+    expect(await PB.revealPayeeBank(db, admin as never, { shopSupplierId: supA }, "ip")).toMatchObject({ registered: true, memo: "예시은행 000-000" });
+    expect(await db.piiAccessLog.count({ where: { targetType: "shop_supplier", targetId: supA, purpose: "settlement.payee_bank" } })).toBe(1);
+    expect(await code(PB.revealPayeeBank(db, seller as never, { shopSupplierId: supA }))).toBe("FORBIDDEN");
     expect((closed.statements as { sellerId: string; status: string }[]).find((x) => x.sellerId === seller.id)?.status).toBe("CONFIRMED");
     expect(await db.orderPurchaseCost.count({ where: { statementId: st.id } })).toBe(5); // own-stock row is in no statement
     expect(await db.orderPurchaseCost.count({ where: { orderId: o6, statementId: null } })).toBe(1);

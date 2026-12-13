@@ -7,6 +7,7 @@ import { api } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import { fmtDateTime } from "./labels";
 import { OrderDialog } from "./OrderDialog";
+import { PayeeBankCell, type PayeeBankView } from "./PayoutMonth";
 import {
   CATEGORY_KO, PAYOUT_STATUS_KO, SELLER_TYPE_KO, STATEMENT_STATUS_BD, STATEMENT_STATUS_KO, addMonths, kstLocalInput, kstLocalToIso, kstMonth, won,
 } from "./OrderLabels";
@@ -31,7 +32,11 @@ interface Statement {
   status: string;
   lateRows?: number;
   payout?: Payout | null;
+  bank?: PayeeBankView;
 }
+
+/** payee account of a seller / agency statement (same mapping as the server's supplierPayee) */
+const sellerTarget = (s: Statement) => ({ accountKind: s.sellerType === "AGENCY" ? "AGENCY" : "USER", accountId: s.sellerId ?? "" });
 
 const dedLines = (d: Statement["deductions"]) =>
   Object.values((d ?? {}) as Record<string, { nameKo: string; amount: number; vatAmount: number }>).map((x) => `${x.nameKo} ${won(x.amount)}${x.vatAmount ? ` + 부가세 ${won(x.vatAmount)}` : ""}`);
@@ -117,7 +122,10 @@ export function CommerceSettlement() {
                   <tbody>
                     {statements.map((s) => (
                       <tr key={s.id ?? `${s.sellerType}|${s.sellerId}`}>
-                        <td>{s.sellerName ?? s.sellerId}<div className="fine">{SELLER_TYPE_KO[s.sellerType] ?? s.sellerType}</div></td>
+                        <td>
+                          {s.sellerName ?? s.sellerId}<div className="fine">{SELLER_TYPE_KO[s.sellerType] ?? s.sellerType}</div>
+                          {s.sellerId && <div className="fine"><PayeeBankCell bank={s.bank} target={sellerTarget(s)} label={s.sellerName ?? ""} /></div>}
+                        </td>
                         <td className="nw"><span className={`bd ${STATEMENT_STATUS_BD[s.status] ?? ""}`}>{STATEMENT_STATUS_KO[s.status] ?? s.status}</span></td>
                         <td className="money nw">{won(s.gross)}</td>
                         <td className="money nw">{won(s.refunds)}</td>
@@ -163,7 +171,10 @@ export function CommerceSettlement() {
                   <tbody>
                     {ov.supplierStatements.map((x) => (
                       <tr key={x.id ?? x.shopSupplierId}>
-                        <td>{x.supplierName ?? x.shopSupplierId}<div className="fine">상품 공급자</div></td>
+                        <td>
+                          {x.supplierName ?? x.shopSupplierId}<div className="fine">상품 공급자</div>
+                          <div className="fine"><PayeeBankCell memo={x.bankMemoMasked} target={{ shopSupplierId: x.shopSupplierId }} label={x.supplierName ?? ""} /></div>
+                        </td>
                         <td className="nw"><span className={`bd ${STATEMENT_STATUS_BD[x.status] ?? ""}`}>{STATEMENT_STATUS_KO[x.status] ?? x.status}</span></td>
                         <td className="money nw">{won(x.gross)}</td>
                         <td className="money nw">{x.returns ? `−${won(x.returns)}` : won(0)}</td>
@@ -221,12 +232,13 @@ export function CommerceSettlement() {
             ) : (
               <div className="tblwrap">
                 <table className="tbl">
-                  <thead><tr><th scope="col">당사자</th><th scope="col">받는 계정</th><th scope="col">금액</th><th scope="col">지급 기한</th><th scope="col">상태</th><th scope="col">처리</th></tr></thead>
+                  <thead><tr><th scope="col">당사자</th><th scope="col">받는 계정</th><th scope="col">받을 계좌</th><th scope="col">금액</th><th scope="col">지급 기한</th><th scope="col">상태</th><th scope="col">처리</th></tr></thead>
                   <tbody>
                     {ov.payouts.map((p) => (
                       <tr key={p.id}>
                         <td>{p.partyName}</td>
                         <td>{p.accountName ?? p.accountId}</td>
+                        <td><PayeeBankCell bank={p.bank} target={{ accountKind: p.accountKind, accountId: p.accountId }} label={p.accountName ?? p.partyName} /></td>
                         <td className="money nw">{won(p.total)}</td>
                         <td className="nw">{p.dueDate}</td>
                         <td className="nw">{PAYOUT_STATUS_KO[p.status] ?? p.status}{p.paidAt ? <div className="fine">{fmtDateTime(p.paidAt)}{p.bankRef ? ` · ${p.bankRef}` : ""}</div> : null}</td>
@@ -247,6 +259,7 @@ export function CommerceSettlement() {
         <CloseMonth
           month={month}
           reopen={confirm === "reopen"}
+          amount={ov ? (ov.payTotals.preview ? ov.payTotals.preview.sellers + ov.payTotals.preview.suppliers : ov.payTotals.pending) : 0}
           onDone={(r) => {
             setConfirm(null);
             setOv(r);
@@ -257,7 +270,8 @@ export function CommerceSettlement() {
       <OrderDialog open={paySup !== null} title="공급자 매입 대금 지급 처리" onClose={() => setPaySup(null)}>
         {paySup && (
           <PayForm
-            summary={<>{paySup.supplierName} · <b>{won(paySup.payable)}</b> · {paySup.month} 매입 대금 · 기한 {paySup.dueDate}</>}
+            summary={<>{paySup.supplierName} · <b>{won(paySup.payable)}</b> · {paySup.month} 매입 대금 · 기한 {paySup.dueDate}<br />받을 계좌: <PayeeBankCell memo={paySup.bankMemoMasked} target={{ shopSupplierId: paySup.shopSupplierId }} label={paySup.supplierName ?? ""} /></>}
+            confirmText={`${paySup.month} 매입 대금 · ${paySup.supplierName ?? ""} ${won(paySup.payable)}을 지급 완료로 기록합니다. 되돌릴 수 없습니다. 계속할까요?`}
             url={`/api/admin/commerce/supplier-statements/${paySup.id}/pay`}
             onDone={() => { setPaySup(null); setOk("공급자 지급을 기록했습니다."); load(); }}
           />
@@ -270,7 +284,7 @@ export function CommerceSettlement() {
   );
 }
 
-function CloseMonth({ month, reopen, onDone }: { month: string; reopen: boolean; onDone: (r: Overview) => void }) {
+function CloseMonth({ month, reopen, amount, onDone }: { month: string; reopen: boolean; amount: number; onDone: (r: Overview) => void }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
   return (
@@ -285,6 +299,10 @@ function CloseMonth({ month, reopen, onDone }: { month: string; reopen: boolean;
         className="mini pri"
         disabled={busy}
         onClick={async () => {
+          const q = reopen
+            ? `${month} 쇼핑·여행 결산을 다시 합니다. 지급 대기 ${won(amount)}의 정산서·지급 대상을 지우고 지금 기록으로 다시 만듭니다. 계속할까요?`
+            : `${month} 쇼핑·여행 결산을 확정합니다. 미리보기 지급액 ${won(amount)} (QR매장 등 다른 당사자 몫 제외). 확정하면 정산서가 고정됩니다. 계속할까요?`;
+          if (!window.confirm(q)) return;
           setBusy(true);
           setErr(null);
           try {
@@ -302,11 +320,18 @@ function CloseMonth({ month, reopen, onDone }: { month: string; reopen: boolean;
 }
 
 function PayPayout({ p, onDone }: { p: Payout; onDone: () => void }) {
-  return <PayForm summary={<>{p.partyName} · {p.accountName ?? p.accountId} · <b>{won(p.total)}</b> · 기한 {p.dueDate}</>} url={`/api/admin/payouts/${p.id}/pay`} onDone={onDone} />;
+  return (
+    <PayForm
+      summary={<>{p.partyName} · {p.accountName ?? p.accountId} · <b>{won(p.total)}</b> · 기한 {p.dueDate}<br />받을 계좌: <PayeeBankCell bank={p.bank} target={{ accountKind: p.accountKind, accountId: p.accountId }} label={p.accountName ?? p.partyName} /></>}
+      confirmText={`${p.month} 결산 · ${p.partyName} ${p.accountName ?? ""} ${won(p.total)}을 지급 완료로 기록합니다. 되돌릴 수 없습니다. 계속할까요?`}
+      url={`/api/admin/payouts/${p.id}/pay`}
+      onDone={onDone}
+    />
+  );
 }
 
 /** 지급 처리 form (payout or 상품 공급자 statement): {paidAt, bankRef, memo?} — final */
-function PayForm({ summary, url, onDone }: { summary: ReactNode; url: string; onDone: () => void }) {
+function PayForm({ summary, confirmText, url, onDone }: { summary: ReactNode; confirmText: string; url: string; onDone: () => void }) {
   const [paidAt, setPaidAt] = useState(() => kstLocalInput());
   const [bankRef, setBankRef] = useState("");
   const [memo, setMemo] = useState("");
@@ -314,6 +339,7 @@ function PayForm({ summary, url, onDone }: { summary: ReactNode; url: string; on
   const [err, setErr] = useState<unknown>(null);
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (!window.confirm(confirmText)) return;
     setBusy(true);
     setErr(null);
     try {

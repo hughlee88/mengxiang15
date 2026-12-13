@@ -27,6 +27,7 @@ import { RESOLVER_ACCOUNT_KIND, resolverHasNoAccount } from "./accounts";
 import { kstDateRange } from "./ad-fee";
 import { accountNames } from "./contract-settlement";
 import { assertMonth, kstMonthRange, payoutDueDate } from "./months";
+import { payeeBanks, type PayeeBankView } from "./payee-bank";
 
 type Actor = { id: string; role: Role };
 
@@ -66,7 +67,7 @@ export function unresolvedShareWhere(start: Date, end: Date): Prisma.FeeSplitWhe
 const payoutInclude = { partyType: { select: { code: true, nameKo: true } }, closing: { select: { month: true, closedAt: true } }, _count: { select: { feeSplits: true } } } satisfies Prisma.PayoutInclude;
 type PayoutRow = Prisma.PayoutGetPayload<{ include: typeof payoutInclude }>;
 
-export function serializePayout(p: PayoutRow, names: Map<string, string>) {
+export function serializePayout(p: PayoutRow, names: Map<string, string>, banks: Map<string, PayeeBankView> = new Map()) {
   return {
     id: p.id,
     month: p.month,
@@ -77,6 +78,8 @@ export function serializePayout(p: PayoutRow, names: Map<string, string>) {
     accountKind: p.accountKind,
     accountId: p.accountId,
     accountName: names.get(`${p.accountKind}:${p.accountId}`) ?? null,
+    /** where to send the money: REGISTERED (bank + number masked to the last 4 + holder) / MISSING (계좌 미등록) / EXTERNAL (앱 밖에서 관리) */
+    bank: banks.get(`${p.accountKind}:${p.accountId}`) ?? ({ status: "MISSING" } as PayeeBankView),
     total: moneyToApi(p.total),
     shareCount: p._count.feeSplits,
     dueDate: p.dueDate.toISOString().slice(0, 10),
@@ -162,6 +165,7 @@ export async function closeMonth(db: Db, body: unknown, actor: Actor, ip?: strin
   ));
   const payouts = await db.payout.findMany({ where: { closingId: out.closingId }, include: payoutInclude, orderBy: [{ partyType: { sort: "asc" } }, { accountKind: "asc" }, { accountId: "asc" }, { seq: "asc" }] });
   const names = await accountNames(db, payouts);
+  const banks = await payeeBanks(db, payouts);
   const closing = await db.settlementClosing.findUniqueOrThrow({ where: { id: out.closingId } });
   return {
     month,
@@ -172,7 +176,7 @@ export async function closeMonth(db: Db, body: unknown, actor: Actor, ip?: strin
     dueDateNote: due.note,
     createdPayoutIds: out.created,
     removedPendingPayouts: out.removed,
-    payouts: payouts.map((p) => serializePayout(p, names)),
+    payouts: payouts.map((p) => serializePayout(p, names, banks)),
     /** payable shares of the month without a payee account (e.g. no interpreter assigned) — fix with a contract override */
     unresolvedShares: { count: out.unresolved.count, amount: moneyToApi(out.unresolved.amount) },
   };
@@ -224,7 +228,7 @@ export async function payPayout(db: Db, id: string, body: unknown, actor: Actor,
     await writeAudit(tx, { actor, action: "payout.pay", targetType: "payout", targetId: id, before: { status: p.status }, after: { status: "PAID", paidAt, bankRef: b.bankRef, memo: b.memo ?? null, total: p.total }, ip });
   });
   const row = await db.payout.findUniqueOrThrow({ where: { id }, include: payoutInclude });
-  return serializePayout(row, await accountNames(db, [row]));
+  return serializePayout(row, await accountNames(db, [row]), await payeeBanks(db, [row]));
 }
 
 /** GET /api/admin/settlement/payouts?month=YYYY-MM — ADMIN. Payouts of the month + closing + payable shares not in a payout. */
@@ -238,12 +242,13 @@ export async function listPayouts(db: Db, q: { month?: string }) {
     db.feeSplit.aggregate({ where: unresolvedShareWhere(start, end), _count: { _all: true }, _sum: { amount: true } }),
   ]);
   const names = await accountNames(db, payouts);
+  const banks = await payeeBanks(db, payouts);
   const sum = (st?: string) => payouts.filter((p) => !st || p.status === st).reduce((a, p) => a + p.total, BigInt(0));
   return {
     month,
     period: { from: start.toISOString(), to: end.toISOString() },
     closing: closing ? serializeClosing(closing) : null,
-    payouts: payouts.map((p) => serializePayout(p, names)),
+    payouts: payouts.map((p) => serializePayout(p, names, banks)),
     totals: { all: moneyToApi(sum()), pending: moneyToApi(sum("PENDING")), paid: moneyToApi(sum("PAID")) },
     /** payable shares of this month not in any payout yet (month not closed, or payment recorded after closing → reopen) */
     notInPayout: { count: open._count._all, amount: moneyToApi(open._sum.amount ?? BigInt(0)) },
