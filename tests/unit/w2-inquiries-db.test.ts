@@ -401,7 +401,12 @@ d("W2 QR / inquiries / notifications — DB", () => {
     expect(overdue.map((i) => i.id)).not.toContain(fresh.inquiry.id);
     expect(overdue.map((i) => i.id)).not.toContain(answered.inquiry.id);
     expect(overdue.every((i) => i.overdue)).toBe(true);
-    const r1 = await svc.notify.runInquiryReminders();
+    // 자정~새벽 6시(KST)에는 재알림을 보내지 않는다 — 02:00 KST = 17:00 UTC
+    const night = new Date(); night.setUTCHours(17, 0, 0, 0);
+    if (night.getTime() < Date.now()) night.setUTCDate(night.getUTCDate() + 1);
+    expect(await svc.notify.runInquiryReminders({ now: night })).toEqual({ due: 0, reminded: 0 });
+    expect(await db.inquiry.count({ where: { reminderSentAt: { not: null } } })).toBe(0);
+    const r1 = await svc.notify.runInquiryReminders({ ignoreQuietHours: true });
     expect(r1.reminded).toBeGreaterThanOrEqual(1);
     const reminded = await db.inquiry.findMany({ where: { reminderSentAt: { not: null } }, select: { id: true } });
     expect(reminded.map((x) => x.id)).toContain(old.inquiry.id);
@@ -411,7 +416,7 @@ d("W2 QR / inquiries / notifications — DB", () => {
     const admins = await db.user.findMany({ where: { role: "ADMIN", status: "ACTIVE" }, select: { id: true } });
     expect(new Set(rows.map((x) => x.recipientUserId))).toEqual(new Set(admins.map((a) => a.id)));
     expect((rows[0]!.payload as Record<string, number>).경과분).toBeGreaterThanOrEqual(15);
-    expect((await svc.notify.runInquiryReminders()).reminded).toBe(0); // once only
+    expect((await svc.notify.runInquiryReminders({ ignoreQuietHours: true })).reminded).toBe(0); // once only
     // the reminder minutes are a setting
     await svc.settings.setSetting(db, "inquiry.reminder.minutes", 60, admin, { reason: "test" });
     expect((await svc.inq.listInquiries(admin, { overdue: "1", take: 200 })).items.map((i) => i.id)).not.toContain(old.inquiry.id);

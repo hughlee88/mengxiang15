@@ -136,7 +136,7 @@ d("travel agency collects — DB", () => {
 
   it("reminder: an unanswered travel inquiry re-notifies the agency and ADMIN (INQ_REMIND_V1)", async () => {
     const { runInquiryReminders } = await import("@/server/notify/service");
-    await runInquiryReminders({ db, now: new Date(Date.now() + 6 * 3_600_000), limit: 1000 });
+    await runInquiryReminders({ db, now: new Date(Date.now() + 6 * 3_600_000), limit: 1000, ignoreQuietHours: true });
     const who = new Set((await db.notification.findMany({ where: { relatedId: inq.t1!, template: "INQ_REMIND_V1" } })).map((x) => x.recipientUserId));
     expect(who.has(agency1.id) && who.has(admin.id)).toBe(true);
     expect(who.has(agencyB.id)).toBe(false);

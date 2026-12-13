@@ -431,9 +431,18 @@ export async function reminderCutoff(db: DbLike, now = new Date()): Promise<{ mi
  * also that agency's accounts (they handle it; ADMIN gets the same notice as escalation). reminderSentAt is claimed atomically, so
  * parallel runners never send twice.
  */
-export async function runInquiryReminders(opts: { db?: Db; now?: Date; limit?: number } = {}): Promise<{ due: number; reminded: number }> {
+/** KST hours [from, to) in which no reminder is sent (owner 2026-12-13: 자정~새벽 6시 알람 없음) — overdue inquiries are reminded at 06:00 */
+export const REMINDER_QUIET_KST = { from: 0, to: 6 } as const;
+
+export function isReminderQuietHour(now: Date): boolean {
+  const h = (now.getUTCHours() + 9) % 24;
+  return h >= REMINDER_QUIET_KST.from && h < REMINDER_QUIET_KST.to;
+}
+
+export async function runInquiryReminders(opts: { db?: Db; now?: Date; limit?: number; ignoreQuietHours?: boolean } = {}): Promise<{ due: number; reminded: number }> {
   const db = opts.db ?? getDb();
   const now = opts.now ?? new Date();
+  if (!opts.ignoreQuietHours && isReminderQuietHour(now)) return { due: 0, reminded: 0 };
   const { minutes, cutoff } = await reminderCutoff(db, now);
   const due = await db.inquiry.findMany({
     where: { ...overdueWhere(cutoff), reminderSentAt: null },
