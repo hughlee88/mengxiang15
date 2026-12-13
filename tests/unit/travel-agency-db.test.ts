@@ -163,6 +163,14 @@ d("travel agency collects — DB", () => {
     expect(await code(book(agency1, inq.t1!, "2027-03-10", now, { amount: undefined }))).not.toBeNull();
     expect(await code(book(agency1, inq.t1!, "2027-03-10", now, { paymentReceivedOn: "2027-03-03" }))).toBe("PAYMENT_DATE_IN_FUTURE");
     expect(await code(book(agencyB, inq.t1!, "2027-03-10", now))).toBe("NOT_FOUND");
+    // live preview before saving: same fee split / VAT rule as the booking, nothing written, no zero rows (QR매장 0%)
+    const { previewBookingCommission } = await import("@/server/travel/preview");
+    const before = await db.travelBooking.count();
+    const pv = await previewBookingCommission(db, agency1, { inquiryId: inq.t1!, people: 3, amount: "267000" }, now);
+    expect(pv).toMatchObject({ amount: 267_000, commission: 26_700, vat: 2_670, due: 29_370, agencyNet: 237_630 });
+    expect(pv.lines).toEqual([{ partyName: expect.any(String), mode: "PCT", valueBp: 1000, amount: 26_700, vatAmount: 2_670 }]);
+    expect(await db.travelBooking.count()).toBe(before);
+    expect(await code(previewBookingCommission(db, agencyB, { inquiryId: inq.t1!, people: 3, amount: 267_000 }, now))).toBe("NOT_FOUND");
     const b = await book(agency1, inq.t1!, "2027-03-10", now);
     bk.b1 = b.id;
     expect(b).toMatchObject({ status: "CONFIRMED", amount: 267_000, paymentReceivedOn: "2027-03-01", agency: { id: "seed_agency_1" }, locked: false });

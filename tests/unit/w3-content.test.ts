@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/server/errors";
 import { assertContentAccess, canAccessContent, canCreateContent, contentScope, isOwner } from "@/server/content/access";
-import { contentStatusAfterEdit, missingForApproval, planContentTransition } from "@/server/content/status";
+import { contentStatusAfterEdit, missingForApproval, planContentTransition, supplierMissing } from "@/server/content/status";
 import { cleanExtra, contentTranslationMissing, pickPublicContentText } from "@/server/content/i18n";
 import { checkContentMediaSlot } from "@/server/content/media";
 import { zMapUrl } from "@/server/content/schemas";
@@ -108,6 +108,18 @@ describe("content status machine", () => {
     for (const a of ["approve", "reject", "hide", "unhide"] as const) expect(err(() => planContentTransition("SELLER", a, "pending", { missing: [], reason: "x" })).status).toBe(403);
     expect(err(() => planContentTransition("AGENCY", "approve", "pending", none)).status).toBe(403);
     expect(err(() => planContentTransition("ADVERTISER", "approve", "pending", none)).status).toBe(403);
+  });
+  it("승인 요청 needs the supplier's requirements; operator-only ones (명품 정품 감정 확인) do not block it", () => {
+    const photo = { key: "media.photo", label: "상품 사진" };
+    const auth = { key: "authCertified", label: "명품 정품 감정 확인", operatorOnly: true };
+    const e = err(() => planContentTransition("SELLER", "submit", "draft", { missing: [photo, auth] }));
+    expect(e.code).toBe("SUBMIT_INCOMPLETE");
+    expect((e.details as { missing: unknown[] }).missing).toEqual([photo]);
+    expect(planContentTransition("SELLER", "submit", "draft", { missing: [auth] })).toBe("pending");
+    expect(err(() => planContentTransition("ADMIN", "approve", "pending", { missing: [auth] })).code).toBe("CONTENT_INCOMPLETE");
+    expect(supplierMissing([photo, auth])).toEqual([photo]);
+    const lux = missingForApproval({ type: "SHOP_ITEM", ko: { title: "가방", extra: {} }, photoCount: 1, mediaCount: 1, price: BigInt(1000), cat: "luxury", cond: "NEW", authCertified: false });
+    expect(lux).toEqual([auth]);
   });
   it("ADMIN publishes directly from draft; requirements block; reject needs a reason; wrong state 409", () => {
     expect(planContentTransition("ADMIN", "approve", "draft", none)).toBe("approved");

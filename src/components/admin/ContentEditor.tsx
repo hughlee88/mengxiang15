@@ -99,6 +99,8 @@ const DEFAULTS: Record<ContentType, Record<string, string>> = {
 
 class FormErr extends Error {}
 
+const AUTH_CERT_NOTE = "감정서(정품 증빙) 사진을 상품 사진과 함께 올리거나 운영자에게 보내 주세요. 운영자가 확인하면 표시됩니다.";
+
 /** 판매 방식 select value: "" = 매입처 미입력, OWN_STOCK_KEY = 플랫폼 자체 재고, otherwise a shop supplier id */
 const OWN_STOCK_KEY = "__own_stock__";
 
@@ -213,8 +215,10 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
   const extraDefs = CONTENT_EXTRA_FIELDS[type];
   /** ADMIN shop items: 판매 주체 / 판매자 / 매입 are edited in the '판매 방식' section instead of the field grid */
   const salesMode = admin && type === "SHOP_ITEM";
+  // suppliers (판매자·여행사·광고주) and interpreters: ADMIN-only fields are not shown at all (they cannot change them, and
+  // values like the seller / agency account id mean nothing to them) — except the Korean shop name of a partner page
   const fields = FIELDS[type]
-    .filter((f) => !(f.admin && !admin && !item))
+    .filter((f) => !(f.admin && !admin && (!item || f.key !== "name")))
     .filter((f) => !(f.key === "sellerId" && vals.sellerType !== "SELLER"))
     .filter((f) => !(salesMode && (f.key === "sellerType" || f.key === "sellerId")));
 
@@ -411,7 +415,7 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
           {item && (
             <div className="badges">
               <span className={`bd ${item.status}`}>{STATUS_KO[item.status]}</span>
-              <span className="bd" translate="no">{item.id}</span>
+              {admin && <span className="bd" translate="no">{item.id}</span>}
               <span className="bd">수정 {fmtDateTime(item.updatedAt)}</span>
             </div>
           )}
@@ -507,15 +511,41 @@ function StatusPanel({ slug, item, onChange }: { slug: string; item: StaffConten
     [slug, item.id, item.status, reason, onChange, setOk],
   );
   const s = item.status;
+  /** what the owner must fill before 승인 요청 (server: SUBMIT_INCOMPLETE) vs what only the operator can confirm */
+  const mustFill = item.missing.filter((m) => !m.operatorOnly);
+  const operatorItems = item.missing.filter((m) => m.operatorOnly);
   return (
     <section className="asec" aria-labelledby="c-status">
       <h2 id="c-status">공개 상태 · {STATUS_KO[s]}</h2>
       {item.rejectReason && s === "draft" && <div className="missing" role="note"><b>반려 사유</b><div>{item.rejectReason}</div></div>}
       {s === "pending" && <p className="fine" style={{ marginTop: 0 }}>운영자 승인을 기다리는 중입니다{item.submittedAt ? ` (요청 ${fmtDateTime(item.submittedAt)})` : ""}.</p>}
       {s === "approved" && <p className="fine" style={{ marginTop: 0 }}>고객 화면에 공개 중입니다{item.approvedAt ? ` (승인 ${fmtDateTime(item.approvedAt)})` : ""}. 번역이 &lsquo;공개&rsquo;인 언어에만 나옵니다.</p>}
-      <MissingList items={item.missing} title="공개(승인) 전에 필요한 항목" live={false} />
+      {owner ? (
+        <>
+          <MissingList items={mustFill} title={s === "draft" ? "승인 요청 전에 채워야 할 항목" : "공개(승인) 전에 필요한 항목"} live={false} />
+          {operatorItems.length > 0 && (
+            <div className="note" role="note">
+              <b>운영자가 확인할 항목</b>
+              <ul style={{ margin: "4px 0 0" }}>
+                {operatorItems.map((m) => (
+                  <li key={m.key}>
+                    {m.label}
+                    {m.key === "authCertified" && <span className="fine" style={{ display: "block" }}>{AUTH_CERT_NOTE}</span>}
+                  </li>
+                ))}
+              </ul>
+              <span className="fine">이 항목은 승인 요청을 막지 않습니다.</span>
+            </div>
+          )}
+        </>
+      ) : (
+        <MissingList items={item.missing} title="공개(승인) 전에 필요한 항목" live={false} />
+      )}
       <div className="acts-row">
-        {owner && s === "draft" && <button className="mini acc" disabled={busy} onClick={() => act("submit", "승인을 요청했습니다. 운영자가 확인하면 공개됩니다.")}>승인 요청</button>}
+        {owner && s === "draft" && (
+          <button className="mini acc" disabled={busy || mustFill.length > 0} aria-describedby={mustFill.length ? "c-submit-h" : undefined} onClick={() => act("submit", "승인을 요청했습니다. 운영자가 확인하면 공개됩니다.")}>승인 요청</button>
+        )}
+        {owner && s === "draft" && mustFill.length > 0 && <span className="fine" id="c-submit-h">위 항목을 채우고 저장하면 승인 요청을 할 수 있습니다.</span>}
         {admin && (s === "draft" || s === "pending") && <button className="mini acc" disabled={busy} onClick={() => act("approve", "승인했습니다. 고객 화면에 공개됩니다.")}>승인 (공개)</button>}
         {admin && s === "approved" && <button className="mini" disabled={busy} onClick={() => act("hide", "숨겼습니다.")}>숨김</button>}
         {admin && s === "hidden" && <button className="mini pri" disabled={busy} onClick={() => act("unhide", "다시 공개했습니다.")}>다시 공개</button>}

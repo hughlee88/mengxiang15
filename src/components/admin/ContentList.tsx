@@ -104,7 +104,7 @@ export function ContentList({ slug }: { slug: ContentSlug }) {
       <form className="filters" role="search" onSubmit={(e) => { e.preventDefault(); setQ(qText); }}>
         <label htmlFor="cq" style={{ flex: "1 1 220px" }}>
           검색
-          <input id="cq" type="search" value={qText} onChange={(e) => setQText(e.target.value)} placeholder="제목(한국어·중국어) 또는 ID" maxLength={100} />
+          <input id="cq" type="search" value={qText} onChange={(e) => setQText(e.target.value)} placeholder={supplier ? "제목(한국어·중국어)" : "제목(한국어·중국어) 또는 ID"} maxLength={100} />
         </label>
         <button className="mini pri" type="submit">검색</button>
         {q && <button className="mini" type="button" onClick={() => { setQText(""); setQ(""); }}>검색 지우기</button>}

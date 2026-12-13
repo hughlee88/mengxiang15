@@ -124,16 +124,18 @@ d("W3 content — DB", () => {
   it("approval: supplier submits, cannot approve; ADMIN approval needs requirements; i18n publish gating; supplier edit → re-approval", async () => {
     const { item } = await svc.content.createContent(seller1, "SHOP_ITEM", { cat: "living", cond: "USED", price: 50000, ko: { title: "책상", desc: "원목", extra: { defect: "없음" } } }, "ip");
     const id = item.id;
+    // 승인 요청 is refused while the seller's own requirements are missing (no photo yet)
+    expect(await code(svc.content.transitionContent(seller1, "SHOP_ITEM", id, "submit", undefined, "ip"))).toBe("SUBMIT_INCOMPLETE");
+    expect(await code(svc.content.transitionContent(admin, "SHOP_ITEM", id, "approve", undefined, "ip"))).toBe("CONTENT_INCOMPLETE"); // no photo
+    await addPhoto("SHOP_ITEM", id);
     expect((await svc.content.transitionContent(seller1, "SHOP_ITEM", id, "submit", undefined, "ip")).status).toBe("pending");
     expect(await code(svc.content.transitionContent(seller1, "SHOP_ITEM", id, "approve", undefined, "ip"))).toBe("FORBIDDEN");
-    expect(await code(svc.content.transitionContent(admin, "SHOP_ITEM", id, "approve", undefined, "ip"))).toBe("CONTENT_INCOMPLETE"); // no photo
     expect(await code(svc.content.transitionContent(admin, "SHOP_ITEM", id, "reject", "", "ip"))).toBe("REASON_REQUIRED");
     // pending items are in the approval queue (ADMIN only)
     const q = await svc.content.approvalQueue(admin);
     expect(q.items.some((x) => x.type === "SHOP_ITEM" && x.id === id && x.owner.kind === "SELLER")).toBe(true);
     expect(q.counts.SHOP_ITEM).toBeGreaterThanOrEqual(2); // + seed_shop_s2
     expect(await code(svc.content.approvalQueue(seller1))).toBe("FORBIDDEN");
-    await addPhoto("SHOP_ITEM", id);
     expect((await svc.content.transitionContent(admin, "SHOP_ITEM", id, "approve", undefined, "ip")).status).toBe("approved");
 
     // approved but no published zh-CN text → not public in zh-CN; public in ko (original)
@@ -174,6 +176,12 @@ d("W3 content — DB", () => {
     await svc.content.transitionContent(admin, "SHOP_ITEM", id, "approve", undefined, "ip");
     await svc.content.updateContent(admin, "SHOP_ITEM", id, { sort: 3 }, "ip");
     expect((await svc.content.getContent(admin, "SHOP_ITEM", id)).status).toBe("approved");
+    // seller's luxury item: 명품 정품 감정 확인 is the operator's check → it does not block 승인 요청
+    const sLux = await svc.content.createContent(seller1, "SHOP_ITEM", { cat: "luxury", cond: "NEW", price: 500000, ko: { title: "시계" } }, "ip");
+    await addPhoto("SHOP_ITEM", sLux.item.id);
+    expect((await svc.content.getContent(seller1, "SHOP_ITEM", sLux.item.id)).missing).toEqual([{ key: "authCertified", label: "명품 정품 감정 확인", operatorOnly: true }]);
+    expect((await svc.content.transitionContent(seller1, "SHOP_ITEM", sLux.item.id, "submit", undefined, "ip")).status).toBe("pending");
+    expect(await code(svc.content.transitionContent(admin, "SHOP_ITEM", sLux.item.id, "approve", undefined, "ip"))).toBe("CONTENT_INCOMPLETE");
     const lux = await svc.content.createContent(admin, "SHOP_ITEM", { cat: "luxury", cond: "NEW", price: 990000, ko: { title: "가방" } }, "ip");
     expect(lux.item).toMatchObject({ sellerType: "PLATFORM", sellerId: null, official: true });
     await addPhoto("SHOP_ITEM", lux.item.id);

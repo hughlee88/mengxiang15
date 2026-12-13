@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { getInquiry } from "@/server/inquiries/service";
 import type { createOrder } from "@/server/commerce/orders";
+import type { lookupCustomers } from "@/server/commerce/customer-lookup";
 import { api } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import { INQ_KIND_KO } from "./labels";
@@ -12,6 +13,7 @@ import { parseWon, won } from "./OrderLabels";
 
 type Inquiry = Awaited<ReturnType<typeof getInquiry>>;
 type Created = Awaited<ReturnType<typeof createOrder>>;
+type Customer = Awaited<ReturnType<typeof lookupCustomers>>["items"][number];
 interface Item {
   id: string;
   titleKo: string | null;
@@ -45,7 +47,11 @@ export function OrderCreate() {
   const [unitPrice, setUnitPrice] = useState("");
   const [priceNote, setPriceNote] = useState("");
   const [serviceDate, setServiceDate] = useState("");
-  const [userId, setUserId] = useState("");
+  /** chosen customer account (optional) — found by WeChat ID / name, never typed as an internal id */
+  const [customer, setCustomer] = useState<Customer | null>(null);
+  const [custQ, setCustQ] = useState("");
+  const [custHits, setCustHits] = useState<Customer[] | null>(null);
+  const [custErr, setCustErr] = useState<unknown>(null);
   const [storeId, setStoreId] = useState("");
   const [stores, setStores] = useState<StoreOpt[]>([]);
   const [memo, setMemo] = useState("");
@@ -123,7 +129,7 @@ export function OrderCreate() {
     if (price !== null && price !== item?.price) body.unitPrice = price;
     if (priceDiffers) body.priceNote = priceNote.trim();
     if (kind === "TRAVEL" && serviceDate) body.serviceDate = serviceDate;
-    if (!inquiryId && userId.trim()) body.userId = userId.trim();
+    if (!inquiryId && customer) body.userId = customer.id;
     if (!inquiryId && storeId) body.storeId = storeId;
     if (memo.trim()) body.memo = memo.trim();
     setBusy(true);
@@ -135,6 +141,19 @@ export function OrderCreate() {
       setBusy(false);
     }
   }
+
+  async function findCustomer() {
+    setCustErr(null);
+    setCustHits(null);
+    const q = custQ.trim();
+    if (q.length < 2) return setCustErr(new Error("위챗 ID 또는 이름을 2자 이상 입력하세요."));
+    try {
+      setCustHits((await api<{ items: Customer[] }>(`/api/admin/customers/lookup?q=${encodeURIComponent(q)}`)).items);
+    } catch (e2) {
+      setCustErr(e2);
+    }
+  }
+  const custLabel = (c: Customer) => [c.nickname || c.name || "(이름 없음)", c.wechatId ? `위챗 ${c.wechatId}` : ""].filter(Boolean).join(" · ") + (c.active ? "" : " (사용 중지)");
 
   if (inquiryId === undefined) return <p className="fine" role="status">불러오는 중…</p>;
   const fromInq = !!inquiryId;
@@ -208,10 +227,45 @@ export function OrderCreate() {
           )}
           {!fromInq && (
             <div className="two">
-              <label>
-                고객 계정 ID (선택)
-                <input value={userId} onChange={(e) => setUserId(e.target.value)} maxLength={40} placeholder="회원 고객이면 입력" />
-              </label>
+              <div>
+                {customer ? (
+                  <>
+                    <span className="lbl">고객 (선택)</span>
+                    <div className="acts-row">
+                      <b>{custLabel(customer)}</b>
+                      <button type="button" className="mini" onClick={() => setCustomer(null)}>고객 빼기</button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <label htmlFor="oc-cust">
+                      고객 (선택 · 회원 고객이면 위챗 ID 또는 이름으로 찾기)
+                      <input
+                        id="oc-cust" value={custQ} maxLength={60} placeholder="예: wxid 또는 닉네임"
+                        onChange={(e) => setCustQ(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            findCustomer();
+                          }
+                        }}
+                      />
+                    </label>
+                    <button type="button" className="mini" style={{ marginTop: 6 }} onClick={findCustomer}>찾기</button>
+                    <ErrorBox error={custErr} />
+                    {custHits && custHits.length === 0 && <p className="fine">맞는 회원 고객이 없습니다. 비워 두어도 주문을 만들 수 있습니다.</p>}
+                    {custHits && custHits.length > 0 && (
+                      <ul className="hist" aria-label="찾은 고객">
+                        {custHits.map((c) => (
+                          <li key={c.id}>
+                            <button type="button" className="mini" onClick={() => { setCustomer(c); setCustHits(null); }}>선택</button> {custLabel(c)}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </>
+                )}
+              </div>
               <label>
                 귀속 매장 (선택)
                 <select value={storeId} onChange={(e) => setStoreId(e.target.value)}>

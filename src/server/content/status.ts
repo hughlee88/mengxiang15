@@ -2,7 +2,7 @@
  * Content status machine (shop items / tours / travel products / partner pages): draft → pending → approved → hidden.
  * `approved` is the published state (same word as listings). Pure — ownership is checked by the caller.
  *
- *  submit   draft                     → pending   owner / ADMIN
+ *  submit   draft                     → pending   owner / ADMIN — requirements checked, except operator-only ones
  *  withdraw pending|approved|hidden   → draft     owner / ADMIN
  *  approve  draft|pending             → approved  ADMIN only (ADMIN's own content is published directly) — requirements checked
  *  reject   pending                   → draft     ADMIN, reason required
@@ -23,11 +23,13 @@ interface Rule {
   /** true → content:approve (ADMIN); false → owner or ADMIN */
   adminOnly: boolean;
   requiresChecks?: boolean;
+  /** submit: every requirement except operator-only ones (e.g. 명품 정품 감정 확인 — only ADMIN can tick it) */
+  requiresSupplierChecks?: boolean;
   requiresReason?: boolean;
 }
 
 export const CONTENT_TRANSITIONS: Record<ContentAction, Rule> = {
-  submit: { from: ["draft"], to: "pending", adminOnly: false },
+  submit: { from: ["draft"], to: "pending", adminOnly: false, requiresSupplierChecks: true },
   withdraw: { from: ["pending", "approved", "hidden"], to: "draft", adminOnly: false },
   approve: { from: ["draft", "pending"], to: "approved", adminOnly: true, requiresChecks: true },
   reject: { from: ["pending"], to: "draft", adminOnly: true, requiresReason: true },
@@ -38,7 +40,12 @@ export const CONTENT_TRANSITIONS: Record<ContentAction, Rule> = {
 export interface MissingReq {
   key: string;
   label: string;
+  /** only the operator can fill it (ADMIN-only field): does not block the supplier's 승인 요청 */
+  operatorOnly?: boolean;
 }
+
+/** requirements the supplier must fill before 승인 요청 (operator-only ones are left to the operator) */
+export const supplierMissing = (missing: readonly MissingReq[]) => missing.filter((m) => !m.operatorOnly);
 
 export function planContentTransition(role: Role, action: ContentAction, from: string, ctx: { missing: MissingReq[]; reason?: string | null }): ContentStatus {
   const rule = CONTENT_TRANSITIONS[action];
@@ -47,6 +54,10 @@ export function planContentTransition(role: Role, action: ContentAction, from: s
   if (!rule.from.includes(from as ContentStatus))
     throw new ApiError(409, "INVALID_TRANSITION", `현재 상태(${from})에서는 이 동작(${action})을 할 수 없습니다.`, { from, action });
   if (rule.requiresReason && !ctx.reason?.trim()) throw new ApiError(400, "REASON_REQUIRED", "반려 사유를 입력하세요.");
+  if (rule.requiresSupplierChecks) {
+    const miss = supplierMissing(ctx.missing);
+    if (miss.length) throw new ApiError(422, "SUBMIT_INCOMPLETE", "승인 요청 전에 채워야 할 항목: " + miss.map((m) => m.label).join(", "), { missing: miss });
+  }
   if (rule.requiresChecks && ctx.missing.length)
     throw new ApiError(422, "CONTENT_INCOMPLETE", "공개 불가 · 미입력 항목: " + ctx.missing.map((m) => m.label).join(", "), { missing: ctx.missing });
   return rule.to;
@@ -82,7 +93,7 @@ export function missingForApproval(x: ApprovalInput): MissingReq[] {
       if (x.photoCount < 1) miss.push({ key: "media.photo", label: "상품 사진" });
       if (x.cond === "USED" && isBlank(x.ko?.extra.defect)) miss.push({ key: "ko.extra.defect", label: "하자 설명(중고 필수)" });
       // demo: 名品 — 正品鉴定证书 is issued by the platform before the item can be sold
-      if (x.cat === "luxury" && !x.authCertified) miss.push({ key: "authCertified", label: "명품 정품 감정 확인" });
+      if (x.cat === "luxury" && !x.authCertified) miss.push({ key: "authCertified", label: "명품 정품 감정 확인", operatorOnly: true });
       break;
     case "TOUR":
       if (x.photoCount < 1) miss.push({ key: "media.photo", label: "관광지 사진" });

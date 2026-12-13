@@ -25,11 +25,26 @@ export function supplierOf(actor: Actor): { sellerType: "SELLER" | "AGENCY"; sel
   return null;
 }
 
+/** footnote of 내 정산, per role, in plain words (no field names) */
+export function ownNote(role: string, today: string): string {
+  switch (role) {
+    case "ADVERTISER":
+      return `광고비는 달마다 청구됩니다. 광고비는 부가세 별도 금액이며, 운영자가 입금을 확인하면 '입금 완료'로 바뀝니다. 금액은 원 단위입니다. 조회 기준 ${today}.`;
+    case "AGENCY":
+      return `여행 상품은 여행사가 고객 대금을 직접 받고, 플랫폼 수수료는 '예약 실적·수수료'에서 확인·납부합니다. 아래 주문 목록이 있다면 그 전에 플랫폼이 고객 대금을 받은 주문으로, 이용일이 지난 뒤 그달 정산에 들어가고 이미 결산한 달이면 다음 달로 넘어갑니다. 금액은 원 단위입니다. 조회 기준 ${today}.`;
+    default:
+      return `주문 목록은 결제일 기준입니다. 정산 월은 고객이 상품을 받은 달(받은 뒤 환불하면 환불한 달)이고, 그달 결산이 이미 끝났으면 다음 달로 넘어갑니다. 결제됐지만 아직 고객이 받지 않은 주문은 정산 월이 비어 있습니다. 금액은 원 단위입니다. 조회 기준 ${today}.`;
+  }
+}
+
+/** fee rows worth showing to a supplier: a 0원 row (e.g. QR매장 0%, or a share with no store that stays with the platform at 0원) is left out */
+const shownDeduction = (d: { amount: number; vatAmount: number }) => d.amount !== 0 || d.vatAmount !== 0;
+
 export async function supplierOwnSettlement(db: Db, actor: Actor, q: unknown, now = new Date()) {
   if (!can(actor.role, "commerce:settlement_own")) throw forbidden();
   const p = parsePeriod(ownQuery.parse(q), now);
   const months = { gte: kstMonthOf(p.start), lte: kstMonthOf(new Date(p.end.getTime() - 1)) };
-  const note = `금액은 원 단위 정수입니다. 정산 월 = 이행 완료(쇼핑: 고객 수령 / 여행: 이용 완료) 시각의 한국 시간 월(이행 후 환불은 환불 시각의 월), 이미 결산한 달이면 다음 달. 결제됐지만 이행 전인 주문은 정산 전(settleMonth 없음)이며, 주문 목록은 결제일 기준입니다. 조회 기준 ${kstDateOf(now)}.`;
+  const note = ownNote(actor.role, kstDateOf(now));
 
   if (actor.role === "ADVERTISER") {
     if (!actor.partnerId) throw forbidden();
@@ -72,7 +87,7 @@ export async function supplierOwnSettlement(db: Db, actor: Actor, q: unknown, no
       refundAmount: moneyToApi(o.refundAmount),
       retainedAmount: moneyToApi(retainedOf(o)),
       settleMonth: o.settleMonth,
-      deductions: lines.filter((l) => !l.isSupplierRemainder).map((l) => ({ partyName: l.partyName, amount: moneyToApi(l.amount), vatAmount: moneyToApi(l.vatAmount) })),
+      deductions: lines.filter((l) => !l.isSupplierRemainder).map((l) => ({ partyName: l.partyName, amount: moneyToApi(l.amount), vatAmount: moneyToApi(l.vatAmount) })).filter(shownDeduction),
       supplierNet: moneyToApi(lines.filter((l) => l.isSupplierRemainder).reduce((a, l) => a + l.amount, BigInt(0))),
       refunds: o.refunds.map((r) => ({ amount: moneyToApi(r.amount), refundedAt: iso(r.refundedAt), ruleCode: r.ruleCode })),
     };
@@ -89,7 +104,7 @@ export async function supplierOwnSettlement(db: Db, actor: Actor, q: unknown, no
     orders: items,
     statements: statements.map((s) => ({
       month: s.month, seq: s.seq, gross: moneyToApi(s.grossAmount), refunds: moneyToApi(s.refundAmount),
-      deductions: Object.values((s.deductions ?? {}) as Record<string, { nameKo: string; amount: number; vatAmount: number }>).map((d) => ({ partyName: d.nameKo, amount: d.amount, vatAmount: d.vatAmount })),
+      deductions: Object.values((s.deductions ?? {}) as Record<string, { nameKo: string; amount: number; vatAmount: number }>).map((d) => ({ partyName: d.nameKo, amount: d.amount, vatAmount: d.vatAmount })).filter(shownDeduction),
       deductionTotal: moneyToApi(s.deductionTotal), net: moneyToApi(s.netAmount), carryIn: moneyToApi(s.carryIn), payable: moneyToApi(s.payableAmount), orderCount: s.orderCount, status: s.status,
       payout: s.payout ? { status: s.payout.status, dueDate: s.payout.dueDate.toISOString().slice(0, 10), paidAt: iso(s.payout.paidAt) } : null,
     })),

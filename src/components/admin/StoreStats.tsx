@@ -122,9 +122,10 @@ export function StatsCards({ s }: { s: StoreStatsFull }) {
   );
 }
 
-/** period picker + numbers from `url?from&to` */
-export function StatsPanel({ url }: { url: string }) {
-  const [p, setP] = useState<Period>(() => periodFor("this"));
+/** period picker + numbers from `url?from&to` (`period` given: the page's shared picker is used instead) */
+export function StatsPanel({ url, period }: { url: string; period?: Period }) {
+  const [own, setP] = useState<Period>(() => periodFor("this"));
+  const p = period ?? own;
   const [s, setS] = useState<StoreStatsFull | null>(null);
   const [err, setErr] = useState<unknown>(null);
   useEffect(() => {
@@ -143,8 +144,8 @@ export function StatsPanel({ url }: { url: string }) {
   }, [url, p]);
   return (
     <>
-      <PeriodPicker value={p} onChange={setP} />
-      <p className="fine" style={{ margin: "0 0 8px" }}>{p.from} ~ {p.to}</p>
+      {!period && <PeriodPicker value={p} onChange={setP} />}
+      {!period && <p className="fine" style={{ margin: "0 0 8px" }}>{p.from} ~ {p.to}</p>}
       <ErrorBox error={err} />
       {s ? <StatsCards s={s} /> : !err && <p className="fine" role="status">불러오는 중…</p>}
     </>

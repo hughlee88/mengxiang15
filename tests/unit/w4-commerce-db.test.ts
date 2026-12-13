@@ -360,6 +360,23 @@ d("W4 commerce (DB)", () => {
     expect(await code(OWN.supplierOwnSettlement(db, customer, {}))).toBe("FORBIDDEN");
   });
 
+  it("주문 만들기 고객 찾기: ADMIN finds CUSTOMER accounts by WeChat ID / nickname (PII-logged); suppliers forbidden; own view has no notes with field names", async () => {
+    const { lookupCustomers } = await import("@/server/commerce/customer-lookup");
+    const before = await db.piiAccessLog.count({ where: { purpose: "admin.orders.customer_lookup" } });
+    const r = await lookupCustomers(db, admin, { q: "DEMO_WECHAT_01" }, "ip");
+    expect(r.items[0]).toMatchObject({ id: customer.id, wechatId: "demo_wechat_01", active: true });
+    expect(r.items.every((x) => x.id !== admin.id)).toBe(true); // customers only
+    expect((await lookupCustomers(db, admin, { q: "other" }, "ip")).items.map((x) => x.wechatId)).toContain("w4c_other_customer");
+    expect(await db.piiAccessLog.count({ where: { purpose: "admin.orders.customer_lookup" } })).toBeGreaterThan(before);
+    expect(await code(lookupCustomers(db, admin, { q: "a" }, "ip"))).not.toBeNull();
+    expect(await code(lookupCustomers(db, seller1, { q: "demo_wechat_01" }, "ip"))).toBe("FORBIDDEN");
+    for (const a of [seller1, agency, advertiser]) {
+      const own = await OWN.supplierOwnSettlement(db, a, {});
+      expect(own.note).not.toMatch(/settleMonth|이행/);
+      if (own.kind !== "AD") for (const o of own.orders) expect(o.deductions.every((d) => d.amount !== 0 || d.vatAmount !== 0)).toBe(true);
+    }
+  });
+
   it("QR store: ADMIN stats aggregate commerce net of refunds by category; the store dashboard never contains it", async () => {
     const full = (await stats.adminStoreStats(admin, "seed_store_1", { from: "2026-08-01", to: "2026-10-31" }, db)) as import("@/server/rbac/serializers").StoreStatsFull;
     // store-attributed, by PAYMENT date (sales statistics, unlike the fulfilment-month settlement): order A (120,000 −

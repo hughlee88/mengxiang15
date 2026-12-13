@@ -40,14 +40,17 @@ export function CommerceOwn() {
   }, [p]);
   return (
     <>
-      <h1 style={{ fontSize: 20, margin: "0 0 6px" }}>내 정산 {me.role === "ADVERTISER" ? "(광고비)" : me.role === "AGENCY" ? "(여행 상품)" : "(쇼핑 상품)"}</h1>
+      <h1 style={{ fontSize: 20, margin: "0 0 6px" }}>{me.role === "ADVERTISER" ? "광고비 청구·입금" : `내 정산 ${me.role === "AGENCY" ? "(여행 상품)" : "(쇼핑 상품)"}`}</h1>
       <PeriodPicker value={p} onChange={setP} />
       <p className="fine" style={{ margin: "0 0 8px" }}>{p.from} ~ {p.to}</p>
       <ErrorBox error={err} />
       {res && "travelCommission" in res && res.travelCommission && (
         <section className="asec" aria-labelledby="own-travel">
           <h2 id="own-travel">여행사 직접 수납 예약 · 플랫폼 수수료</h2>
-          <p className="fine" style={{ marginTop: 0 }}>2026-12-09부터 여행 상품은 여행사가 고객 대금을 직접 받고, 플랫폼 수수료를 이용일 다음 날(취소된 예약은 취소일 다음 날)까지 납부합니다. 아래 주문 목록은 그 전에 플랫폼이 받은 주문입니다.</p>
+          <p className="fine" style={{ marginTop: 0 }}>
+            2026-12-09부터 여행 상품은 여행사가 고객 대금을 직접 받고, 플랫폼 수수료를 이용일 다음 날(취소된 예약은 취소일 다음 날)까지 납부합니다.
+            {hasLegacy(res) ? " 아래 주문 목록은 그 전에 플랫폼이 고객 대금을 받은 주문입니다." : ""}
+          </p>
           <div className="cards" style={{ marginBottom: 8 }}>
             <div className="card"><span className="fine">예약 {res.travelCommission.count}건 · 확정 수수료 합계</span><b className="cm-num">{won(res.travelCommission.commissionDue)}</b></div>
             <div className="card"><span className="fine">미납</span><b className="cm-num">{won(res.travelCommission.unpaid)}</b></div>
@@ -57,11 +60,14 @@ export function CommerceOwn() {
           <a className="mini pri" href={res.travelCommission.link}>예약 실적·수수료 보기 →</a>
         </section>
       )}
-      {!res ? !err && <p className="fine" role="status">불러오는 중…</p> : res.kind === "AD" ? <AdView r={res as AdRes} /> : <SupplierView r={res as SupplierRes} />}
+      {!res ? !err && <p className="fine" role="status">불러오는 중…</p> : res.kind === "AD" ? <AdView r={res as AdRes} /> : res.kind === "AGENCY" && !hasLegacy(res) ? null : <SupplierView r={res as SupplierRes} />}
       {res && <p className="note">{res.note}</p>}
     </>
   );
 }
+
+/** AGENCY: platform-collected travel orders from before 2026-12-09 (shown only when there is any in the period) */
+const hasLegacy = (r: Res) => r.kind !== "AD" && ((r as SupplierRes).orders.length > 0 || (r as SupplierRes).statements.length > 0);
 
 function AdView({ r }: { r: AdRes }) {
   return (
@@ -160,7 +166,7 @@ function SupplierView({ r }: { r: SupplierRes }) {
                     <td className="nw"><span className={`bd ${ORDER_STATUS_BD[o.status] ?? ""}`}>{ORDER_STATUS_KO[o.status] ?? o.status}</span></td>
                     <td className="fine">{o.deductions.map((d) => <div key={d.partyName}>{d.partyName} {won(d.amount)}{d.vatAmount ? ` + 부가세 ${won(d.vatAmount)}` : ""}</div>)}</td>
                     <td className="money nw"><b>{won(o.supplierNet)}</b></td>
-                    <td className="nw">{o.settleMonth ?? <span className="fine">{o.status === "PAID" ? "이행 후 정해짐" : "—"}</span>}</td>
+                    <td className="nw">{o.settleMonth ?? <span className="fine">{o.status === "PAID" ? (o.kind === "TRAVEL" ? "이용 후 정해짐" : "고객 수령 후 정해짐") : "—"}</span>}</td>
                   </tr>
                 ))}
               </tbody>

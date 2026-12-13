@@ -1,12 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import { BOOKING_STATUS_BD, BOOKING_STATUS_KO } from "./labels";
+import { won } from "./OrderLabels";
 import type { BookingView } from "@/server/travel/bookings";
+import type { previewBookingCommission } from "@/server/travel/preview";
+
+type Preview = Awaited<ReturnType<typeof previewBookingCommission>>;
 
 const todayKst = () => new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10);
 
@@ -32,6 +36,27 @@ export function TravelBookingPanel({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
   const router = useRouter();
+  const [preview, setPreview] = useState<{ key: string; p: Preview | null; err: unknown } | null>(null);
+  const cleanAmount = amount.replace(/[,\s원]/g, "");
+  const peopleN = Number(people);
+  const previewKey = /^\d{1,15}$/.test(cleanAmount) && Number(cleanAmount) > 0 && Number.isInteger(peopleN) && peopleN >= 1 && peopleN <= 500 ? `${cleanAmount}|${peopleN}` : "";
+  // 플랫폼 수수료 미리 보기 (server: the product's current fee split + VAT setting — nothing is saved)
+  useEffect(() => {
+    if (booking || !canRecord || closed || !previewKey) return;
+    let live = true;
+    const h = setTimeout(() => {
+      const [a, n] = previewKey.split("|");
+      api<Preview>("/api/travel-bookings/preview", { method: "POST", json: { inquiryId, people: Number(n), amount: a } }).then(
+        (p) => live && setPreview({ key: previewKey, p, err: null }),
+        (e) => live && setPreview({ key: previewKey, p: null, err: e }),
+      );
+    }, 400);
+    return () => {
+      live = false;
+      clearTimeout(h);
+    };
+  }, [booking, canRecord, closed, inquiryId, previewKey]);
+  const shown = preview && preview.key === previewKey ? preview : null;
 
   if (booking) {
     return (
@@ -96,6 +121,25 @@ export function TravelBookingPanel({
             메모 (선택)
             <input value={memo} onChange={(e) => setMemo(e.target.value)} maxLength={1000} placeholder="예: 픽업 호텔, 차량" />
           </label>
+          <div className="note" role="status" aria-live="polite" style={{ marginTop: 8 }}>
+            <b>플랫폼 수수료 (예상)</b>{" "}
+            {!previewKey ? (
+              <span className="fine">받은 금액을 입력하면 표시됩니다.</span>
+            ) : !shown ? (
+              <span className="fine">계산 중…</span>
+            ) : shown.p ? (
+              <>
+                <b className="money">{won(shown.p.due)}</b>{" "}
+                <span className="fine">
+                  = 수수료 {won(shown.p.commission)}
+                  {shown.p.lines.length === 1 && shown.p.lines[0]!.mode === "PCT" && shown.p.lines[0]!.valueBp !== null ? ` (${shown.p.lines[0]!.valueBp / 100}%)` : ""} + 부가세 {won(shown.p.vat)} · 여행사 몫 {won(shown.p.agencyNet)}
+                </span>
+                <div className="fine">이용 완료 기준 금액입니다. 취소·노쇼가 되면 취소 규정에 따라 다시 계산됩니다.</div>
+              </>
+            ) : (
+              <ErrorBox error={shown.err} />
+            )}
+          </div>
           <ErrorBox error={err} />
           <button className="mini pri" type="submit" style={{ marginTop: 8 }} disabled={busy || !amount.trim()}>예약 확정 저장</button>
         </form>

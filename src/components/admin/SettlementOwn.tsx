@@ -24,8 +24,10 @@ const OWN_BD: Record<OwnStatus, string> = { ESTIMATED: "draft", PAYABLE: "pendin
  * 내 정산 (STORE / BROKER / INTERPRETER): own real-estate fee shares only, from the role's own API (account from the
  * session). Store: no inquiry links, no fee detail (the API does not send them).
  */
-export function SettlementOwn({ url, title, intro }: { url: string; title?: string; intro?: string }) {
-  const [p, setP] = useState<Period>(() => periodFor("this"));
+export function SettlementOwn({ url, title, intro, period }: { url: string; title?: string; intro?: string; period?: Period }) {
+  const [own, setP] = useState<Period>(() => periodFor("this"));
+  /** `period` given: the page has one shared period picker (내 매장) */
+  const p = period ?? own;
   const [d, setD] = useState<Own | null>(null);
   const [err, setErr] = useState<unknown>(null);
   useEffect(() => {
@@ -47,7 +49,7 @@ export function SettlementOwn({ url, title, intro }: { url: string; title?: stri
     <section className="asec" aria-labelledby="own-h">
       <h2 id="own-h">{title ?? "내 정산"}</h2>
       {intro && <p className="fine" style={{ marginTop: 0 }}>{intro}</p>}
-      <PeriodPicker value={p} onChange={setP} />
+      {!period && <PeriodPicker value={p} onChange={setP} />}
       <ErrorBox error={err} />
       {d && <OwnTable d={d} />}
     </section>

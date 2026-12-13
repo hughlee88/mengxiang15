@@ -124,7 +124,8 @@ export function FeeSplitPanel({ url, canWrite }: { url: string; canWrite: boolea
                   <caption className="sr-only">현재 수수료 배분 (버전 {cur.version})</caption>
                   <thead><tr><th scope="col">당사자</th><th scope="col">방식</th><th scope="col">값</th>{canWrite && <th scope="col">대상 계정</th>}</tr></thead>
                   <tbody>
-                    {cur.rows.map((r, i) => (
+                    {/* suppliers (read-only) do not see 0 rows such as QR매장 0% */}
+                    {cur.rows.filter((r) => canWrite || (r.mode === "PCT" ? !!r.valueBp : !!r.amountWon)).map((r, i) => (
                       <tr key={i}>
                         <td>{r.partyNameKo ?? r.partyCode}</td>
                         <td>{r.mode === "PCT" ? "매출 대비 %" : "정액(원)"}</td>
