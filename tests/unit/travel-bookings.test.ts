@@ -9,7 +9,7 @@
 import { describe, expect, it } from "vitest";
 import type { CommerceSnapshot } from "@/server/commerce/split";
 import {
-  addDaysYmd, bookingQty, cancellationRefund, commissionDueDate, commissionState, computeBookingCommission, daysBetween, kstYmd, policyLines, refundTierFor, resultNeeded,
+  addDaysYmd, bookingQty, cancellationRefund, commissionDueDate, commissionPayment, commissionState, computeBookingCommission, daysBetween, kstYmd, policyLines, refundTierFor, resultNeeded,
   type TravelPolicy,
 } from "@/server/travel/policy";
 import { parseSettingValue } from "@/server/settings";
@@ -144,17 +144,26 @@ describe("due date and commission state", () => {
     expect(daysBetween("2026-12-31", "2027-01-03")).toBe(3);
   });
   it("overdue only strictly after the due date; nothing owed → NONE; paid wins", () => {
-    expect(commissionState({ status: "COMPLETED", due: n(100), paid: false, dueDate: "2026-12-21", today: "2026-12-21" })).toBe("UNPAID");
-    expect(commissionState({ status: "COMPLETED", due: n(100), paid: false, dueDate: "2026-12-21", today: "2026-12-22" })).toBe("OVERDUE");
-    expect(commissionState({ status: "NO_SHOW", due: n(100), paid: false, dueDate: "2026-12-21", today: "2026-12-22" })).toBe("OVERDUE");
-    expect(commissionState({ status: "CANCELLED", due: n(100), paid: false, dueDate: "2026-12-21", today: "2026-12-22" })).toBe("OVERDUE");
-    expect(commissionState({ status: "COMPLETED", due: n(0), paid: false, dueDate: "2026-12-21", today: "2027-01-22" })).toBe("NONE");
-    expect(commissionState({ status: "COMPLETED", due: n(100), paid: true, dueDate: "2026-12-21", today: "2027-01-22" })).toBe("PAID");
+    expect(commissionState({ status: "COMPLETED", due: n(100), paid: n(0), dueDate: "2026-12-21", today: "2026-12-21" })).toBe("UNPAID");
+    expect(commissionState({ status: "COMPLETED", due: n(100), paid: n(0), dueDate: "2026-12-21", today: "2026-12-22" })).toBe("OVERDUE");
+    expect(commissionState({ status: "NO_SHOW", due: n(100), paid: n(0), dueDate: "2026-12-21", today: "2026-12-22" })).toBe("OVERDUE");
+    expect(commissionState({ status: "CANCELLED", due: n(100), paid: n(0), dueDate: "2026-12-21", today: "2026-12-22" })).toBe("OVERDUE");
+    expect(commissionState({ status: "COMPLETED", due: n(0), paid: n(0), dueDate: "2026-12-21", today: "2027-01-22" })).toBe("NONE");
+    expect(commissionState({ status: "COMPLETED", due: n(100), paid: n(100), dueDate: "2026-12-21", today: "2027-01-22" })).toBe("PAID");
+  });
+  it("2026-12-13 partial payments: 미납 / 일부 입금 / 완납; a partly paid final commission stays unpaid / overdue", () => {
+    expect(commissionPayment(n(100), n(0))).toBe("UNPAID");
+    expect(commissionPayment(n(100), n(40))).toBe("PARTIAL");
+    expect(commissionPayment(n(100), n(100))).toBe("PAID");
+    expect(commissionPayment(n(0), n(0))).toBe("NONE");
+    expect(commissionState({ status: "COMPLETED", due: n(100), paid: n(40), dueDate: "2026-12-21", today: "2026-12-21" })).toBe("UNPAID");
+    expect(commissionState({ status: "COMPLETED", due: n(100), paid: n(99), dueDate: "2026-12-21", today: "2026-12-22" })).toBe("OVERDUE");
+    expect(commissionState({ status: "CONFIRMED", due: n(100), paid: n(40), dueDate: "2026-12-21", today: "2027-03-01" })).toBe("PROVISIONAL");
   });
   it("a CONFIRMED booking's commission is provisional — never overdue (2026-12-10); 결과 입력 필요 from service date + 1", () => {
-    expect(commissionState({ status: "CONFIRMED", due: n(100), paid: false, dueDate: "2026-12-21", today: "2026-12-20" })).toBe("PROVISIONAL");
-    expect(commissionState({ status: "CONFIRMED", due: n(100), paid: false, dueDate: "2026-12-21", today: "2027-03-01" })).toBe("PROVISIONAL");
-    expect(commissionState({ status: "CONFIRMED", due: n(0), paid: false, dueDate: "2026-12-21", today: "2027-03-01" })).toBe("NONE");
+    expect(commissionState({ status: "CONFIRMED", due: n(100), paid: n(0), dueDate: "2026-12-21", today: "2026-12-20" })).toBe("PROVISIONAL");
+    expect(commissionState({ status: "CONFIRMED", due: n(100), paid: n(0), dueDate: "2026-12-21", today: "2027-03-01" })).toBe("PROVISIONAL");
+    expect(commissionState({ status: "CONFIRMED", due: n(0), paid: n(0), dueDate: "2026-12-21", today: "2027-03-01" })).toBe("NONE");
     expect(resultNeeded({ status: "CONFIRMED", serviceDate: "2026-12-20", today: "2026-12-20" })).toBe(false);
     expect(resultNeeded({ status: "CONFIRMED", serviceDate: "2026-12-20", today: "2026-12-21" })).toBe(true);
     for (const status of ["COMPLETED", "NO_SHOW", "CANCELLED"] as const) expect(resultNeeded({ status, serviceDate: "2026-12-20", today: "2027-01-01" })).toBe(false);

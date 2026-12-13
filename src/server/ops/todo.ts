@@ -7,7 +7,8 @@
  *  - contractsToConfirm: broker contract submissions still SUBMITTED (operator confirm / reject).
  *  - adFeeUnpaid: confirmed live ad-fee contracts not fully paid (settlement/ad-fee.ts listAdFees awaiting + partial),
  *    remaining = ad fee + VAT − paid (serializeAdFeePayment).
- *  - travelCommission: final bookings with unpaid commission (travel/bookings.ts listBookings commission=unpaid / overdue).
+ *  - travelCommission: final bookings whose commission is not fully paid (미납 + 일부 입금, travel/bookings.ts
+ *    commissionFilters unpaid / overdue, same as the travel-bookings tabs); unpaidAmount = Σ (commission − paid so far).
  *  - payouts: PENDING payouts of real-estate closings (/admin/settlement); PENDING commerce payouts (seller statements and
  *    other payees) + CONFIRMED 상품 공급자 statements (/admin/commerce).
  *  - flags.stats: the 통계 feature flag (the menu hides 통계 while it is off).
@@ -21,7 +22,7 @@ import { isFeatureEnabled } from "../flags";
 import { overdueWhere, reminderCutoff } from "../notify/service";
 import type { Actor } from "../rbac/ownership";
 import { adFeePaymentInclude, serializeAdFeePayment } from "../settlement/ad-fee";
-import { FINAL_STATUSES } from "../travel/bookings";
+import { commissionFilters } from "../travel/bookings";
 import { kstYmd } from "../travel/policy";
 
 export interface OpsTodo {
@@ -42,8 +43,7 @@ const ZERO = BigInt(0);
 export async function opsTodo(actor: Actor, db: Db = getDb(), now = new Date()): Promise<OpsTodo> {
   if (actor.role !== "ADMIN") throw forbidden();
   const { minutes, cutoff } = await reminderCutoff(db, now);
-  const today = new Date(kstYmd(now) + "T00:00:00.000Z");
-  const unpaidCommission = { commissionPaidAt: null, commissionDue: { gt: 0 }, status: { in: [...FINAL_STATUSES] } };
+  const travelTabs = commissionFilters(kstYmd(now));
   const [contentPending, listingPending, overdue, submitted, adFeeRows, travelUnpaid, travelOverdue, estatePay, commercePay, supplierSt, stats] = await Promise.all([
     Promise.all(CONTENT_TYPES.map((t) => delegate(db, t).count({ where: { status: "pending" } }))),
     db.listing.count({ where: { OR: [{ status: "pending" }, { importReview: "REQUIRED", status: { in: ["approved", "hidden"] } }] } }),
@@ -54,8 +54,8 @@ export async function opsTodo(actor: Actor, db: Db = getDb(), now = new Date()):
       where: { status: "CONFIRMED", adFeeAmount: { not: null }, contract: { is: { currentForInquiryId: { not: null } } }, adFeePaidInFullOn: null },
       select: { status: true, adFeeAmount: true, adFeePaidAmount: true, adFeePaidInFullOn: true, contract: adFeePaymentInclude.contract },
     }),
-    db.travelBooking.aggregate({ where: unpaidCommission, _count: { _all: true }, _sum: { commissionDue: true } }),
-    db.travelBooking.count({ where: { ...unpaidCommission, dueDate: { lt: today } } }),
+    db.travelBooking.aggregate({ where: travelTabs.unpaid, _count: { _all: true }, _sum: { commissionDue: true, commissionPaidTotal: true } }),
+    db.travelBooking.count({ where: travelTabs.overdue }),
     db.payout.aggregate({ where: { status: "PENDING", closingId: { not: null } }, _count: { _all: true }, _sum: { total: true } }),
     db.payout.aggregate({ where: { status: "PENDING", commerceClosingId: { not: null } }, _count: { _all: true }, _sum: { total: true } }),
     db.shopSupplierStatement.aggregate({ where: { status: "CONFIRMED" }, _count: { _all: true }, _sum: { payableAmount: true } }),
@@ -68,7 +68,7 @@ export async function opsTodo(actor: Actor, db: Db = getDb(), now = new Date()):
     reminderMinutes: minutes,
     contractsToConfirm: submitted,
     adFeeUnpaid: { count: unpaidAd.length, remaining: unpaidAd.reduce((a, p) => a + p!.remaining, 0) },
-    travelCommission: { unpaid: travelUnpaid._count._all, overdue: travelOverdue, unpaidAmount: moneyToApi(travelUnpaid._sum.commissionDue ?? ZERO) },
+    travelCommission: { unpaid: travelUnpaid._count._all, overdue: travelOverdue, unpaidAmount: moneyToApi((travelUnpaid._sum.commissionDue ?? ZERO) - (travelUnpaid._sum.commissionPaidTotal ?? ZERO)) },
     payouts: {
       estate: { count: estatePay._count._all, amount: moneyToApi(estatePay._sum.total ?? ZERO) },
       commerce: {

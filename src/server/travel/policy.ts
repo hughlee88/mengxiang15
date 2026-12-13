@@ -181,15 +181,25 @@ export function computeBookingCommission(
 export type CommissionState = "NONE" | "PAID" | "PROVISIONAL" | "OVERDUE" | "UNPAID";
 
 /**
- * NONE: nothing owed; PAID: recorded; PROVISIONAL: the booking is still 예약 확정 (CONFIRMED) — the commission is an
- * estimate that becomes due only once the result (이용 완료 / 노쇼 / 취소) is recorded, so it is never overdue (owner
- * decision 2026-12-10); OVERDUE: final booking, unpaid and today (KST) is after the due date; UNPAID otherwise.
+ * NONE: nothing owed; PAID: fully paid (Σ receipts = due); PROVISIONAL: the booking is still 예약 확정 (CONFIRMED) — the
+ * commission is an estimate that becomes due only once the result (이용 완료 / 노쇼 / 취소) is recorded, so it is never
+ * overdue (owner decision 2026-12-10); OVERDUE: final booking, something left to pay and today (KST) is after the due
+ * date; UNPAID otherwise (incl. 일부 입금 — see commissionPayment).
  */
-export function commissionState(x: { status: TravelBookingStatusValue; due: bigint; paid: boolean; dueDate: string; today: string }): CommissionState {
-  if (x.paid) return "PAID";
+export function commissionState(x: { status: TravelBookingStatusValue; due: bigint; paid: bigint; dueDate: string; today: string }): CommissionState {
   if (x.due === ZERO) return "NONE";
+  if (x.paid >= x.due) return "PAID";
   if (x.status === "CONFIRMED") return "PROVISIONAL";
   return x.today > x.dueDate ? "OVERDUE" : "UNPAID";
+}
+
+export type CommissionPayment = "NONE" | "UNPAID" | "PARTIAL" | "PAID";
+
+/** 미납 (nothing received) / 일부 입금 / 완납 of a commission (owner decision 2026-12-13: partial payments); NONE: nothing due */
+export function commissionPayment(due: bigint, paid: bigint): CommissionPayment {
+  if (due === ZERO) return "NONE";
+  if (paid >= due) return "PAID";
+  return paid > ZERO ? "PARTIAL" : "UNPAID";
 }
 
 /** 결과 입력 필요: still 예약 확정 (CONFIRMED) from the day after the service date (KST) */

@@ -7,7 +7,7 @@ import { api, ApiErr } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import { won } from "./OrderLabels";
 import {
-  BOOKING_STATUS_BD, BOOKING_STATUS_KO, COMMISSION_BASIS_KO, COMMISSION_METHOD_KO, COMMISSION_STATE_BD, COMMISSION_STATE_KO, ROLE_KO, fmtDateTime,
+  BOOKING_STATUS_BD, BOOKING_STATUS_KO, COMMISSION_BASIS_KO, COMMISSION_METHOD_KO, COMMISSION_PAYMENT_BD, COMMISSION_PAYMENT_KO, ROLE_KO, fmtDateTime,
 } from "./labels";
 import { useMe } from "./StaffShell";
 
@@ -22,13 +22,17 @@ const ACTION_KO: Record<string, string> = {
   "travel_booking.status.no_show": "노쇼",
   "travel_booking.status.cancelled": "취소",
   "travel_booking.status.confirmed": "예약 확정으로 되돌림",
-  "travel_booking.commission.paid": "수수료 수령 기록",
-  "travel_booking.commission.unpaid": "수수료 수령 기록 취소",
+  "travel_booking.commission.paid": "수수료 수령 기록 (이전 방식)",
+  "travel_booking.commission.unpaid": "수수료 수령 기록 취소 (이전 방식)",
+  "travel_booking.commission.received": "수수료 입금 기록",
+  "travel_booking.commission.receipt_voided": "수수료 입금 기록 취소",
 };
 
 /**
  * 예약 실적 상세: amounts, refund policy (frozen), commission breakdown and due date, edit form, status actions
- * (이용 완료 / 노쇼 / 취소), ADMIN: refund override, commission received, corrections with reason; change history.
+ * (이용 완료 / 노쇼 / 취소), ADMIN: refund override, commission receipts (partial payments, owner decision 2026-12-13:
+ * amount defaults to what is left, confirm before saving, a wrong record is cancelled with a reason), corrections with
+ * reason; change history. The agency sees what it paid and what is left.
  */
 export function TravelBookingDetail({ id }: { id: string }) {
   const me = useMe();
@@ -40,7 +44,8 @@ export function TravelBookingDetail({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const [edit, setEdit] = useState<{ serviceDate: string; people: string; amount: string; paymentReceivedOn: string; memo: string; reason: string } | null>(null);
   const [cancel, setCancel] = useState<{ cancelledOn: string; reason: string; override: string; overrideReason: string } | null>(null);
-  const [pay, setPay] = useState<{ paidOn: string; amount: string; method: string; reference: string } | null>(null);
+  const [pay, setPay] = useState<{ receivedOn: string; amount: string; method: string; memo: string } | null>(null);
+  const [voiding, setVoiding] = useState<{ id: string; reason: string } | null>(null);
   const [reason, setReason] = useState("");
 
   const load = useCallback(async () => {
@@ -66,6 +71,7 @@ export function TravelBookingDetail({ id }: { id: string }) {
       setEdit(null);
       setCancel(null);
       setPay(null);
+      setVoiding(null);
       setReason("");
       return true;
     } catch (e) {
@@ -87,7 +93,7 @@ export function TravelBookingDetail({ id }: { id: string }) {
   }
   if (!d) return <div className="empty" role="status">불러오는 중…</div>;
   const c = d.commission;
-  const paidAfter = sup && !!c.paid;
+  const paidAfter = sup && c.paid > 0;
   const status = (to: string, label: string, extra: Record<string, unknown> = {}) =>
     act(label, () => api(`/api/travel-bookings/${id}/status`, { method: "POST", json: { to, ...extra, ...(paidAfter || to === "CONFIRMED" ? { reason: reason.trim() } : {}) } }));
 
@@ -99,11 +105,11 @@ export function TravelBookingDetail({ id }: { id: string }) {
       </p>
       <h1 style={{ fontSize: 20, margin: "0 0 4px" }}>
         <span translate="no">{d.bookingNo}</span> <span className={`bd ${BOOKING_STATUS_BD[d.status] ?? ""}`}>{BOOKING_STATUS_KO[d.status]}</span>{" "}
-        <span className={`bd ${COMMISSION_STATE_BD[c.state] ?? ""}`}>{COMMISSION_STATE_KO[c.state]}</span>
+        {c.state === "PROVISIONAL" ? <span className="bd">수수료 예상 (결과 입력 전)</span> : <span className={`bd ${COMMISSION_PAYMENT_BD[c.payment] ?? ""}`}>수수료 {COMMISSION_PAYMENT_KO[c.payment]}</span>}
+        {c.state === "OVERDUE" && <> <span className="bd miss">기한 지남</span></>}
       </h1>
       <div className="fine">{d.itemTitle || "(제목 없음)"} · {d.agency.name} · 예약 확정 {fmtDateTime(d.confirmedAt)}</div>
-      {d.locked && <p className="msg-ok">수수료 납부가 확인되어 더 이상 고칠 수 없습니다. 정정이 필요하면 운영자에게 요청하세요.</p>}
-      {c.mismatch && <p className="warn" style={{ margin: "8px 0" }}>납부 기록 금액({won(c.paid?.amount)})과 현재 수수료({won(c.due)})가 다릅니다. 차액을 정산하세요.</p>}
+      {d.locked && <p className="msg-ok">수수료 입금이 확인되어 더 이상 고칠 수 없습니다. 정정이 필요하면 운영자에게 요청하세요.</p>}
       {ok && <p className="msg-ok" role="status">{ok}</p>}
       <ErrorBox error={err} />
 
@@ -163,46 +169,106 @@ export function TravelBookingDetail({ id }: { id: string }) {
               {c.state === "OVERDUE" && <span className="bd miss">기한 지남</span>}
               {d.resultNeeded && <span className="bd miss">결과 입력 필요</span>}
             </dd>
-            <dt>납부</dt>
+            <dt>입금</dt>
             <dd>
-              {c.paid ? (
-                <>{c.paid.on} · {won(c.paid.amount)} · {COMMISSION_METHOD_KO[c.paid.method ?? ""] ?? c.paid.method}{c.paid.reference ? ` · ${c.paid.reference}` : ""}</>
+              {c.due ? (
+                <>
+                  <b className="money">{won(c.paid)}</b> · 남은 금액 <b className="money">{won(c.remaining)}</b>
+                  {c.paidInFullOn && <span className="fine"> (완납 {c.paidInFullOn})</span>}
+                </>
               ) : (
-                <span className="fine">{c.due ? "운영자 확인 전" : "납부할 수수료 없음"}</span>
+                <span className="fine">납부할 수수료 없음</span>
               )}
             </dd>
           </dl>
-          {!sup && c.due > 0 && !c.paid && <p className="warn" style={{ margin: "8px 0" }}>{d.bankGuidance}</p>}
-          {d.can.markPaid && !pay && <button className="mini pri" disabled={busy} onClick={() => setPay({ paidOn: todayKst(), amount: String(c.due), method: "TRANSFER", reference: "" })}>수수료 수령 기록</button>}
-          {pay && (
-            <form
-              className="bkform" aria-label="수수료 수령 기록"
-              onSubmit={(e) => {
-                e.preventDefault();
-                act("수수료 수령을 기록했습니다.", () => api(`/api/admin/travel-bookings/${id}/commission-paid`, { method: "POST", json: { paidOn: pay.paidOn, amount: digits(pay.amount), method: pay.method, ...(pay.reference.trim() ? { reference: pay.reference.trim() } : {}) } }));
-              }}
-            >
-              <div className="grid2">
-                <label>수령일<input type="date" required max={todayKst()} value={pay.paidOn} onChange={(e) => setPay({ ...pay, paidOn: e.target.value })} /></label>
-                <label>금액 (전액)<input inputMode="numeric" required value={pay.amount} onChange={(e) => setPay({ ...pay, amount: e.target.value })} /></label>
-                <label>방법<select value={pay.method} onChange={(e) => setPay({ ...pay, method: e.target.value })}>{Object.entries(COMMISSION_METHOD_KO).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-                <label>참조 (입금자명·거래번호)<input value={pay.reference} maxLength={200} onChange={(e) => setPay({ ...pay, reference: e.target.value })} /></label>
-              </div>
-              <div className="acts-row" style={{ marginTop: 8 }}>
-                <button className="mini pri" type="submit" disabled={busy}>저장</button>
-                <button className="mini" type="button" onClick={() => setPay(null)}>닫기</button>
-              </div>
-            </form>
+          {c.receipts.length > 0 && (
+            <div className="tblwrap" style={{ marginTop: 8 }}>
+              <table className="tbl">
+                <caption className="rs-cap">입금 기록 {c.receipts.length}건</caption>
+                <thead>
+                  <tr><th scope="col">입금일</th><th scope="col">입금액</th><th scope="col">방법 · 메모</th>{d.can.voidReceipt && <th scope="col"><span className="sr-only">기록 취소</span></th>}</tr>
+                </thead>
+                <tbody>
+                  {c.receipts.map((r) => (
+                    <tr key={r.id}>
+                      <td className="nw">{r.receivedOn}</td>
+                      <td className="money nw">{won(r.amount)}</td>
+                      <td>{COMMISSION_METHOD_KO[r.method] ?? r.method}{r.memo ? <div className="fine">{r.memo}</div> : null}</td>
+                      {d.can.voidReceipt && (
+                        <td className="nw">
+                          {voiding?.id === r.id ? (
+                            <span className="acts-row">
+                              <label className="sr-only" htmlFor={`void-${r.id}`}>취소 사유</label>
+                              <input id={`void-${r.id}`} value={voiding.reason} maxLength={500} onChange={(e) => setVoiding({ id: r.id, reason: e.target.value })} placeholder="취소 사유 (예: 다른 예약의 입금)" />
+                              <button
+                                className="mini" disabled={busy || voiding.reason.trim().length < 2}
+                                onClick={() => act(`${r.receivedOn} 입금 기록(${won(r.amount)})을 취소했습니다.`, () => api(`/api/admin/travel-bookings/${id}/commission-receipts/void`, { method: "POST", json: { receiptId: r.id, reason: voiding.reason.trim() } }))}
+                              >
+                                취소 확정
+                              </button>
+                              <button className="mini" disabled={busy} onClick={() => setVoiding(null)}>닫기</button>
+                            </span>
+                          ) : (
+                            <button className="mini" disabled={busy} onClick={() => setVoiding({ id: r.id, reason: "" })}>기록 취소</button>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
+          {!sup && c.remaining > 0 && c.state !== "PROVISIONAL" && <p className="warn" style={{ margin: "8px 0" }}>{d.bankGuidance}</p>}
+          {d.can.recordReceipt && !pay && (
+            <button className="mini pri" disabled={busy} onClick={() => setPay({ receivedOn: todayKst(), amount: String(c.remaining), method: "TRANSFER", memo: "" })}>
+              {c.paid > 0 ? "나머지 입금 기록" : "수수료 입금 기록"}
+            </button>
+          )}
+          {pay && (() => {
+            const amt = Number(digits(pay.amount)) || 0;
+            const tooMuch = amt > c.remaining;
+            return (
+              <form
+                className="bkform" aria-label="수수료 입금 기록"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (amt <= 0 || tooMuch) return;
+                  const full = amt === c.remaining;
+                  const q = `${pay.receivedOn} 입금 ${won(amt)}을 기록할까요?\n${full ? "이 입금으로 수수료가 완납됩니다." : `기록 후 남은 금액: ${won(c.remaining - amt)} (일부 입금)`}`;
+                  if (!window.confirm(q)) return;
+                  act(full ? "입금을 기록했습니다. 수수료가 완납되었습니다." : `일부 입금 ${won(amt)}을 기록했습니다. 남은 금액 ${won(c.remaining - amt)}.`, () =>
+                    api(`/api/admin/travel-bookings/${id}/commission-receipts`, { method: "POST", json: { receivedOn: pay.receivedOn, amount: digits(pay.amount), method: pay.method, ...(pay.memo.trim() ? { memo: pay.memo.trim() } : {}) } }),
+                  );
+                }}
+              >
+                <div className="grid2">
+                  <label>입금일 (한국 날짜)<input type="date" required max={todayKst()} value={pay.receivedOn} onChange={(e) => setPay({ ...pay, receivedOn: e.target.value })} /></label>
+                  <label>입금액 (원)<input inputMode="numeric" required value={pay.amount} aria-invalid={tooMuch || undefined} onChange={(e) => setPay({ ...pay, amount: e.target.value })} /></label>
+                  <label>방법<select value={pay.method} onChange={(e) => setPay({ ...pay, method: e.target.value })}>{Object.entries(COMMISSION_METHOD_KO).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+                  <label>메모 (입금자명·거래번호)<input value={pay.memo} maxLength={300} onChange={(e) => setPay({ ...pay, memo: e.target.value })} /></label>
+                </div>
+                {tooMuch ? (
+                  <p className="missing" role="alert">입금액이 남은 금액 {won(c.remaining)}보다 많습니다.</p>
+                ) : (
+                  <p className="fine">나눠서 받은 경우 받을 때마다 기록하세요. 남은 금액은 {won(c.remaining)}입니다.</p>
+                )}
+                <div className="acts-row" style={{ marginTop: 8 }}>
+                  <button className="mini pri" type="submit" disabled={busy || amt <= 0 || tooMuch}>입금 기록</button>
+                  <button className="mini" type="button" onClick={() => setPay(null)}>닫기</button>
+                </div>
+              </form>
+            );
+          })()}
         </section>
       </div>
 
-      {(d.can.edit || d.can.reopen || d.can.unpay) && (
+      {(d.can.edit || d.can.reopen) && (
         <section className="asec" aria-labelledby="b-act">
           <h2 id="b-act">처리</h2>
           {(paidAfter || d.can.reopen) && (
             <label style={{ maxWidth: 520 }}>
-              사유 {paidAfter ? "(납부 후 정정 · 필수)" : "(되돌리기·기록 취소에 필요)"}
+              사유 {paidAfter ? "(입금 후 정정 · 필수)" : "(되돌리기에 필요)"}
               <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} placeholder="예: 여행사 요청으로 인원 정정" />
             </label>
           )}
@@ -218,7 +284,6 @@ export function TravelBookingDetail({ id }: { id: string }) {
             )}
             {d.can.cancel && !cancel && <button className="mini acc" disabled={busy} onClick={() => setCancel({ cancelledOn: todayKst(), reason: "", override: "", overrideReason: "" })}>취소 처리</button>}
             {d.can.reopen && <button className="mini" disabled={busy || reason.trim().length < 2} onClick={() => status("CONFIRMED", "예약 확정으로 되돌렸습니다.")}>예약 확정으로 되돌리기</button>}
-            {d.can.unpay && <button className="mini" disabled={busy || reason.trim().length < 2} onClick={() => act("수수료 수령 기록을 취소했습니다.", () => api(`/api/admin/travel-bookings/${id}/commission-unpaid`, { method: "POST", json: { reason: reason.trim() } }))}>수수료 수령 기록 취소</button>}
           </div>
           {!d.can.complete && d.status === "CONFIRMED" && <p className="fine">이용 완료·노쇼는 이용일({d.serviceDate})부터 처리할 수 있습니다.</p>}
 

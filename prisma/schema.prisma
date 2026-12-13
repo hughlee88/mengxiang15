@@ -2279,75 +2279,111 @@ model TravelProduct {
 ///    + other parties such as the QR store); cancellation / no-show → platform share (policy forfeitPlatformBp) of the
 ///    kept amount + VAT when the platform party type has vatOnFee. Due service date + 1 day (KST); cancellation →
 ///    cancellation date + 1; full refund → nothing due (commission 0)
-///  - once the commission is recorded as paid the agency can no longer change anything; ADMIN corrections need a reason
+///  - commission payments (owner decision 2026-12-13, partial payments like the real-estate ad fee): ADMIN records each
+///    payment as one travel_commission_receipts row; Σ never exceeds commission_due (incl. VAT). 미납 / 일부 입금 / 완납
+///    are derived (commission_paid_total, commission_paid_in_full_on — DB triggers). Once any payment is recorded the
+///    agency can no longer change anything; ADMIN corrections need a reason and can never bring the due below Σ paid
 ///  - money: integer KRW (BigInt); dates: KST calendar dates (@db.Date)
 model TravelBooking {
-  id                   String              @id @default(cuid())
+  id                     String              @id @default(cuid())
   /// TB-00001 (travel_booking_no_seq), immutable
-  bookingNo            String              @unique @default(dbgenerated("('TB-'::text || lpad((nextval('travel_booking_no_seq'::regclass))::text, 5, '0'::text))")) @map("booking_no")
-  inquiryId            String              @unique @map("inquiry_id")
-  travelProductId      String              @map("travel_product_id")
-  agencyId             String              @map("agency_id")
+  bookingNo              String              @unique @default(dbgenerated("('TB-'::text || lpad((nextval('travel_booking_no_seq'::regclass))::text, 5, '0'::text))")) @map("booking_no")
+  inquiryId              String              @unique @map("inquiry_id")
+  travelProductId        String              @map("travel_product_id")
+  agencyId               String              @map("agency_id")
   /// Korean product title at confirmation (staff reports)
-  itemTitle            String              @default("") @map("item_title")
-  status               TravelBookingStatus @default(CONFIRMED)
+  itemTitle              String              @default("") @map("item_title")
+  status                 TravelBookingStatus @default(CONFIRMED)
   /// 실행일 (KST date)
-  serviceDate          DateTime            @map("service_date") @db.Date
-  people               Int
+  serviceDate            DateTime            @map("service_date") @db.Date
+  people                 Int
   /// full trip price received from the customer at confirmation (owner rule: full prepayment), KRW
-  amount               BigInt
+  amount                 BigInt
   /// 입금일 (KST date the agency received the customer's money)
-  paymentReceivedOn    DateTime            @map("payment_received_on") @db.Date
+  paymentReceivedOn      DateTime            @map("payment_received_on") @db.Date
   /// policy in force at confirmation: {tiers: [{minDaysBefore, refundBp}], forfeitPlatformBp, settingId, effectiveFrom}
-  policySnapshot       Json                @map("policy_snapshot")
+  policySnapshot         Json                @map("policy_snapshot")
   /// CANCELLED: refund to the customer (policy, or ADMIN override); otherwise 0
-  refundAmount         BigInt              @default(0) @map("refund_amount")
+  refundAmount           BigInt              @default(0) @map("refund_amount")
   /// what the agency keeps = amount − refundAmount (commission base)
-  keptAmount           BigInt              @map("kept_amount")
+  keptAmount             BigInt              @map("kept_amount")
   /// ADMIN override of the computed refund (reason required, audited); null = policy applied
-  refundOverrideReason String?             @map("refund_override_reason")
-  memo                 String              @default("")
+  refundOverrideReason   String?             @map("refund_override_reason")
+  memo                   String              @default("")
   /// product fee split version + frozen snapshot (CommerceSnapshot) taken at confirmation
-  feeSplitVersionId    String              @map("fee_split_version_id")
-  feeSplitSnapshot     Json                @map("fee_split_snapshot")
+  feeSplitVersionId      String              @map("fee_split_version_id")
+  feeSplitSnapshot       Json                @map("fee_split_snapshot")
   /// commission owed to the platform (0 = nothing due) + per-line breakdown
-  commissionDue        BigInt              @map("commission_due")
-  commissionLines      Json                @map("commission_lines")
+  commissionDue          BigInt              @map("commission_due")
+  commissionLines        Json                @map("commission_lines")
   /// service date + 1; cancellation → cancellation date + 1 (KST)
-  dueDate              DateTime            @map("due_date") @db.Date
-  confirmedAt          DateTime            @default(now()) @map("confirmed_at")
-  confirmedBy          String              @map("confirmed_by")
-  completedAt          DateTime?           @map("completed_at")
-  completedBy          String?             @map("completed_by")
+  dueDate                DateTime            @map("due_date") @db.Date
+  confirmedAt            DateTime            @default(now()) @map("confirmed_at")
+  confirmedBy            String              @map("confirmed_by")
+  completedAt            DateTime?           @map("completed_at")
+  completedBy            String?             @map("completed_by")
   /// KST date of the cancellation (CANCELLED)
-  cancelledOn          DateTime?           @map("cancelled_on") @db.Date
-  cancelledBy          String?             @map("cancelled_by")
-  cancelReason         String?             @map("cancel_reason")
-  noShowAt             DateTime?           @map("no_show_at")
-  /// 수수료 수령 (ADMIN): one full payment record
-  commissionPaidOn     DateTime?           @map("commission_paid_on") @db.Date
-  commissionPaidAmount BigInt?             @map("commission_paid_amount")
-  commissionPaidMethod String?             @map("commission_paid_method")
-  commissionPaidRef    String?             @map("commission_paid_ref")
-  commissionPaidBy     String?             @map("commission_paid_by")
-  commissionPaidAt     DateTime?           @map("commission_paid_at")
+  cancelledOn            DateTime?           @map("cancelled_on") @db.Date
+  cancelledBy            String?             @map("cancelled_by")
+  cancelReason           String?             @map("cancel_reason")
+  noShowAt               DateTime?           @map("no_show_at")
+  /// 수수료 입금 (DERIVED, maintained only by DB triggers from travel_commission_receipts): Σ receipt amounts (≤ commission_due)
+  commissionPaidTotal    BigInt              @default(0) @map("commission_paid_total")
+  /// 수수료 완납일 (DERIVED by DB triggers): latest receipt date once Σ = commission_due (> 0); null = 미납 / 일부 입금
+  commissionPaidInFullOn DateTime?           @map("commission_paid_in_full_on") @db.Date
+  /// LEGACY (single full-payment record before 2026-12-13; carried into travel_commission_receipts by migration
+  /// 20261230110000_travel_commission_receipts): no longer written or read, kept for the record
+  commissionPaidOn       DateTime?           @map("commission_paid_on") @db.Date
+  commissionPaidAmount   BigInt?             @map("commission_paid_amount")
+  commissionPaidMethod   String?             @map("commission_paid_method")
+  commissionPaidRef      String?             @map("commission_paid_ref")
+  commissionPaidBy       String?             @map("commission_paid_by")
+  commissionPaidAt       DateTime?           @map("commission_paid_at")
   /// last KST date an overdue notice was queued (daily job)
-  overdueNotifiedOn    DateTime?           @map("overdue_notified_on") @db.Date
+  overdueNotifiedOn      DateTime?           @map("overdue_notified_on") @db.Date
   /// last KST date a 결과 입력 필요 notice was queued (daily job; CONFIRMED after the service date)
-  resultNotifiedOn     DateTime?           @map("result_notified_on") @db.Date
-  createdAt            DateTime            @default(now()) @map("created_at")
-  updatedAt            DateTime            @updatedAt @map("updated_at")
+  resultNotifiedOn       DateTime?           @map("result_notified_on") @db.Date
+  createdAt              DateTime            @default(now()) @map("created_at")
+  updatedAt              DateTime            @updatedAt @map("updated_at")
 
-  inquiry         Inquiry                @relation(fields: [inquiryId], references: [id], onDelete: Restrict)
-  travelProduct   TravelProduct          @relation(fields: [travelProductId], references: [id], onDelete: Restrict)
-  agency          Agency                 @relation(fields: [agencyId], references: [id], onDelete: Restrict)
-  feeSplitVersion ProductFeeSplitVersion @relation(fields: [feeSplitVersionId], references: [id], onDelete: Restrict)
+  inquiry            Inquiry                   @relation(fields: [inquiryId], references: [id], onDelete: Restrict)
+  travelProduct      TravelProduct             @relation(fields: [travelProductId], references: [id], onDelete: Restrict)
+  agency             Agency                    @relation(fields: [agencyId], references: [id], onDelete: Restrict)
+  feeSplitVersion    ProductFeeSplitVersion    @relation(fields: [feeSplitVersionId], references: [id], onDelete: Restrict)
+  commissionReceipts TravelCommissionReceipt[]
 
   @@index([agencyId, serviceDate])
   @@index([status, dueDate])
+  /// LEGACY (commission_paid_at is no longer written)
   @@index([commissionPaidAt, dueDate])
+  /// 미납 / 기한 지남 (not fully paid) by due date
+  @@index([commissionPaidInFullOn, dueDate])
   @@index([status, serviceDate])
   @@map("travel_bookings")
+}
+
+/// 여행사 수수료 입금 기록 (ADMIN, owner decision 2026-12-13: partial payments). Several per booking; only on a final booking
+/// (이용 완료 / 노쇼 / 취소) with a commission; Σ amount never exceeds travel_bookings.commission_due (incl. VAT). Insert /
+/// delete only (DB trigger; a wrong record is deleted with a reason in the audit log). Triggers keep
+/// travel_bookings.commission_paid_total / commission_paid_in_full_on.
+model TravelCommissionReceipt {
+  id         String   @id @default(cuid())
+  bookingId  String   @map("booking_id")
+  /// KST calendar date of the money arriving (not in the future)
+  receivedOn DateTime @map("received_on") @db.Date
+  /// 원, > 0
+  amount     BigInt
+  /// TRANSFER / CASH / OTHER
+  method     String
+  memo       String   @default("")
+  recordedBy String   @map("recorded_by")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  booking TravelBooking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+
+  @@index([bookingId, receivedOn])
+  @@index([receivedOn])
+  @@map("travel_commission_receipts")
 }
 
 /// 제휴 상점 (광고). ADMIN creates; the linked ADVERTISER account (users.partner_id) edits its own page (re-approval).

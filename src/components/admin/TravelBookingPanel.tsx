@@ -22,7 +22,7 @@ export function TravelBookingPanel({
   inquiryId, booking, canRecord, closed, defaults, onCreated,
 }: {
   inquiryId: string;
-  booking: { id: string; bookingNo: string; status: string; commissionPaid: boolean } | null;
+  booking: { id: string; bookingNo: string; status: string; commissionPaid: boolean; commissionPartlyPaid?: boolean } | null;
   canRecord: boolean;
   closed: boolean;
   defaults: { serviceDate: string; people: number | null };
@@ -65,7 +65,8 @@ export function TravelBookingPanel({
         <div className="acts-row">
           <span className={`bd ${BOOKING_STATUS_BD[booking.status] ?? ""}`}>{BOOKING_STATUS_KO[booking.status] ?? booking.status}</span>
           <span translate="no">{booking.bookingNo}</span>
-          {booking.commissionPaid && <span className="bd approved">수수료 납부 확인</span>}
+          {booking.commissionPaid && <span className="bd approved">수수료 완납</span>}
+          {booking.commissionPartlyPaid && <span className="bd pending">수수료 일부 입금</span>}
           <Link className="mini pri" href={`/admin/travel-bookings/${booking.id}`}>예약 실적 보기 →</Link>
         </div>
       </>
