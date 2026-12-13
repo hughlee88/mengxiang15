@@ -9,6 +9,7 @@ import { api, ApiErr } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import { OrderDialog } from "./OrderDialog";
 import { won } from "./OrderLabels";
+import { withEulReul } from "@/lib/josa";
 
 type SupplierList = Awaited<ReturnType<typeof listSuppliers>>;
 type SupplierFull = Awaited<ReturnType<typeof getSupplier>>;
@@ -91,7 +92,8 @@ function SellersTab() {
   const [data, setData] = useState<SellerList | null>(null);
   const [err, setErr] = useState<unknown>(null);
   const [ok, setOk] = useState<string | null>(null);
-  const [acct, setAcct] = useState<string | null>(null);
+  /** dialog: "new" = 판매자 등록, otherwise the seller user id (보기·수정) */
+  const [edit, setEdit] = useState<null | "new" | string>(null);
   const load = useCallback(async () => {
     try {
       setData(await api<SellerList>("/api/admin/shop-sellers"));
@@ -104,24 +106,30 @@ function SellersTab() {
     const h = setTimeout(load, 0);
     return () => clearTimeout(h);
   }, [load]);
+  const done = (msg: string) => {
+    setEdit(null);
+    setOk(msg);
+    load();
+  };
   return (
     <section className="asec" aria-labelledby="sp-sellers">
       <div className="row" style={{ alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <h2 id="sp-sellers" style={{ margin: 0 }}>직접 판매자 (판매자 계정)</h2>
+        <h2 id="sp-sellers" style={{ margin: 0 }}>직접 판매자</h2>
         <span style={{ flex: 1 }} />
-        <Link className="mini" href="/admin/accounts?tab=users&role=SELLER&new=1">판매자 계정 만들기</Link>
+        <button className="mini acc" type="button" onClick={() => { setOk(null); setEdit("new"); }}>＋ 판매자 등록</button>
       </div>
       <p className="fine">
-        판매자가 자기 상품을 등록합니다(운영자 승인 후 공개). 운영자도 판매자 대신 상품을 올릴 수 있습니다. 플랫폼 수수료율은 상품마다 &lsquo;수수료 배분&rsquo;에서 정하고, 판매자는
-        나머지를 받습니다 (기본: 플랫폼 10% + 부가세, QR매장 0%). 정산은 &lsquo;쇼핑·여행 정산&rsquo;의 판매자 정산서로 합니다.
-        정산 계좌는 판매자에게 받아 여기 &lsquo;계좌&rsquo;에서 입력합니다 (운영자만 전체 번호를 보며 열람 기록이 남고, 판매자는 &lsquo;내 정산&rsquo;에서 끝 4자리만 봅니다).
+        자기 상품을 직접 올려 파는 판매자입니다. &lsquo;판매자 등록&rsquo;에서 판매자 이름·로그인 이메일·처음 비밀번호·정산 계좌를 한 번에 넣습니다. 판매자는 이 계정으로
+        로그인해 자기 상품을 등록하고(운영자 승인 후 공개) &lsquo;내 정산&rsquo;을 봅니다. 운영자도 &lsquo;대신 상품 등록&rsquo;으로 올릴 수 있습니다. 플랫폼 수수료율은 상품마다
+        &lsquo;수수료 배분&rsquo;에서 정하고 판매자는 나머지를 받습니다 (기본: 플랫폼 10% + 부가세, QR매장 0%). 정산은 &lsquo;쇼핑·여행 정산&rsquo;의 판매자 정산서로 합니다.
+        계좌 전체 번호는 운영자만 보며 열람 기록이 남고, 판매자는 끝 4자리만 봅니다.
       </p>
       {ok && <p className="msg-ok" role="status">{ok}</p>}
       <ErrorBox error={err} />
       {!data ? (
         !err && <p className="fine" role="status">불러오는 중…</p>
       ) : data.items.length === 0 ? (
-        <p className="fine">판매자 계정이 없습니다. 위 &lsquo;판매자 계정 만들기&rsquo;를 누르면 계정 만들기 창이 &lsquo;판매자&rsquo;로 열립니다.</p>
+        <p className="fine">등록된 판매자가 없습니다. 오른쪽 위 &lsquo;＋ 판매자 등록&rsquo;을 누르세요.</p>
       ) : (
         <div className="tblwrap">
           <table className="tbl">
@@ -140,7 +148,7 @@ function SellersTab() {
                   <td className="nw">{s.monthOrders}건<div className="fine">{won(s.monthSales)}</div></td>
                   <td className="nw">{s.account ? <>{s.account.bankName}<div className="fine" translate="no">{s.account.bankAccountMasked}</div></> : <span className="bd hidden">미등록</span>}</td>
                   <td className="nw">
-                    <button className="mini sm" type="button" onClick={() => setAcct(s.id)}>계좌</button>{" "}
+                    <button className="mini sm" type="button" onClick={() => { setOk(null); setEdit(s.id); }}>보기·수정</button>{" "}
                     <Link className="mini sm" href={`/admin/content/shop-items/new?seller=${encodeURIComponent(s.id)}`}>대신 상품 등록</Link>
                   </td>
                 </tr>
@@ -149,17 +157,8 @@ function SellersTab() {
           </table>
         </div>
       )}
-      <OrderDialog open={acct !== null} title="판매자 정산 계좌" onClose={() => setAcct(null)}>
-        {acct && (
-          <SellerAccountForm
-            id={acct}
-            onDone={(msg) => {
-              setAcct(null);
-              setOk(msg);
-              load();
-            }}
-          />
-        )}
+      <OrderDialog open={edit !== null} title={edit === "new" ? "판매자 등록" : "판매자 정보"} onClose={() => setEdit(null)}>
+        {edit === "new" ? <SellerRegisterForm onDone={done} /> : edit ? <SellerEditForm id={edit} onDone={done} /> : null}
       </OrderDialog>
     </section>
   );
@@ -167,46 +166,10 @@ function SellersTab() {
 
 const EMPTY_ACCOUNT = { bankName: "", bankAccount: "", accountHolder: "", bizRegNo: "" };
 type AccountForm = typeof EMPTY_ACCOUNT;
+const PW_RULES = "10자 이상, 영문과 숫자를 함께 (이메일 아이디는 넣을 수 없음).";
 
-function SellerAccountForm({ id, onDone }: { id: string; onDone: (msg: string) => void }) {
-  const [f, setF] = useState<AccountForm | null>(null);
-  const [name, setName] = useState("");
-  const [init, setInit] = useState<AccountForm>(EMPTY_ACCOUNT);
-  const [err, setErr] = useState<unknown>(null);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    let live = true;
-    api<SellerAccount>(`/api/admin/shop-sellers/${encodeURIComponent(id)}/account`).then(
-      (d) => {
-        if (!live) return;
-        const v = { bankName: d.bankName, bankAccount: d.bankAccount, accountHolder: d.accountHolder, bizRegNo: d.bizRegNo };
-        setName(d.name);
-        setF(v);
-        setInit(v);
-      },
-      (e) => live && setErr(e),
-    );
-    return () => {
-      live = false;
-    };
-  }, [id]);
-  if (!f) return err ? <ErrorBox error={err} /> : <p className="fine" role="status">불러오는 중…</p>;
-  const set = (k: keyof AccountForm, v: string) => setF({ ...f, [k]: v });
-  const changed = (Object.keys(f) as (keyof AccountForm)[]).some((k) => f[k].trim() !== init[k]);
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    if (!f) return;
-    if (!changed) return onDone("바뀐 내용이 없습니다.");
-    setBusy(true);
-    setErr(null);
-    try {
-      await api(`/api/admin/shop-sellers/${encodeURIComponent(id)}/account`, { method: "PUT", json: f });
-      onDone(`${name || "판매자"} 정산 계좌를 저장했습니다.`);
-    } catch (e2) {
-      setErr(e2);
-      setBusy(false);
-    }
-  }
+/** 정산 계좌 inputs (shared by 판매자 등록 / 판매자 정보) */
+function AccountFields({ f, set }: { f: AccountForm; set: (k: keyof AccountForm, v: string) => void }) {
   const txt = (k: keyof AccountForm, label: string, max: number, extra: Record<string, unknown> = {}) => (
     <label key={k}>
       {label}
@@ -214,14 +177,130 @@ function SellerAccountForm({ id, onDone }: { id: string; onDone: (msg: string) =
     </label>
   );
   return (
-    <form className="f" onSubmit={submit}>
-      <p className="fine" style={{ marginTop: 0 }}>{name || "(이름 없음)"} · 판매자에게 받은 계좌를 그대로 입력하세요. 판매자 정산서 지급 때 이 계좌로 보냅니다.</p>
+    <fieldset className="f" style={{ border: 0, padding: 0, margin: 0 }}>
+      <legend className="fine" style={{ fontWeight: 600 }}>정산 계좌 (판매자에게 받은 그대로 · 판매자 정산서 지급 때 이 계좌로 보냅니다)</legend>
       {txt("bankName", "은행", 40, { placeholder: "예: 농협" })}
       {txt("bankAccount", "계좌번호", 40, { inputMode: "numeric", placeholder: "숫자와 - 만" })}
       {txt("accountHolder", "예금주", 60)}
       {txt("bizRegNo", "사업자등록번호 (선택)", 20, { inputMode: "numeric", placeholder: "000-00-00000" })}
+    </fieldset>
+  );
+}
+
+function SellerRegisterForm({ onDone }: { onDone: (msg: string) => void }) {
+  const [v, setV] = useState({ name: "", email: "", phone: "", password: "" });
+  const [acct, setAcct] = useState<AccountForm>(EMPTY_ACCOUNT);
+  const [err, setErr] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setErr(null);
+    try {
+      await api("/api/admin/shop-sellers", { method: "POST", json: { name: v.name, email: v.email, password: v.password, phone: v.phone.trim() || null, account: acct } });
+      onDone(`판매자 ${withEulReul(`'${v.name.trim()}'`)} 등록했습니다. 로그인 이메일(${v.email.trim()})과 처음 비밀번호를 판매자에게 직접 전달하세요 (처음 로그인할 때 새 비밀번호로 바꿉니다).`);
+    } catch (e2) {
+      setErr(e2);
+      setBusy(false);
+    }
+  }
+  const txt = (k: keyof typeof v, label: string, max: number, extra: Record<string, unknown> = {}) => (
+    <label key={k}>
+      {label}
+      <input value={v[k]} maxLength={max} onChange={(e) => setV({ ...v, [k]: e.target.value })} {...extra} />
+    </label>
+  );
+  return (
+    <form className="f" onSubmit={submit} aria-label="판매자 등록">
+      {txt("name", "판매자 이름 (상호 또는 성명) *", 60, { required: true })}
+      {txt("email", "로그인 이메일 *", 200, { type: "email", required: true, autoComplete: "off" })}
+      {txt("password", "처음 비밀번호 *", 200, { required: true, autoComplete: "new-password" })}
+      <p className="fine" style={{ margin: 0 }}>비밀번호 규칙: {PW_RULES} 판매자에게 직접 전달하세요.</p>
+      {txt("phone", "휴대폰 (알림용, 선택)", 30, { type: "tel", placeholder: "010-0000-0000" })}
+      <AccountFields f={acct} set={(k, x) => setAcct({ ...acct, [k]: x })} />
       <ErrorBox error={err} />
-      <button className="mini pri" type="submit" disabled={busy}>{busy ? "저장 중…" : "저장"}</button>
+      <button className="mini pri" type="submit" disabled={busy || !v.name.trim() || !v.email.trim() || !v.password}>{busy ? "등록 중…" : "등록"}</button>
+    </form>
+  );
+}
+
+function SellerEditForm({ id, onDone }: { id: string; onDone: (msg: string) => void }) {
+  const [d, setD] = useState<SellerAccount | null>(null);
+  const [v, setV] = useState({ name: "", phone: "", active: true, password: "" });
+  const [acct, setAcct] = useState<AccountForm>(EMPTY_ACCOUNT);
+  const [err, setErr] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    api<SellerAccount>(`/api/admin/shop-sellers/${encodeURIComponent(id)}/account`).then(
+      (x) => {
+        if (!live) return;
+        setD(x);
+        setV({ name: x.name, phone: x.phone, active: x.status === "ACTIVE", password: "" });
+        setAcct({ bankName: x.bankName, bankAccount: x.bankAccount, accountHolder: x.accountHolder, bizRegNo: x.bizRegNo });
+      },
+      (e) => live && setErr(e),
+    );
+    return () => {
+      live = false;
+    };
+  }, [id]);
+  if (!d) return err ? <ErrorBox error={err} /> : <p className="fine" role="status">불러오는 중…</p>;
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!d) return;
+    const user: Record<string, unknown> = {};
+    if (v.name.trim() !== d.name) user.name = v.name.trim();
+    if (v.phone.trim() !== d.phone) user.phone = v.phone.trim() || null;
+    if (v.active !== (d.status === "ACTIVE")) user.status = v.active ? "ACTIVE" : "DISABLED";
+    if (v.password) user.password = v.password;
+    const acctChanged = (Object.keys(acct) as (keyof AccountForm)[]).some((k) => acct[k].trim() !== d[k]);
+    if (!Object.keys(user).length && !acctChanged) return onDone("바뀐 내용이 없습니다.");
+    if (user.status === "DISABLED" && !window.confirm(`'${d.name}' 판매자 계정을 사용 중지할까요? 바로 로그아웃되고 다시 켤 때까지 로그인할 수 없습니다.`)) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      if (acctChanged) await api(`/api/admin/shop-sellers/${encodeURIComponent(id)}/account`, { method: "PUT", json: acct });
+      if (Object.keys(user).length) await api(`/api/admin/users/${encodeURIComponent(id)}`, { method: "PATCH", json: user });
+      onDone(user.password ? "저장했습니다. 새 비밀번호를 판매자에게 직접 전달하세요 (다음 로그인 때 다시 바꿉니다)." : "저장했습니다.");
+    } catch (e2) {
+      setErr(e2);
+      setBusy(false);
+    }
+  }
+  async function unlock() {
+    setBusy(true);
+    setErr(null);
+    try {
+      await api(`/api/admin/users/${encodeURIComponent(id)}`, { method: "PATCH", json: { unlock: true } });
+      onDone("로그인 잠금을 풀었습니다.");
+    } catch (e2) {
+      setErr(e2);
+      setBusy(false);
+    }
+  }
+  return (
+    <form className="f" onSubmit={submit} aria-label="판매자 정보">
+      <p className="fine" style={{ marginTop: 0 }}>
+        로그인 이메일: <span translate="no">{d.email}</span>{d.mustChangePassword ? " · 아직 처음 비밀번호를 바꾸지 않음" : ""}{d.locked ? " · 비밀번호를 여러 번 틀려 잠김" : ""}
+      </p>
+      <label>판매자 이름 (상호 또는 성명) *<input value={v.name} maxLength={60} required onChange={(e) => setV({ ...v, name: e.target.value })} /></label>
+      <label>휴대폰 (알림용, 선택)<input type="tel" value={v.phone} maxLength={30} onChange={(e) => setV({ ...v, phone: e.target.value })} /></label>
+      <label className="chkrow">
+        <input type="checkbox" checked={v.active} onChange={(e) => setV({ ...v, active: e.target.checked })} />
+        <span>사용 중 (끄면 판매자가 로그인할 수 없습니다. 이미 받은 주문·정산은 그대로)</span>
+      </label>
+      <label>
+        비밀번호 재설정 (바꿀 때만 입력)
+        <input value={v.password} maxLength={200} autoComplete="new-password" onChange={(e) => setV({ ...v, password: e.target.value })} />
+        <span className="fine">{PW_RULES} 판매자는 다음 로그인 때 다시 바꿉니다.</span>
+      </label>
+      <AccountFields f={acct} set={(k, x) => setAcct({ ...acct, [k]: x })} />
+      <ErrorBox error={err} />
+      <div className="acts-row">
+        <button className="mini pri" type="submit" disabled={busy || !v.name.trim()}>{busy ? "저장 중…" : "저장"}</button>
+        {d.locked && <button className="mini" type="button" disabled={busy} onClick={unlock}>로그인 잠금 풀기</button>}
+      </div>
     </form>
   );
 }
@@ -251,7 +330,7 @@ function SuppliersTab() {
       <div className="row" style={{ alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         <h2 id="sp-suppliers" style={{ margin: 0 }}>상품 공급자 (플랫폼 매입처)</h2>
         <span style={{ flex: 1 }} />
-        <button className="mini pri" type="button" onClick={() => setEdit("new")}>새 공급자 등록</button>
+        <button className="mini acc" type="button" onClick={() => setEdit("new")}>＋ 상품 공급자 등록</button>
       </div>
       <p className="fine">
         플랫폼이 상품을 사 와서 파는 업체입니다 (로그인 계정 없음). 쇼핑 상품 편집에서 &lsquo;플랫폼 매입 상품&rsquo;을 고르고 공급자·매입가를 넣으면, 고객이 받은 달에

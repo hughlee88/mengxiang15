@@ -57,18 +57,6 @@ async function allPages<T>(base: string, take: number): Promise<T[]> {
 /** /admin/accounts — ADMIN: 중개사무소 (법정 5항목 + 운영 상태) · 직원 계정 (역할별 목록·만들기·수정·비밀번호 재설정·잠금 해제) */
 export function AccountsAdmin() {
   const [tab, setTab] = useState<"offices" | "users">("offices");
-  // links from other screens (e.g. 상품공급자·판매자 → '판매자 계정 만들기'): ?tab=users&role=SELLER&new=1 opens the
-  // staff tab on that role with the create form open. Read on every show (hidden pages re-run effects when shown again).
-  const [preset, setPreset] = useState<{ role: StaffRole; create: boolean; n: number } | null>(null);
-  useEffect(() => {
-    const q = new URLSearchParams(window.location.search);
-    const r = q.get("role");
-    const h = setTimeout(() => {
-      if (q.get("tab") === "users" || r) setTab("users");
-      if (r && (ROLES as readonly string[]).includes(r)) setPreset((p) => ({ role: r as StaffRole, create: q.get("new") === "1", n: (p?.n ?? 0) + 1 }));
-    }, 0);
-    return () => clearTimeout(h);
-  }, []);
   const [offices, setOffices] = useState<Office[] | null>(null);
   const [limits, setLimits] = useState<Limits | null>(null);
   const [err, setErr] = useState<unknown>(null);
@@ -101,7 +89,7 @@ export function AccountsAdmin() {
       <ErrorBox error={err} />
       <RsTabs label="계정 종류" value={tab} onChange={setTab} tabs={[["offices", "중개사무소"], ["users", "직원 계정"]]} />
       {tab === "offices" && <OfficesPanel offices={offices} limits={limits} reload={loadOffices} />}
-      {tab === "users" && <UsersPanel key={preset ? `${preset.role}-${preset.n}` : "users"} offices={offices ?? []} reloadLimits={loadOffices} initialRole={preset?.role} initialCreate={preset?.create} />}
+      {tab === "users" && <UsersPanel offices={offices ?? []} reloadLimits={loadOffices} />}
     </>
   );
 }
@@ -270,12 +258,12 @@ function OfficeForm({ initial, submitLabel, onSubmit, onCancel }: { initial: Off
 
 // ───────────────────────────── 직원 계정 ─────────────────────────────
 
-function UsersPanel({ offices, reloadLimits, initialRole, initialCreate }: { offices: Office[]; reloadLimits: () => Promise<void>; initialRole?: StaffRole; initialCreate?: boolean }) {
+function UsersPanel({ offices, reloadLimits }: { offices: Office[]; reloadLimits: () => Promise<void> }) {
   const me = useMe();
-  const [role, setRole] = useState<StaffRole>(initialRole ?? "BROKER");
+  const [role, setRole] = useState<StaffRole>("BROKER");
   const [rows, setRows] = useState<UserRow[] | null>(null);
   const [err, setErr] = useState<unknown>(null);
-  const [creating, setCreating] = useState(!!initialCreate);
+  const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
   const [links, setLinks] = useState<{ stores: Opt[]; agencies: Opt[]; partners: Opt[] } | null>(null);
@@ -457,6 +445,7 @@ function CreateUserForm({ defaultRole, optsFor, onCreated }: { defaultRole: Staf
       <label>휴대폰 (알림톡 받을 번호, 선택)<input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={30} placeholder="010-0000-0000" /></label>
       <label>처음 비밀번호<input type="text" value={password} onChange={(e) => setPassword(e.target.value)} required maxLength={200} autoComplete="new-password" /></label>
       <p className="fine" style={{ margin: 0 }}>{PW_HELP}</p>
+      {role === "SELLER" && <p className="fine" style={{ margin: 0 }}>직접 판매자는 거래처 → 상품공급자·판매자의 &lsquo;＋ 판매자 등록&rsquo;에서 등록하면 로그인 계정과 정산 계좌를 한 번에 넣을 수 있습니다.</p>}
       {role === "ADMIN" && <p className="fine" style={{ margin: 0 }}>플랫폼 운영자 계정은 모든 정보(개인정보·정산 포함)를 볼 수 있습니다.</p>}
       <ErrorBox error={err} />
       <div className="acts-row"><button className="mini pri" type="submit" disabled={busy}>{busy ? "만드는 중…" : "계정 만들기"}</button></div>

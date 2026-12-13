@@ -320,4 +320,26 @@ d("상품공급자·판매자 (DB)", () => {
     const ag = await OWN.supplierOwnSettlement(db, agency, {});
     expect("payoutAccount" in ag && ag.payoutAccount).toBeNull();
   });
+  it("판매자 등록 (2026-12-13): login account + settlement account in one step; validated first; ADMIN only", async () => {
+    const body = { name: "시험 등록 판매자", email: "reg-seller@m15.local", password: "Shop-pass-2026", phone: "010-1234-5678", account: { bankName: "시험은행", bankAccount: "300-400-5000", accountHolder: "시험 등록 판매자", bizRegNo: "" } };
+    for (const a of [seller, agency, interp, store]) expect(await code(SUP.registerSeller(db, a, body))).toBe("FORBIDDEN");
+    // bad account → nothing created
+    expect(await code(SUP.registerSeller(db, admin, { ...body, account: { ...body.account, accountHolder: "" } }))).toBe("ZOD");
+    expect(await db.user.count({ where: { email: "reg-seller@m15.local" } })).toBe(0);
+    // weak password → refused, nothing created
+    expect(await code(SUP.registerSeller(db, admin, { ...body, password: "short" }))).not.toBeNull();
+    expect(await db.user.count({ where: { email: "reg-seller@m15.local" } })).toBe(0);
+    const r = await SUP.registerSeller(db, admin, body);
+    expect(r).toMatchObject({ name: "시험 등록 판매자", email: "reg-seller@m15.local", phone: "010-1234-5678", status: "ACTIVE", mustChangePassword: true, bankAccount: "300-400-5000" });
+    const u = await db.user.findUniqueOrThrow({ where: { id: r.userId } });
+    expect(u.role).toBe("SELLER");
+    expect(await db.auditLog.count({ where: { action: "user.create", targetId: u.id } })).toBe(1);
+    expect(await db.auditLog.count({ where: { action: "seller_account.update", targetId: u.id } })).toBe(1);
+    const row = (await SUP.listSellers(db, admin)).items.find((x) => x.id === u.id)!;
+    expect(row.account).toEqual({ bankName: "시험은행", bankAccountMasked: "******5000" });
+    expect(await code(SUP.registerSeller(db, admin, body))).toBe("EMAIL_TAKEN");
+    // without an account: account stays empty (미등록)
+    const r2 = await SUP.registerSeller(db, admin, { name: "계좌 없는 판매자", email: "reg-seller2@m15.local", password: "Shop-pass-2026" });
+    expect((await SUP.listSellers(db, admin)).items.find((x) => x.id === r2.userId)!.account).toBeNull();
+  });
 });

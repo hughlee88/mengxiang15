@@ -22,6 +22,7 @@ import { can } from "../rbac/permissions";
 import type { Actor } from "../rbac/ownership";
 import { kstMonthOf, prevMonth } from "../settlement/months";
 import { getSetting } from "../settings";
+import { createStaffUser } from "../users";
 
 const ZERO = BigInt(0);
 
@@ -255,17 +256,26 @@ export const sellerAccountSchema = z
   .strict()
   .refine((b) => !b.bankAccount || (b.bankName && b.accountHolder), { message: "계좌번호를 넣으면 은행과 예금주도 입력하세요.", path: ["bankAccount"] });
 
+const EMPTY_ACCOUNT = { bankName: "", bankAccount: "", accountHolder: "", bizRegNo: "" };
+
 export const SELLER_ACCOUNT_PII_FIELDS = ["bankName", "bankAccount", "accountHolder", "bizRegNo"];
 
 async function sellerUser(db: Db, id: string) {
-  const u = await db.user.findUnique({ where: { id }, select: { id: true, role: true, name: true } });
+  const u = await db.user.findUnique({ where: { id }, select: { id: true, role: true, name: true, email: true, phone: true, status: true, lockedUntil: true, mustChangePassword: true } });
   if (!u || u.role !== "SELLER") throw notFound();
   return u;
 }
 
-const accountView = (userId: string, name: string | null, a: { bankName: string; bankAccount: string; accountHolder: string; bizRegNo: string; updatedAt: Date } | null) => ({
-  userId,
-  name: name ?? "",
+type SellerUserRow = { id: string; name: string | null; email: string | null; phone: string | null; status: string; lockedUntil: Date | null; mustChangePassword: boolean };
+const accountView = (u: SellerUserRow, a: { bankName: string; bankAccount: string; accountHolder: string; bizRegNo: string; updatedAt: Date } | null) => ({
+  userId: u.id,
+  name: u.name ?? "",
+  /** login account (ADMIN view) */
+  email: u.email ?? "",
+  phone: u.phone ?? "",
+  status: u.status,
+  locked: !!u.lockedUntil && u.lockedUntil.getTime() > Date.now(),
+  mustChangePassword: u.mustChangePassword,
   bankName: a?.bankName ?? "",
   bankAccount: a?.bankAccount ?? "",
   accountHolder: a?.accountHolder ?? "",
@@ -279,7 +289,8 @@ export async function getSellerAccount(db: Db, actor: Actor, id: string, ip?: st
   const u = await sellerUser(db, id);
   const a = await db.sellerPayoutAccount.findUnique({ where: { userId: id } });
   await logPiiAccess(db, { actor, targetType: "seller_account", targetId: id, fields: SELLER_ACCOUNT_PII_FIELDS, purpose, ip });
-  return accountView(u.id, u.name, a);
+  await logPiiAccess(db, { actor, targetType: "user", targetId: id, fields: ["email", "name", "phone"], purpose, ip });
+  return accountView(u, a);
 }
 
 /** PUT /api/admin/shop-sellers/:id/account {bankName, bankAccount, accountHolder, bizRegNo} — ADMIN (audited) */
@@ -301,4 +312,30 @@ export async function putSellerAccount(db: Db, actor: Actor, id: string, body: u
 export async function ownSellerAccountMasked(db: Db, userId: string) {
   const a = await db.sellerPayoutAccount.findUnique({ where: { userId } });
   return a?.bankAccount ? { bankName: a.bankName, bankAccountMasked: maskDigits(a.bankAccount), accountHolder: a.accountHolder } : null;
+}
+
+const registerSchema = z
+  .object({
+    /** 판매자 이름 (상호 또는 성명) */
+    name: z.string().trim().min(1, "판매자 이름을 입력하세요.").max(60),
+    email: z.string().trim().email("이메일 형식").max(200),
+    password: z.string().max(200),
+    phone: z.string().trim().max(30).regex(/^[0-9+\-\s()]*$/, "전화번호 형식").optional().nullable(),
+    account: z.unknown().optional(),
+  })
+  .strict();
+
+/**
+ * POST /api/admin/shop-sellers — ADMIN registers a direct seller in one step (owner request 2026-12-13, like 여행사 등록):
+ * SELLER login account (same rules as 직원 계정: password rules, first password must be changed, audited user.create)
+ * + optional settlement account (validated BEFORE the account is created, saved right after; audited).
+ */
+export async function registerSeller(db: Db, actor: Actor, body: unknown, ip?: string) {
+  assertManager(actor);
+  if (!can(actor.role, "user:manage")) throw forbidden();
+  const b = registerSchema.parse(body);
+  const account = b.account === undefined || b.account === null ? null : sellerAccountSchema.parse(b.account);
+  const u = await createStaffUser(actor, { role: "SELLER", email: b.email, password: b.password, name: b.name, phone: b.phone || null }, ip ?? "");
+  if (account && JSON.stringify(account) !== JSON.stringify(EMPTY_ACCOUNT)) await putSellerAccount(db, actor, u.id, account, ip);
+  return getSellerAccount(db, actor, u.id, ip, "admin.shop_sellers.register");
 }
