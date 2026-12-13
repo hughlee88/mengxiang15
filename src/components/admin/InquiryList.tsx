@@ -35,6 +35,15 @@ export function InquiryList() {
   const me = useMe();
   const isAdmin = me.role === "ADMIN";
   const isAgency = me.role === "AGENCY";
+  const isBroker = me.role === "BROKER";
+  /** the first contact is the platform's (2026-12-10) → brokers get no 미응답 banner / filter / red rows */
+  const showOverdue = !isBroker;
+  /** filters folded on narrow screens (opened on wide screens after mount) */
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- initial layout: open on wide screens only
+    if (window.matchMedia("(min-width: 700px)").matches) setFiltersOpen(true);
+  }, []);
   const [resultMissing, setResultMissing] = useState(false);
   const [missingDays, setMissingDays] = useState<number | null>(null);
   const [statuses, setStatuses] = useState<string[]>([]);
@@ -114,14 +123,25 @@ export function InquiryList() {
   const toggleStatus = (s: string) => setStatuses((cur) => (cur.includes(s) ? cur.filter((x) => x !== s) : [...cur, s]));
   const overdueCount = items?.filter((i) => i.overdue).length ?? 0;
   const showTabs = me.role !== "BROKER" && !isAgency;
-  const tabKinds: readonly string[] = INQ_GROUPS.find((g) => g.key === group)?.kinds.length
-    ? INQ_GROUPS.find((g) => g.key === group)!.kinds
-    : INQ_GROUPS.flatMap((g) => g.kinds);
+  // brokers only ever have real-estate inquiries → only those kinds
+  const tabKinds: readonly string[] = isBroker
+    ? INQ_GROUPS.find((g) => g.key === "estate")!.kinds
+    : INQ_GROUPS.find((g) => g.key === group)?.kinds.length
+      ? INQ_GROUPS.find((g) => g.key === group)!.kinds
+      : INQ_GROUPS.flatMap((g) => g.kinds);
+  // interpreters filter by the tabs only (no second 종류 dropdown)
+  const showKindSelect = me.role !== "INTERPRETER";
+  const activeFilters = [no, kind, isAdmin && storeId, isAdmin && interp].filter(Boolean).length;
 
   return (
     <>
       <div className="row" style={{ marginBottom: 8 }}>
         <h1 style={{ fontSize: 20, margin: 0 }}>{isAgency ? "예약 문의" : "상담 관리"}</h1>
+        {isAdmin && overdueCount > 0 && !overdue && (
+          <button type="button" className="mini" style={{ color: "var(--errInk)", borderColor: "var(--errInk)" }} onClick={() => setOverdue(true)}>
+            미응답 {overdueCount}건 →
+          </button>
+        )}
         <span className="fine" role="status" aria-live="polite">
           {updatedAt ? `${fmtClockKst(updatedAt)} 기준 · 1분마다 새로고침` : ""}
         </span>
@@ -130,7 +150,7 @@ export function InquiryList() {
         {me.role === "INTERPRETER" ? "배정받은 문의만 보입니다. " : me.role === "BROKER" ? "우리 사무소 매물의 문의만 보입니다. 고객 첫 연락은 플랫폼 상담원(梦想15分钟 공식 위챗)이 하니, 고객에게 먼저 연락하지 마세요. " : ""}
         {isAgency
           ? `우리 여행사 여행 상품의 예약 문의만 보입니다. 고객에게 위챗·전화로 직접 연락하고, 예약이 확정되면 문의 화면에서 예약 실적을 입력하세요. 접수 후 ${reminder ?? 15}분이 지나도 첫 연락 기록이 없으면 빨간색으로 표시하고 여행사와 운영자에게 다시 알립니다.`
-          : `접수 후 ${reminder ?? 15}분이 지나도 첫 연락이 없으면 빨간색으로 표시하고 운영자에게 다시 알립니다.`}
+          : showOverdue ? `접수 후 ${reminder ?? 15}분이 지나도 첫 연락이 없으면 빨간색으로 표시하고 운영자에게 다시 알립니다.` : ""}
         {isAdmin && missingDays !== null ? ` 여행사 여행 문의가 접수일·여행일 중 늦은 날로부터 ${missingDays}일이 지나도 예약 실적·종료 기록이 없으면 '결과 미입력'으로 표시합니다.` : ""}
       </p>
 
@@ -155,9 +175,11 @@ export function InquiryList() {
         {STATUSES.map((s) => (
           <button key={s} type="button" className="pill" aria-pressed={statuses.includes(s)} onClick={() => toggleStatus(s)}>{(isAgency ? TOUR_STATUS_KO : INQ_STATUS_KO)[s]}</button>
         ))}
-        <button type="button" className="pill od" aria-pressed={overdue} onClick={() => setOverdue((v) => !v)}>
-          미응답만{overdue && items ? ` (${items.length})` : ""}
-        </button>
+        {showOverdue && (
+          <button type="button" className="pill od" aria-pressed={overdue} onClick={() => setOverdue((v) => !v)}>
+            미응답만{overdue && items ? ` (${items.length})` : ""}
+          </button>
+        )}
         {isAdmin && (
           <button type="button" className="pill od" aria-pressed={resultMissing} onClick={() => setResultMissing((v) => !v)}>
             여행 결과 미입력{resultMissing && items ? ` (${items.length})` : ""}
@@ -165,7 +187,9 @@ export function InquiryList() {
         )}
       </div>
 
-      {!isAgency && <form
+      {!isAgency && <details className="inq-filters" open={filtersOpen} onToggle={(e) => setFiltersOpen(e.currentTarget.open)}>
+      <summary>{filtersOpen ? "▾" : "▸"} 검색·필터{activeFilters ? ` (${activeFilters}개 적용 중)` : ""}</summary>
+      <form
         className="filters"
         role="search"
         onSubmit={(e) => {
@@ -179,13 +203,15 @@ export function InquiryList() {
         </label>
         <button className="mini pri" type="submit">검색</button>
         {no && <button className="mini" type="button" onClick={() => { setNoText(""); setNo(""); }}>지우기</button>}
-        <label>
-          종류
-          <select value={kind} onChange={(e) => setKind(e.target.value)}>
-            <option value="">전체</option>
-            {tabKinds.map((k) => <option key={k} value={k}>{INQ_KIND_KO[k]}</option>)}
-          </select>
-        </label>
+        {showKindSelect && (
+          <label>
+            종류
+            <select value={kind} onChange={(e) => setKind(e.target.value)}>
+              <option value="">전체</option>
+              {tabKinds.map((k) => <option key={k} value={k}>{INQ_KIND_KO[k]}</option>)}
+            </select>
+          </label>
+        )}
         {isAdmin && (
           <>
             <label>
@@ -205,7 +231,8 @@ export function InquiryList() {
             </label>
           </>
         )}
-      </form>}
+      </form>
+      </details>}
 
       <ErrorBox error={err} />
       {items === null ? (
@@ -214,16 +241,16 @@ export function InquiryList() {
         <div className="empty">조건에 맞는 문의가 없습니다.</div>
       ) : (
         <>
-          {overdueCount > 0 && !overdue && <p className="missing" role="note">미응답 {overdueCount}건이 있습니다 (빨간 줄).</p>}
+          {showOverdue && !isAdmin && overdueCount > 0 && !overdue && <p className="missing" role="note">미응답 {overdueCount}건이 있습니다 (빨간 줄).</p>}
           <div className="tblwrap">
-            <table className="tbl">
+            <table className="tbl inq-tbl">
               <caption className="sr-only">문의 목록 (최신순)</caption>
               <thead>
                 <tr>
+                  <th scope="col">상태</th>
                   <th scope="col">접수 시각</th>
                   <th scope="col">대상 (물건 번호·상품)</th>
                   <th scope="col">종류</th>
-                  <th scope="col">상태</th>
                   <th scope="col">인원 / 기간</th>
                   {isAdmin && <th scope="col">매장</th>}
                   {!isAgency && <th scope="col">통역원</th>}
@@ -232,10 +259,16 @@ export function InquiryList() {
               </thead>
               <tbody>
                 {items.map((i) => (
-                  <tr key={i.id} className={i.overdue ? "od" : undefined}>
+                  <tr key={i.id} className={showOverdue && i.overdue ? "od" : undefined}>
+                    <td className="st">
+                      <span className="badges" style={{ marginTop: 0 }}>
+                        <span className={`bd ${INQ_STATUS_BD[i.status] ?? ""}`}>{inqStatusKo(i, i.status)}</span>
+                        {i.consultedAt && <span className="bd">상담 진행</span>}
+                      </span>
+                    </td>
                     <td>
                       <Link href={`/admin/inquiries/${i.id}`} className="rowlink">{fmtDateTime(i.createdAt)}</Link>
-                      <div><ResponseNote i={i} now={now} /></div>
+                      {showOverdue && <div><ResponseNote i={i} now={now} /></div>}
                     </td>
                     <td>
                       {i.listing ? (
@@ -256,10 +289,6 @@ export function InquiryList() {
                       </div>
                     </td>
                     <td className="nw">{INQ_KIND_KO[i.kind] ?? i.kind}</td>
-                    <td className="nw">
-                      <span className={`bd ${INQ_STATUS_BD[i.status] ?? ""}`}>{inqStatusKo(i, i.status)}</span>
-                      {i.consultedAt && <span className="bd">상담 진행</span>}
-                    </td>
                     <td>
                       {i.people ? `${i.people}명` : ""}
                       {i.overPeople && <span className="bd miss">권장 초과</span>}

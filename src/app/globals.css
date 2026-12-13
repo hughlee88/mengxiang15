@@ -315,6 +315,19 @@ textarea{padding:10px 12px;resize:vertical}
 .chips2{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
 .chips2 .pill{min-height:44px;padding:0 14px}
 .pill.od[aria-pressed=true]{background:var(--errInk);border-color:var(--errInk);color:#fff}
+/* 상담 관리: folding filters + card rows on phones (status first) */
+.inq-filters{margin:0 0 12px}
+.inq-filters>summary{min-height:44px;display:flex;align-items:center;cursor:pointer;color:var(--soft);font-size:14px}
+@media(max-width:640px){
+.tbl.inq-tbl thead{display:none}
+.tbl.inq-tbl,.tbl.inq-tbl tbody{display:block}
+.tbl.inq-tbl tr{display:flex;flex-wrap:wrap;gap:0 12px;padding:8px 10px;border-bottom:1px solid var(--line)}
+.tbl.inq-tbl tr:last-child{border-bottom:0}
+.tbl.inq-tbl td{display:block;padding:2px 0;border:0}
+.tbl.inq-tbl td.st{flex-basis:100%}
+.tbl.inq-tbl tr.od{background:var(--errBg);box-shadow:inset 4px 0 0 var(--errInk)}
+.tbl.inq-tbl tr.od td,.tbl.inq-tbl tr.od td:first-child{background:none;box-shadow:none}
+}
 .tblwrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px}
 .tbl{width:100%;border-collapse:collapse;font-size:14px}
 .tbl th,.tbl td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}

@@ -8,6 +8,8 @@ const q = z.object({
   officeId: z.string().max(40).optional(),
   /** listing number ("R-00012", "r12", "12") or title substring */
   q: z.string().max(100).optional(),
+  /** "todo" = 번역 검수 대기: the zh-CN translation is missing, not yet published, or stale (Korean changed since) */
+  zh: z.enum(["todo"]).optional(),
   take: z.coerce.number().int().min(1).max(100).optional(),
   cursor: z.string().max(40).optional(),
 });

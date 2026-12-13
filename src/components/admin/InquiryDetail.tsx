@@ -226,7 +226,7 @@ export function InquiryDetail({ id }: { id: string }) {
   if (!d) return <div className="empty" role="status">불러오는 중…</div>;
 
   const setStatus = (to: string) => {
-    if (to === "CLOSED" && !window.confirm("이 문의를 종료할까요?")) return;
+    if (to === "CLOSED" && !window.confirm(me.role === "ADMIN" || me.role === "AGENCY" ? "이 문의를 종료할까요?" : "이 문의를 종료할까요?\n종료한 문의는 운영자만 다시 열 수 있습니다.")) return;
     const lbl = inqStatusKo(d, to);
     return act(`상태를 '${lbl}'${ro(lbl)} 바꿨습니다.`, () => api(`/api/inquiries/${id}`, { method: "PATCH", json: { status: to, ...(statusNote.trim() ? { note: statusNote.trim() } : {}) } })).then((r) => {
       if (r) setStatusNote("");
@@ -287,11 +287,22 @@ export function InquiryDetail({ id }: { id: string }) {
           )}
           <dl className="kv">
             <dt>위챗 ID</dt>
-            <dd>{d.wechatId ? <CopyText value={d.wechatId} label="위챗 ID" /> : <span className="fine">미입력{d.kind === "FIND_REQUEST" ? " (전화번호로 연락)" : ""}</span>}</dd>
+            <dd>
+              {!d.wechatId ? (
+                <span className="fine">미입력{d.kind === "FIND_REQUEST" ? " (전화번호로 연락)" : ""}</span>
+              ) : d.contactMasked ? (
+                <>
+                  <b translate="no">{d.wechatId}</b>
+                  <div className="fine">일부를 가려서 표시합니다. 고객 연락은 플랫폼 상담원이 합니다.</div>
+                </>
+              ) : (
+                <CopyText value={d.wechatId} label="위챗 ID" />
+              )}
+            </dd>
             <dt>{d.kind === "PARTNERSHIP" ? "업체명·이름" : "이름"}</dt>
             <dd>{d.name || <span className="fine">미입력</span>}</dd>
             <dt>연락처</dt>
-            <dd>{d.phone ? <a href={`tel:${d.phone}`}>{d.phone}</a> : <span className="fine">미입력</span>}</dd>
+            <dd>{!d.phone ? <span className="fine">미입력</span> : d.contactMasked ? <span translate="no">{d.phone}</span> : <a href={`tel:${d.phone}`}>{d.phone}</a>}</dd>
             {(d.kind === "PARTNERSHIP" || d.email) && (
               <>
                 <dt>이메일</dt>
@@ -380,9 +391,14 @@ export function InquiryDetail({ id }: { id: string }) {
                 상태 변경 메모 (선택, 이력에 남음)
                 <input value={statusNote} onChange={(e) => setStatusNote(e.target.value)} maxLength={500} />
               </label>
+              {me.role === "BROKER" && d.contractSubmission?.status === "SUBMITTED" && d.status !== "CLOSED" && (
+                <p className="fine">계약서를 제출해 운영자 확인을 기다리는 중이라 종료할 수 없습니다.</p>
+              )}
               {!isAdmin && !agencyTour && <p className="fine">&lsquo;계약&rsquo; 상태는 계약 내용을 입력하고 운영자가 확인하면 자동으로 바뀝니다.</p>}
               {agencyTour && <p className="fine">&lsquo;예약 확정&rsquo;은 아래에서 예약 실적을 입력하면 자동으로 바뀝니다.</p>}
             </>
+          ) : me.role === "BROKER" && d.contractSubmission?.status === "SUBMITTED" && d.status !== "CLOSED" ? (
+            <p className="fine">계약서를 제출해 운영자 확인을 기다리는 중이라 지금은 상태를 바꿀 수 없습니다.</p>
           ) : (
             <p className="fine">이 계정이 바꿀 수 있는 상태가 없습니다.</p>
           )}

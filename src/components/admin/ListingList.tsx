@@ -12,17 +12,20 @@ import { REVIEW_KO, SEC_KO, STATUS_KO } from "./labels";
 import { useMe } from "./StaffShell";
 
 type Row = ReturnType<typeof toStaffListingRow>;
-interface ListResp { items: Row[]; nextCursor: string | null; rentCount: number; rentMax: number }
+/** rentCount / rentMax: platform-wide, ADMIN only (null for brokers) */
+interface ListResp { items: Row[]; nextCursor: string | null; rentCount: number | null; rentMax: number | null; rentFull: boolean }
 
 export function ListingList() {
   const me = useMe();
   const router = useRouter();
   const [status, setStatus] = useState("");
   const [sec, setSec] = useState("");
+  /** "todo" = 번역 검수 대기 (zh-CN missing / not published / stale) */
+  const [zh, setZh] = useState("");
   const [qText, setQText] = useState("");
   const [q, setQ] = useState("");
   const [rows, setRows] = useState<Row[] | null>(null);
-  const [meta, setMeta] = useState<{ nextCursor: string | null; rentCount: number; rentMax: number } | null>(null);
+  const [meta, setMeta] = useState<Omit<ListResp, "items"> | null>(null);
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const canCreate = me.permissions.includes("listing:create");
@@ -33,18 +36,19 @@ export function ListingList() {
       const qs = new URLSearchParams();
       if (status) qs.set("status", status);
       if (sec) qs.set("sec", sec);
+      if (zh) qs.set("zh", zh);
       if (q.trim()) qs.set("q", q.trim());
       if (cursor) qs.set("cursor", cursor);
       try {
         const d = await api<ListResp>(`/api/listings?${qs}`);
         setRows((prev) => (cursor && prev ? [...prev, ...d.items] : d.items));
-        setMeta({ nextCursor: d.nextCursor, rentCount: d.rentCount, rentMax: d.rentMax });
+        setMeta({ nextCursor: d.nextCursor, rentCount: d.rentCount, rentMax: d.rentMax, rentFull: d.rentFull });
       } catch (e) {
         setErr(e);
         if (!cursor) setRows([]);
       }
     },
-    [status, sec, q],
+    [status, sec, zh, q],
   );
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- initial fetch for the current filters
@@ -67,13 +71,13 @@ export function ListingList() {
     <>
       <div className="row" style={{ marginBottom: 12 }}>
         <h1 style={{ fontSize: 20, margin: 0 }}>매물 관리</h1>
-        {meta && <span className="fine">임대 매물 {meta.rentCount} / {meta.rentMax}건</span>}
+        {meta && meta.rentCount !== null && meta.rentMax !== null && <span className="fine">플랫폼 전체 임대 매물 {meta.rentCount} / {meta.rentMax}건</span>}
       </div>
       {canCreate && (
         <div className="asec">
           <h2>새 매물 등록</h2>
           <div className="acts-row">
-            <button className="mini acc" disabled={busy || (meta ? meta.rentCount >= meta.rentMax : false)} onClick={() => create("rent")}>
+            <button className="mini acc" disabled={busy || !!meta?.rentFull} onClick={() => create("rent")}>
               ＋ 새 임대 매물
             </button>
             {(Object.keys(PROPERTY_TYPES) as PropertyType[]).map((p) => (
@@ -82,6 +86,7 @@ export function ListingList() {
               </button>
             ))}
           </div>
+          {meta?.rentFull && <p className="fine">플랫폼의 임대 매물 수가 한도에 도달해 지금은 새 임대 매물을 만들 수 없습니다. 운영자에게 문의하세요.</p>}
           <p className="fine">작성 중(draft)으로 만들어지고, 내용을 채운 뒤 &lsquo;승인 요청&rsquo;을 누르면 운영자가 검토합니다.</p>
         </div>
       )}
@@ -113,6 +118,13 @@ export function ListingList() {
           <select value={sec} onChange={(e) => setSec(e.target.value)}>
             <option value="">전체</option>
             {Object.entries(SEC_KO).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </select>
+        </label>
+        <label>
+          중국어 번역
+          <select value={zh} onChange={(e) => setZh(e.target.value)}>
+            <option value="">전체</option>
+            <option value="todo">번역 검수 대기</option>
           </select>
         </label>
       </form>
