@@ -273,6 +273,11 @@ d("W4 commerce (DB)", () => {
     const sA = (aug.statements as { sellerId: string; gross: number; refunds: number; deductionTotal: number; net: number; payable: number; status: string; payout: { id: string; total: number; dueDate: string } | null }[]).find((s) => s.sellerId === seller1.id)!;
     expect(sA).toMatchObject({ gross: 120_000, refunds: 0, deductionTotal: 13_200, net: 106_800, payable: 106_800, status: "CONFIRMED" });
     expect(sA.payout).toMatchObject({ total: 106_800, dueDate: "2026-09-05" });
+    // where to send: a seller without an entered settlement account → 계좌 미등록 (statement + payout)
+    const sAb = (aug.statements as { sellerId: string; bank: { status: string }; payout: { bank: { status: string } } | null }[]).find((s) => s.sellerId === seller1.id)!;
+    const hasAcc = !!(await db.sellerPayoutAccount.findUnique({ where: { userId: seller1.id } }))?.bankAccount;
+    expect(sAb.bank.status).toBe(hasAcc ? "REGISTERED" : "MISSING");
+    expect(sAb.payout!.bank.status).toBe(sAb.bank.status);
     expect(await code(ST.closeCommerceMonth(db, admin as never, { month: "2026-08" }))).toBe("MONTH_ALREADY_CLOSED");
     await P.payPayout(db, sA.payout!.id, { paidAt: "2026-09-04T10:00:00+09:00", bankRef: "KB-0904" }, admin as never);
     const stmt = await db.sellerSettlement.findFirstOrThrow({ where: { payoutId: sA.payout!.id } });

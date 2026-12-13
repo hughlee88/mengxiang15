@@ -39,6 +39,7 @@ import { Prisma, type Db, type Role, type Tx } from "../db";
 import type { AccountKind, SellerType } from "../db/generated/enums";
 import { getSetting } from "../settings";
 import { accountNames } from "../settlement/contract-settlement";
+import { payeeBanks, supplierBankMemos, type PayeeBankView } from "../settlement/payee-bank";
 import { assertMonth, kstMonthRange, payoutDueDate } from "../settlement/months";
 import { can } from "../rbac/permissions";
 import { z } from "zod";
@@ -378,22 +379,25 @@ export async function closeCommerceMonth(db: Db, actor: Actor, body: unknown, ip
 
 const payoutSelect = { id: true, partyTypeId: true, accountKind: true, accountId: true, month: true, seq: true, total: true, dueDate: true, status: true, paidAt: true, paidBy: true, bankRef: true, memo: true, partyType: { select: { code: true, nameKo: true } } } satisfies Prisma.PayoutSelect;
 type PayoutRow = Prisma.PayoutGetPayload<{ select: typeof payoutSelect }>;
-function payoutView(p: PayoutRow, names: Map<string, string>) {
+type Banks = Map<string, PayeeBankView>;
+const bankOf = (banks: Banks, kind: string | null, id: string | null): PayeeBankView => (kind && id ? (banks.get(`${kind}:${id}`) ?? { status: "MISSING" }) : { status: "MISSING" });
+
+function payoutView(p: PayoutRow, names: Map<string, string>, banks: Banks = new Map()) {
   return {
     id: p.id, partyTypeId: p.partyTypeId, partyCode: p.partyType.code, partyName: p.partyType.nameKo, accountKind: p.accountKind, accountId: p.accountId,
-    accountName: names.get(`${p.accountKind}:${p.accountId}`) ?? null, month: p.month, seq: p.seq, total: moneyToApi(p.total), dueDate: p.dueDate.toISOString().slice(0, 10),
+    accountName: names.get(`${p.accountKind}:${p.accountId}`) ?? null, bank: bankOf(banks, p.accountKind, p.accountId), month: p.month, seq: p.seq, total: moneyToApi(p.total), dueDate: p.dueDate.toISOString().slice(0, 10),
     status: p.status, paidAt: p.paidAt?.toISOString() ?? null, paidBy: p.paidBy, bankRef: p.bankRef, memo: p.memo,
   };
 }
 
 type StatementRow = Prisma.SellerSettlementGetPayload<{ include: { payout: { select: typeof payoutSelect } } }>;
-function statementView(s: StatementRow, names: Map<string, string>) {
+function statementView(s: StatementRow, names: Map<string, string>, banks: Banks = new Map()) {
   const payee = supplierPayee(s.sellerType, s.sellerId);
   return {
-    id: s.id, sellerType: s.sellerType, sellerId: s.sellerId, sellerName: names.get(`${payee.accountKind}:${payee.accountId}`) ?? null, month: s.month, seq: s.seq,
+    id: s.id, sellerType: s.sellerType, sellerId: s.sellerId, sellerName: names.get(`${payee.accountKind}:${payee.accountId}`) ?? null, bank: bankOf(banks, payee.accountKind, payee.accountId), month: s.month, seq: s.seq,
     gross: moneyToApi(s.grossAmount), refunds: moneyToApi(s.refundAmount), deductions: s.deductions, deductionTotal: moneyToApi(s.deductionTotal), net: moneyToApi(s.netAmount),
     carryIn: moneyToApi(s.carryIn), payable: moneyToApi(s.payableAmount), orderCount: s.orderCount, status: s.status, carriedIntoId: s.carriedIntoId,
-    payout: s.payout ? payoutView(s.payout, names) : null,
+    payout: s.payout ? payoutView(s.payout, names, banks) : null,
   };
 }
 
@@ -453,7 +457,9 @@ export async function commerceMonthOverview(db: Db, q: unknown, now = new Date()
     const rows = await openStatementRows(db, month);
     const by = new Map<string, Row[]>();
     for (const r of rows) by.set(supplierKey(r.order.sellerType, r.order.sellerId), [...(by.get(supplierKey(r.order.sellerType, r.order.sellerId)) ?? []), r]);
-    const names = await accountNames(db, [...by.values()].map((l) => supplierPayee(l[0]!.order.sellerType, l[0]!.order.sellerId)));
+    const payees = [...by.values()].map((l) => supplierPayee(l[0]!.order.sellerType, l[0]!.order.sellerId));
+    const names = await accountNames(db, payees);
+    const banks = await payeeBanks(db, payees);
     preview = await Promise.all(
       [...by.values()].map(async (list) => {
         const { sellerType, sellerId } = list[0]!.order;
@@ -461,7 +467,7 @@ export async function commerceMonthOverview(db: Db, q: unknown, now = new Date()
         const carryIn = (await carriedFor(db, sellerType, sellerId!)).reduce((a, s) => a + s.payableAmount, ZERO);
         const payee = supplierPayee(sellerType, sellerId);
         return {
-          sellerType, sellerId, sellerName: names.get(`${payee.accountKind}:${payee.accountId}`) ?? null, month, gross: moneyToApi(t.gross), refunds: moneyToApi(t.refunds),
+          sellerType, sellerId, sellerName: names.get(`${payee.accountKind}:${payee.accountId}`) ?? null, bank: bankOf(banks, payee.accountKind, payee.accountId), month, gross: moneyToApi(t.gross), refunds: moneyToApi(t.refunds),
           deductions: deductionsJson(t.deductions), deductionTotal: moneyToApi(t.deductionTotal), net: moneyToApi(t.net), carryIn: moneyToApi(carryIn), payable: moneyToApi(t.net + carryIn),
           orderCount: t.orderIds.length, lateRows: t.lateRows, status: "PREVIEW",
         };
@@ -469,8 +475,12 @@ export async function commerceMonthOverview(db: Db, q: unknown, now = new Date()
     );
   }
   const names = await accountNames(db, [...payouts, ...stmts.map((s) => supplierPayee(s.sellerType, s.sellerId))]);
+  const banks = await payeeBanks(db, [...payouts, ...stmts.map((s) => supplierPayee(s.sellerType, s.sellerId))]);
   const sum = (st?: string) => payouts.filter((p) => !st || p.status === st).reduce((a, p) => a + p.total, ZERO);
-  const supplierStatements = await supplierStatementsOf(db, month, !!closing);
+  const supplierRows = await supplierStatementsOf(db, month, !!closing);
+  const memos = await supplierBankMemos(db, supplierRows.map((x) => x.shopSupplierId));
+  /** bankMemoMasked: the supplier's settlement-account memo, digits masked except the last 4 (null = 계좌 미등록) */
+  const supplierStatements = supplierRows.map((x) => ({ ...x, bankMemoMasked: memos.get(x.shopSupplierId) ?? null }));
   const payoutDueDay = await getSetting(db, "payout.dueDay", now);
   // platform revenue of the month (settlement month basis): seller-item fees + platform-item margins + ad fees (platform share)
   const acc = newRevenueAcc();
@@ -484,8 +494,8 @@ export async function commerceMonthOverview(db: Db, q: unknown, now = new Date()
   return {
     month,
     closing: closing ? { id: closing.id, month: closing.month, closedAt: closing.closedAt.toISOString(), closedBy: closing.closedBy, reopenCount: closing.reopenCount, lastReopenAt: closing.lastReopenAt?.toISOString() ?? null } : null,
-    statements: closing ? stmts.map((s) => statementView(s, names)) : preview,
-    payouts: payouts.map((p) => payoutView(p, names)),
+    statements: closing ? stmts.map((s) => statementView(s, names, banks)) : preview,
+    payouts: payouts.map((p) => payoutView(p, names, banks)),
     totals: { all: moneyToApi(sum()), pending: moneyToApi(sum("PENDING")), paid: moneyToApi(sum("PAID")) },
     /** payout due day (setting payout.dueDay): sellers and 상품 공급자 are paid by this day of the next month */
     payoutDueDay,

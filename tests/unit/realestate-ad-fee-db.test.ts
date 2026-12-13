@@ -127,6 +127,10 @@ d("부동산 광고료 model (DB)", () => {
     expect(a.splits.filter((s) => s.partyCode === "PLATFORM").map((s) => [s.amount, s.isRemainder, s.status, s.accountId])).toEqual([[266_666, false, "RETAINED", null], [2, true, "RETAINED", null]]);
     expect(a.splits.find((s) => s.partyCode === "STORE")).toMatchObject({ accountKind: "STORE", accountId: "seed_store_1", status: "ESTIMATED", ratioBp: 800 });
     expect(a.splits.reduce((x, s) => x + s.amount, 0)).toBe(333_333);
+    // 기간별·업체별: the 2원 rounding row is counted with the platform share (one share), amounts unchanged
+    const day = await R.adminSettlementSummary(db, admin, { groupBy: "party", from: "2026-09-20", to: "2026-09-20" });
+    expect(day.rows.find((r) => r.partyTypeId === "pt_platform")).toMatchObject({ count: 1, total: 266_668 });
+    expect(day.totals).toMatchObject({ count: 3, total: 333_333 });
     // reference rows: computed + stored, never split, no warning
     const refs = fees.filter((f) => f.side !== "AD_FEE");
     expect(refs.map((f) => [f.side, f.feeAmount, f.reference, f.splits.length])).toEqual([["TENANT", 300_000, true, 0], ["LANDLORD", 300_000, true, 0]]);
@@ -191,6 +195,23 @@ d("부동산 광고료 model (DB)", () => {
     expect(await storeShare()).toBe("ESTIMATED");
     expect((await AF.listAdFees(db, admin, { status: "awaiting" })).items.some((i) => i.inquiryId === A.inq)).toBe(false);
     expect((await AF.listAdFees(db, admin, { status: "partial" })).items.find((i) => i.inquiryId === A.inq)).toMatchObject({ paid: 100_000, remaining: 266_666, total: 366_666 });
+    // default tab 미수 = 입금 대기 + 일부 입금 (partly paid fees stay visible); counts per tab
+    const unpaid = await AF.listAdFees(db, admin, {});
+    expect(unpaid.status).toBe("unpaid");
+    expect(unpaid.items.find((i) => i.inquiryId === A.inq)).toMatchObject({ paid: 100_000, remaining: 266_666 });
+    expect(unpaid.counts.unpaid).toBe(unpaid.counts.awaiting + unpaid.counts.partial);
+    expect(unpaid.counts.unpaid).toBe(unpaid.items.length);
+    expect(unpaid.counts.partial).toBe((await AF.listAdFees(db, admin, { status: "partial" })).items.length);
+    // display: the rounding row (2원) is folded into the remainder party's row; Σ unchanged
+    const shares = unpaid.items.find((i) => i.inquiryId === A.inq)!.shares;
+    expect(shares.filter((x) => x.partyCode === "PLATFORM").map((x) => [x.amount, x.roundingAmount, x.isRemainder])).toEqual([[266_668, 2, true]]);
+    expect(shares.reduce((a, x) => a + x.amount, 0)).toBe(333_333);
+    // 계약 확인 대기: the submitted (not yet confirmed) contract is listed; ADMIN only
+    const waiting = await AF.pendingContractSubmissions(db, admin);
+    expect(waiting.items.find((x) => x.inquiryId === pending)).toMatchObject({ listingNo: expect.any(String), officeName: expect.any(String), adFee: expect.any(Number) });
+    expect(waiting.items.some((x) => x.inquiryId === A.inq)).toBe(false);
+    expect(waiting.count).toBe(waiting.items.length);
+    expect(await code(AF.pendingContractSubmissions(db, broker1))).toBe("FORBIDDEN");
     // over-payment refused: service + DB trigger (a direct insert)
     expect(await code(AF.recordAdFeeReceipt(db, admin, A.inq, receipt("2026-10-03", 266_667), "ip", NOV1))).toBe("AMOUNT_EXCEEDS_REMAINING");
     const subId = (await sub()).id;
@@ -239,6 +260,30 @@ d("부동산 광고료 model (DB)", () => {
     const inOct = await db.feeSplit.findMany({ where: { fee: { contractId: A.contractId }, payoutId: { not: null } }, include: { payout: true } });
     expect(inOct.map((s) => [s.partyTypeId, Number(s.amount), s.payout!.month]).sort()).toEqual([["pt_interpreter", 39_999, "2026-10"], ["pt_store", 26_666, "2026-10"]]);
     expect(oct.payouts.find((p) => p.partyCode === "STORE")!.total).toBeGreaterThanOrEqual(26_666);
+    // where to send the money: store → bank + masked number + holder; assigned interpreter → account managed outside the app
+    const octList = await P.listPayouts(db, { month: "2026-10" });
+    const storePay = octList.payouts.find((p) => p.accountKind === "STORE" && p.accountId === "seed_store_1")!;
+    expect(storePay.bank).toEqual({ status: "REGISTERED", bankName: expect.any(String), accountMasked: expect.stringMatching(/^\*{4}\d{4}$/), holder: expect.any(String) });
+    expect(JSON.stringify(octList)).not.toContain((await db.store.findUniqueOrThrow({ where: { id: "seed_store_1" } })).bankAccount);
+    expect(octList.payouts.find((p) => p.partyCode === "INTERPRETER")!.bank).toEqual({ status: "EXTERNAL" });
+    // '전체 번호 보기': full number, PII-logged; interpreter: nothing read; ADMIN only
+    const PB = await import("@/server/settlement/payee-bank");
+    const logs = () => db.piiAccessLog.count({ where: { purpose: "settlement.payee_bank" } });
+    const before = await logs();
+    const full = await PB.revealPayeeBank(db, admin, { accountKind: "STORE", accountId: "seed_store_1" }, "ip");
+    expect(full).toMatchObject({ registered: true, bankAccount: (await db.store.findUniqueOrThrow({ where: { id: "seed_store_1" } })).bankAccount });
+    expect(await logs()).toBe(before + 1);
+    const ip = octList.payouts.find((p) => p.partyCode === "INTERPRETER")!;
+    expect(await PB.revealPayeeBank(db, admin, { accountKind: ip.accountKind, accountId: ip.accountId }, "ip")).toMatchObject({ registered: false, external: true });
+    expect(await logs()).toBe(before + 1);
+    for (const who of [broker1, store, interp]) expect(await code(PB.revealPayeeBank(db, who, { accountKind: "STORE", accountId: "seed_store_1" }))).toBe("FORBIDDEN");
+    expect(await code(PB.revealPayeeBank(db, admin, { accountKind: "STORE", accountId: "nope" }))).toBe("NOT_FOUND");
+    // 이체 목록 (full numbers, PII-logged per payee)
+    const tl = await PB.transferList(db, admin, octList.payouts, "ip");
+    expect(tl.length).toBe(octList.payouts.filter((p) => p.status === "PENDING").length);
+    expect(tl.find((r) => r[8] === ip.id)?.[3]).toBe("앱 밖에서 관리");
+    expect(await db.piiAccessLog.count({ where: { purpose: "settlement.transfer_list", targetId: "seed_store_1" } })).toBeGreaterThanOrEqual(1);
+    expect(await code(PB.transferList(db, broker1, octList.payouts))).toBe("FORBIDDEN");
     // payout lock: no receipt can be undone any more — service + DB triggers (delete / derived state / legacy columns)
     const now3 = (await sub()).adFeePayment!.receipts.map((x) => x.id);
     for (const id of now3) expect(await code(AF.undoAdFeeReceipt(db, admin, A.inq, { receiptId: id, reason: "x" }))).toBe("PAYOUT_LOCKED");
@@ -372,14 +417,15 @@ d("부동산 광고료 model (DB)", () => {
     await AF.recordAdFeeReceipt(db, admin, b1, receipt("2026-11-11", 50_000), "ip", DEC2);
 
     const mar = await AF.monthlyAdFeeSummary(db, admin, { from: "2025-03" }, DEC2);
-    expect([...mar.items].sort((x, y) => x.officeId.localeCompare(y.officeId))).toEqual([
+    const pick = ({ month, officeId, officeName, contracts, adFee, vat, total, paid, unpaid }: (typeof mar.items)[number]) => ({ month, officeId, officeName, contracts, adFee, vat, total, paid, unpaid });
+    expect([...mar.items].sort((x, y) => x.officeId.localeCompare(y.officeId)).map(pick)).toEqual([
       // 500,000 VAT 50,000; 333,333 VAT 33,333 → 833,333 + 83,333 = 916,666; paid 366,666 + 200,000
       { month: "2025-03", officeId: "seed_office_1", officeName: expect.any(String), contracts: 2, adFee: 833_333, vat: 83_333, total: 916_666, paid: 566_666, unpaid: 350_000 },
       { month: "2025-03", officeId: "seed_office_2", officeName: expect.any(String), contracts: 1, adFee: 200_000, vat: 20_000, total: 220_000, paid: 50_000, unpaid: 170_000 },
     ]);
     expect(mar.totals).toEqual({ contracts: 3, adFee: 1_033_333, vat: 103_333, total: 1_136_666, paid: 616_666, unpaid: 520_000 });
     const range = await AF.monthlyAdFeeSummary(db, admin, { from: "2025-03", to: "2025-04" }, DEC2);
-    expect(range.items.filter((i) => i.month === "2025-04")).toEqual([{ month: "2025-04", officeId: "seed_office_1", officeName: expect.any(String), contracts: 1, adFee: 100_000, vat: 10_000, total: 110_000, paid: 0, unpaid: 110_000 }]);
+    expect(range.items.filter((i) => i.month === "2025-04").map(pick)).toEqual([{ month: "2025-04", officeId: "seed_office_1", officeName: expect.any(String), contracts: 1, adFee: 100_000, vat: 10_000, total: 110_000, paid: 0, unpaid: 110_000 }]);
     // default = the current KST month; CSV of the same rows
     expect((await AF.monthlyAdFeeSummary(db, admin, {}, DEC2)).from).toBe("2026-12");
     const csv = AF.monthlyAdFeeCsv(mar);
@@ -388,6 +434,18 @@ d("부동산 광고료 model (DB)", () => {
     expect(lines).toHaveLength(3);
     expect(lines[0]).toContain('"미수금"');
     expect(lines.some((l) => l.includes('"seed_office_1"') && l.endsWith('"566666","350000"'))).toBe(true);
+    // tax-invoice facts of the office + 물건 번호 per row (read from the office / contracts)
+    const o1 = await db.brokerOffice.findUniqueOrThrow({ where: { id: "seed_office_1" } });
+    const r1 = mar.items.find((i) => i.officeId === "seed_office_1")!;
+    expect(r1).toMatchObject({ bizRegNo: o1.bizRegNo ?? "", representative: o1.brokerName, vatType: o1.vatType });
+    expect(r1.listingNos).toHaveLength(2);
+    expect(lines[0]).toContain('"사업자등록번호","대표자 성명","과세 유형","물건 번호"');
+    expect(lines.find((l) => l.includes('"seed_office_1"'))).toContain(r1.listingNos.join(" "));
+    // per-contract CSV
+    const det = AF.monthlyAdFeeDetailCsv(mar);
+    expect(det.filename).toBe("ad-fee-contracts-2025-03.csv");
+    expect(det.body.replace(/^﻿/, "").trim().split("\r\n")).toHaveLength(1 + 3);
+    expect(mar.details.map((x) => x.listingNo).sort()).toEqual([...r1.listingNos, ...mar.items.find((i) => i.officeId === "seed_office_2")!.listingNos].sort());
     // validation + ADMIN only
     expect(await code(AF.monthlyAdFeeSummary(db, admin, { from: "2025-13" }, DEC2))).toBe("BAD_MONTH");
     expect(await code(AF.monthlyAdFeeSummary(db, admin, { from: "2025-04", to: "2025-03" }, DEC2))).toBe("BAD_PERIOD");

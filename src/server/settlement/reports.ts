@@ -182,6 +182,9 @@ export async function adminSettlementSummary(db: Db, actor: Actor, q: unknown, n
   const names = b.groupBy === "account" ? await accountNames(db, shares) : new Map<string, string>();
   type Row = { key: string; label: string; partyTypeId?: string; accountKind?: string | null; accountId?: string | null; count: number; total: number } & Record<ShareStatus, number>;
   const rows = new Map<string, Row & { sort: number }>();
+  // display: a rounding remainder row (원 단위 끝수) counts as part of its party's own share of the same fee, not as one more share
+  const shareKey = (s: { feeId: string; partyTypeId: string; accountKind: string | null; accountId: string | null; note: string | null }) => `${s.feeId}|${s.partyTypeId}|${s.accountKind ?? ""}|${s.accountId ?? ""}|${s.note ?? ""}`;
+  const hosts = new Set(shares.filter((s) => !s.isRemainder).map(shareKey));
   for (const s of shares) {
     const sub = s.fee.contract.submission;
     const basis = shareBasisAt(s.fee.side, sub);
@@ -204,7 +207,7 @@ export async function adminSettlementSummary(db: Db, actor: Actor, q: unknown, n
     }
     const r = rows.get(key) ?? { key, label, ...extra, count: 0, total: 0, ESTIMATED: 0, PAYABLE: 0, IN_PAYOUT: 0, PAID: 0, RETAINED: 0, UNRESOLVED: 0, sort: s.partyType.sort };
     const amt = moneyToApi(s.amount);
-    r.count += 1;
+    if (!(s.isRemainder && hosts.has(shareKey(s)))) r.count += 1;
     r.total += amt;
     r[status] += amt;
     rows.set(key, r);

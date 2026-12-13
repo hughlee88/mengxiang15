@@ -36,6 +36,7 @@ import { getFeeRuleVersionAt } from "./fee-rules";
 import { csvDocument } from "../csv";
 import { assertMonth, kstMonthOf, kstMonthRange } from "./months";
 import { applyRounding, type RoundingRule } from "./rounding";
+import { mergeRoundingRows, samePartyAndPayee } from "./display";
 
 type DbLike = Db | Tx;
 const B = (n: number | bigint | string) => BigInt(n);
@@ -325,7 +326,7 @@ export async function undoAdFeeReceipt(db: Db, actor: Actor, inquiryId: string, 
 const periodParser = async () => (await import("../stores/stats")).parsePeriod;
 
 export const adminAdFeeQuery = z
-  .object({ status: z.enum(["awaiting", "partial", "received"]).optional(), from: z.iso.date().optional(), to: z.iso.date().optional() })
+  .object({ status: z.enum(["unpaid", "awaiting", "partial", "received"]).optional(), from: z.iso.date().optional(), to: z.iso.date().optional() })
   .strict();
 
 const adminInclude = {
@@ -349,20 +350,28 @@ const adminInclude = {
 const liveAdFeeWhere: Prisma.ContractSubmissionWhereInput = { status: "CONFIRMED", adFeeAmount: { not: null }, contract: { is: { currentForInquiryId: { not: null } } } };
 
 /**
- * GET /api/admin/settlement/ad-fees?status=awaiting|partial|received&from&to — ADMIN. awaiting: every confirmed live
- * ad-fee contract without any payment; partial: paid in part (no period); received: fully paid with the full-payment
- * date in the KST period. Items carry paid so far / remaining and the receipts.
+ * GET /api/admin/settlement/ad-fees?status=unpaid|awaiting|partial|received&from&to — ADMIN. unpaid (default, 미수):
+ * awaiting + partial; awaiting: every confirmed live ad-fee contract without any payment; partial: paid in part (no
+ * period); received: fully paid with the full-payment date in the KST period. Items carry paid so far / remaining and
+ * the receipts; `counts` = number of contracts per tab (received: in the period).
  */
 export async function listAdFees(db: Db, actor: Actor, q: unknown, now = new Date()) {
   if (!can(actor.role, "settlement:manage")) throw forbidden();
   const b = adminAdFeeQuery.parse(q);
-  const status = b.status ?? "awaiting";
+  const status = b.status ?? "unpaid";
   const p = (await periodParser())(b, now);
-  const where: Prisma.ContractSubmissionWhereInput =
-    status === "awaiting" ? { ...liveAdFeeWhere, adFeePaidAmount: 0 }
-    : status === "partial" ? { ...liveAdFeeWhere, adFeePaidAmount: { gt: 0 }, adFeePaidInFullOn: null }
-    : { ...liveAdFeeWhere, adFeePaidInFullOn: { gte: new Date(`${p.from}T00:00:00.000Z`), lte: new Date(`${p.to}T00:00:00.000Z`) } };
-  const rows = await db.contractSubmission.findMany({ where, include: adminInclude, orderBy: status === "received" ? { adFeePaidInFullOn: "desc" } : { reviewedAt: "asc" }, take: 500 });
+  const whereOf: Record<typeof status, Prisma.ContractSubmissionWhereInput> = {
+    unpaid: { ...liveAdFeeWhere, adFeePaidInFullOn: null },
+    awaiting: { ...liveAdFeeWhere, adFeePaidAmount: 0 },
+    partial: { ...liveAdFeeWhere, adFeePaidAmount: { gt: 0 }, adFeePaidInFullOn: null },
+    received: { ...liveAdFeeWhere, adFeePaidInFullOn: { gte: new Date(`${p.from}T00:00:00.000Z`), lte: new Date(`${p.to}T00:00:00.000Z`) } },
+  };
+  const rows = await db.contractSubmission.findMany({ where: whereOf[status], include: adminInclude, orderBy: status === "received" ? { adFeePaidInFullOn: "desc" } : { reviewedAt: "asc" }, take: 500 });
+  const counts = {
+    awaiting: await db.contractSubmission.count({ where: whereOf.awaiting }),
+    partial: await db.contractSubmission.count({ where: whereOf.partial }),
+    received: await db.contractSubmission.count({ where: whereOf.received }),
+  };
   const names = await accountNames(db, [
     ...rows.flatMap((r) => r.contract?.fees.flatMap((f) => f.splits) ?? []),
     ...rows.map((r) => ({ accountKind: AccountKind.OFFICE, accountId: r.officeId })),
@@ -379,16 +388,22 @@ export async function listAdFees(db: Db, actor: Actor, q: unknown, now = new Dat
       payment: pay,
       paid: pay?.paid ?? 0, remaining: pay?.remaining ?? moneyToApi(amount + vat),
       inPayout: !!fee?.splits.some((s) => s.payoutId),
-      shares: (fee?.splits ?? []).map((s) => ({
-        partyCode: s.partyType.code, partyName: s.partyType.nameKo, ratioBp: s.ratioBp, amount: moneyToApi(s.amount), isRemainder: s.isRemainder, note: s.note,
-        accountName: s.accountKind && s.accountId ? (names.get(`${s.accountKind}:${s.accountId}`) ?? null) : null,
-      })),
+      /** display: the rounding remainder row is folded into its party's row (roundingAmount; stored splits unchanged) */
+      shares: mergeRoundingRows(
+        (fee?.splits ?? []).map((s) => ({
+          partyCode: s.partyType.code, partyName: s.partyType.nameKo, ratioBp: s.ratioBp, amount: moneyToApi(s.amount), isRemainder: s.isRemainder, note: s.note,
+          accountKind: s.accountKind, accountId: s.accountId,
+          accountName: s.accountKind && s.accountId ? (names.get(`${s.accountKind}:${s.accountId}`) ?? null) : null,
+        })),
+        samePartyAndPayee,
+      ),
     };
   });
   const sum = (f: (i: (typeof items)[number]) => number) => items.reduce((a, i) => a + f(i), 0);
   return {
     status,
     period: status === "received" ? { from: p.from, to: p.to } : null,
+    counts: { unpaid: counts.awaiting + counts.partial, ...counts },
     items,
     totals: { count: items.length, adFee: sum((i) => i.adFee), vat: sum((i) => i.vat), total: sum((i) => i.total), paid: sum((i) => i.paid), remaining: sum((i) => i.remaining) },
   };
@@ -464,7 +479,10 @@ export async function brokerAdFees(db: Db, actor: Actor, q: { from?: string; to?
 
 // ───────────────────────────── monthly totals for tax invoices ─────────────────────────────
 
-export const monthlyAdFeeQuery = z.object({ from: z.string().optional(), to: z.string().optional(), format: z.enum(["json", "csv"]).optional() }).strict();
+export const monthlyAdFeeQuery = z.object({ from: z.string().optional(), to: z.string().optional(), format: z.enum(["json", "csv", "csv-detail"]).optional() }).strict();
+
+/** 과세 유형 (office, staff only) */
+export const VAT_TYPE_KO: Record<string, string> = { GENERAL: "일반과세자", SIMPLIFIED: "간이과세자" };
 
 /**
  * GET /api/admin/settlement/ad-fees/monthly?from=YYYY-MM&to=YYYY-MM[&format=csv] — ADMIN: 월별 광고료 합계 (세금계산서용).
@@ -484,25 +502,50 @@ export async function monthlyAdFeeSummary(db: Db, actor: Actor, q: unknown, now 
   if (end.getTime() - start.getTime() > 24 * 31 * 86_400_000) throw new ApiError(400, "PERIOD_TOO_LONG", "기간은 최대 24개월입니다.");
   const rows = await db.contractSubmission.findMany({
     where: { ...liveAdFeeWhere, reviewedAt: { gte: start, lt: end } },
-    select: { officeId: true, reviewedAt: true, adFeePaidAmount: true, contract: { select: { fees: { where: { side: FeeSide.AD_FEE }, select: { feeAmount: true, brokerVatAmount: true } } } } },
+    select: {
+      officeId: true, inquiryId: true, reviewedAt: true, contractDate: true, adFeePaidAmount: true, adFeePaidInFullOn: true, listing: { select: { listingNo: true } },
+      contract: { select: { fees: { where: { side: FeeSide.AD_FEE }, select: { feeAmount: true, brokerVatAmount: true } } } },
+    },
+    orderBy: [{ reviewedAt: "asc" }, { id: "asc" }],
   });
   const names = await accountNames(db, rows.map((r) => ({ accountKind: AccountKind.OFFICE, accountId: r.officeId })));
-  const byKey = new Map<string, { month: string; officeId: string; count: number; adFee: bigint; vat: bigint; paid: bigint }>();
+  // tax-invoice facts of the office (read only): 사업자등록번호, 대표자 (brokerName), 과세 유형
+  const offices = new Map(
+    (await db.brokerOffice.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.officeId))] } }, select: { id: true, bizRegNo: true, brokerName: true, vatType: true } })).map((o) => [o.id, o]),
+  );
+  const officeFacts = (id: string) => {
+    const o = offices.get(id);
+    return { bizRegNo: o?.bizRegNo ?? "", representative: o?.brokerName ?? "", vatType: o?.vatType ?? null };
+  };
+  const byKey = new Map<string, { month: string; officeId: string; count: number; adFee: bigint; vat: bigint; paid: bigint; listingNos: string[] }>();
+  const details: {
+    month: string; officeId: string; officeName: string | null; inquiryId: string; listingNo: string; contractDate: string; confirmedAt: string;
+    adFee: number; vat: number; total: number; paid: number; unpaid: number; paidInFullOn: string | null;
+  }[] = [];
   for (const r of rows) {
     const fee = r.contract?.fees[0];
     if (!fee || !r.reviewedAt) continue;
     const month = kstMonthOf(r.reviewedAt);
     const key = `${month}|${r.officeId}`;
-    const x = byKey.get(key) ?? { month, officeId: r.officeId, count: 0, adFee: ZERO, vat: ZERO, paid: ZERO };
+    const x = byKey.get(key) ?? { month, officeId: r.officeId, count: 0, adFee: ZERO, vat: ZERO, paid: ZERO, listingNos: [] };
+    const vat = fee.brokerVatAmount ?? ZERO;
     x.count += 1;
     x.adFee += fee.feeAmount;
-    x.vat += fee.brokerVatAmount ?? ZERO;
+    x.vat += vat;
     x.paid += r.adFeePaidAmount;
+    x.listingNos.push(r.listing.listingNo);
     byKey.set(key, x);
+    details.push({
+      month, officeId: r.officeId, officeName: names.get(`${AccountKind.OFFICE}:${r.officeId}`) ?? null, inquiryId: r.inquiryId, listingNo: r.listing.listingNo,
+      contractDate: ymd(r.contractDate), confirmedAt: r.reviewedAt.toISOString(), adFee: moneyToApi(fee.feeAmount), vat: moneyToApi(vat), total: moneyToApi(fee.feeAmount + vat),
+      paid: moneyToApi(r.adFeePaidAmount), unpaid: moneyToApi(fee.feeAmount + vat - r.adFeePaidAmount), paidInFullOn: r.adFeePaidInFullOn ? ymd(r.adFeePaidInFullOn) : null,
+    });
   }
   const items = [...byKey.values()]
     .map((x) => ({
-      month: x.month, officeId: x.officeId, officeName: names.get(`${AccountKind.OFFICE}:${x.officeId}`) ?? null, contracts: x.count,
+      month: x.month, officeId: x.officeId, officeName: names.get(`${AccountKind.OFFICE}:${x.officeId}`) ?? null, ...officeFacts(x.officeId), contracts: x.count,
+      /** 물건 번호 of the contracts in this row */
+      listingNos: x.listingNos,
       adFee: moneyToApi(x.adFee), vat: moneyToApi(x.vat), total: moneyToApi(x.adFee + x.vat), paid: moneyToApi(x.paid), unpaid: moneyToApi(x.adFee + x.vat - x.paid),
     }))
     .sort((a, c) => a.month.localeCompare(c.month) || (a.officeName ?? "").localeCompare(c.officeName ?? "") || a.officeId.localeCompare(c.officeId));
@@ -510,16 +553,61 @@ export async function monthlyAdFeeSummary(db: Db, actor: Actor, q: unknown, now 
   return {
     from, to, basis: "CONFIRMED_MONTH" as const, items,
     totals: { contracts: sum("contracts"), adFee: sum("adFee"), vat: sum("vat"), total: sum("total"), paid: sum("paid"), unpaid: sum("unpaid") },
+    /** one row per contract (format=csv-detail) */
+    details: details.map((d) => ({ ...d, ...officeFacts(d.officeId) })),
   };
 }
 
-export const MONTHLY_CSV_COLUMNS = ["기준월(계약 확인)", "사무소", "사무소 ID", "계약 건수", "광고료(공급가액)", "부가세", "합계", "입금액", "미수금"] as const;
+export const MONTHLY_CSV_COLUMNS = [
+  "기준월(계약 확인)", "사무소", "사무소 ID", "사업자등록번호", "대표자 성명", "과세 유형", "물건 번호", "계약 건수", "광고료(공급가액)", "부가세", "합계", "입금액", "미수금",
+] as const;
+export const MONTHLY_DETAIL_CSV_COLUMNS = [
+  "기준월(계약 확인)", "사무소", "사무소 ID", "사업자등록번호", "대표자 성명", "과세 유형", "물건 번호", "계약일", "계약 확인", "전액 입금일", "광고료(공급가액)", "부가세", "합계", "입금액", "미수금",
+] as const;
+
+const vatTypeKo = (v: string | null) => (v ? (VAT_TYPE_KO[v] ?? v) : "미입력");
 
 /** CSV of monthlyAdFeeSummary (same cell quoting / BOM / CRLF as the archive manifest.csv — server/csv.ts) */
 export function monthlyAdFeeCsv(s: Awaited<ReturnType<typeof monthlyAdFeeSummary>>): { filename: string; body: string } {
-  const rows = s.items.map((i) => [i.month, i.officeName ?? "", i.officeId, i.contracts, i.adFee, i.vat, i.total, i.paid, i.unpaid]);
+  const rows = s.items.map((i) => [i.month, i.officeName ?? "", i.officeId, i.bizRegNo, i.representative, vatTypeKo(i.vatType), i.listingNos.join(" "), i.contracts, i.adFee, i.vat, i.total, i.paid, i.unpaid]);
   const filename = s.from === s.to ? `ad-fee-monthly-${s.from}.csv` : `ad-fee-monthly-${s.from}_${s.to}.csv`;
   return { filename, body: csvDocument([MONTHLY_CSV_COLUMNS, ...rows]) };
+}
+
+/** per-contract CSV of monthlyAdFeeSummary (format=csv-detail) */
+export function monthlyAdFeeDetailCsv(s: Awaited<ReturnType<typeof monthlyAdFeeSummary>>): { filename: string; body: string } {
+  const rows = s.details.map((d) => [
+    d.month, d.officeName ?? "", d.officeId, d.bizRegNo, d.representative, vatTypeKo(d.vatType), d.listingNo, d.contractDate, kstDateOfIso(d.confirmedAt), d.paidInFullOn ?? "",
+    d.adFee, d.vat, d.total, d.paid, d.unpaid,
+  ]);
+  const filename = s.from === s.to ? `ad-fee-contracts-${s.from}.csv` : `ad-fee-contracts-${s.from}_${s.to}.csv`;
+  return { filename, body: csvDocument([MONTHLY_DETAIL_CSV_COLUMNS, ...rows]) };
+}
+
+const kstDateOfIso = (iso: string) => new Date(new Date(iso).getTime() + 9 * 3_600_000).toISOString().slice(0, 10);
+
+// ───────────────────────────── 계약 확인 대기 ─────────────────────────────
+
+/**
+ * GET /api/admin/settlement/submissions — ADMIN: contract submissions waiting for the operator's confirmation
+ * (SUBMITTED), oldest first, with the office, 물건 번호, 계약일 and the ad fee entered by the office.
+ */
+export async function pendingContractSubmissions(db: Db, actor: Actor) {
+  if (!can(actor.role, "settlement:manage")) throw forbidden();
+  const rows = await db.contractSubmission.findMany({
+    where: { status: "SUBMITTED" },
+    select: { id: true, inquiryId: true, officeId: true, dealKind: true, contractDate: true, adFeeAmount: true, updatedAt: true, listing: { select: { listingNo: true } } },
+    orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
+    take: 500,
+  });
+  const names = await accountNames(db, rows.map((r) => ({ accountKind: AccountKind.OFFICE, accountId: r.officeId })));
+  return {
+    count: rows.length,
+    items: rows.map((r) => ({
+      submissionId: r.id, inquiryId: r.inquiryId, listingNo: r.listing.listingNo, officeId: r.officeId, officeName: names.get(`${AccountKind.OFFICE}:${r.officeId}`) ?? null,
+      dealKind: r.dealKind, contractDate: ymd(r.contractDate), adFee: r.adFeeAmount === null ? null : moneyToApi(r.adFeeAmount), submittedAt: r.updatedAt.toISOString(),
+    })),
+  };
 }
 
 // ───────────────────────────── platform revenue ─────────────────────────────

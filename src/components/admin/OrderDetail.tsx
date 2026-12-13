@@ -145,7 +145,7 @@ export function OrderDetail({ id }: { id: string }) {
               <tbody>
                 {o.lines.map((l) => (
                   <tr key={`${l.sort}-${l.isSupplierRemainder}`}>
-                    <td>{l.partyName}{l.isSupplierRemainder ? <span className="fine"> (나머지)</span> : null}</td>
+                    <td>{partyLabel(o, l)}</td>
                     <td className="fine">{l.accountKind ? (o.splits.find((s) => s.accountId === l.accountId)?.accountName ?? l.accountId) : "플랫폼"}</td>
                     <td className="money nw">{won(l.amount)}</td>
                     <td className="money nw">{won(l.vatAmount)}</td>
@@ -172,7 +172,7 @@ export function OrderDetail({ id }: { id: string }) {
                 <tr key={s.id}>
                   <td className="nw">{SPLIT_KIND_KO[s.kind] ?? s.kind}</td>
                   <td className="nw">{s.month ?? <span className="fine">미정</span>}</td>
-                  <td>{s.partyName}{s.isSupplierRemainder ? <span className="fine"> (나머지)</span> : null}</td>
+                  <td>{partyLabel(o, s)}</td>
                   <td className="fine">{s.accountName ?? (s.accountId ? s.accountId : s.note === "UNRESOLVED_TO_PLATFORM" ? "받을 사람 없음 → 플랫폼" : "플랫폼")}</td>
                   <td className="fine nw">{s.mode === "PCT" ? "%" : s.mode === "FIXED" ? "정액" : s.mode}</td>
                   <td className="money nw">{won(s.base)}</td>
@@ -344,6 +344,12 @@ function NoShowForm({ o, onDone }: { o: OrderView; onDone: (o: OrderView) => voi
   );
 }
 
+/** 당사자 label of a split line; the remainder of a platform-sold order is the platform's own sale (display only) */
+function partyLabel(o: OrderView, l: { partyName: string; isSupplierRemainder: boolean }) {
+  if (l.isSupplierRemainder && o.sellerType === "PLATFORM") return "플랫폼 직접 판매 매출";
+  return <>{l.partyName}{l.isSupplierRemainder ? <span className="fine"> (나머지)</span> : null}</>;
+}
+
 function CloseForm({ o, onDone }: { o: OrderView; onDone: (o: OrderView) => void }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
@@ -355,6 +361,7 @@ function CloseForm({ o, onDone }: { o: OrderView; onDone: (o: OrderView) => void
         className="mini pri"
         disabled={busy}
         onClick={async () => {
+          if (!window.confirm(`주문 ${o.orderNo} (정산 대상 ${won(o.retainedAmount)}, 정산 월 ${o.settleMonth ?? "미정"})을 종료합니다. 종료 후 취소·환불은 운영자 예외 처리로만 할 수 있습니다. 계속할까요?`)) return;
           setBusy(true);
           try {
             onDone(await api<OrderView>(`/api/admin/orders/${o.id}/close`, { method: "POST" }));
