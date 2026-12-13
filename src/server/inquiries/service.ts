@@ -387,7 +387,7 @@ const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
 const iso = (d: Date | null) => d?.toISOString() ?? null;
 
 type Related = {
-  listings: Map<string, { id: string; listingNo: string; sec: string; title: string; officeId: string }>;
+  listings: Map<string, { id: string; listingNo: string; sec: string; title: string; officeId: string; status: string }>;
   offices: Map<string, { id: string; name: string }>;
   stores: Map<string, { id: string; code: string; name: string; status: string }>;
   users: Map<string, { id: string; name: string | null }>;
@@ -409,7 +409,7 @@ async function loadRelated(db: DbLike, rows: Inquiry[], extraStoreIds: string[] 
   const agencyIds = [...new Set(rows.map((r) => r.agencyId).filter((x): x is string => !!x))];
   const tourIds = rows.filter((r) => r.agencyId).map((r) => r.id);
   const [listings, offices, stores, users, subs, bookings, agencies] = await Promise.all([
-    listingIds.length ? db.listing.findMany({ where: { id: { in: listingIds } }, select: { id: true, listingNo: true, sec: true, officeId: true, i18n: { where: { lang: "ko" }, select: { title: true } } } }) : [],
+    listingIds.length ? db.listing.findMany({ where: { id: { in: listingIds } }, select: { id: true, listingNo: true, sec: true, officeId: true, status: true, i18n: { where: { lang: "ko" }, select: { title: true } } } }) : [],
     officeIds.length ? db.brokerOffice.findMany({ where: { id: { in: officeIds } }, select: { id: true, name: true } }) : [],
     storeIds.length ? db.store.findMany({ where: { id: { in: storeIds } }, select: { id: true, code: true, name: true, status: true } }) : [],
     userIds.length ? db.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } }) : [],
@@ -418,7 +418,7 @@ async function loadRelated(db: DbLike, rows: Inquiry[], extraStoreIds: string[] 
     agencyIds.length ? db.agency.findMany({ where: { id: { in: agencyIds } }, select: { id: true, name: true } }) : [],
   ]);
   return {
-    listings: new Map(listings.map((l) => [l.id, { id: l.id, listingNo: l.listingNo, sec: l.sec, title: l.i18n[0]?.title ?? "", officeId: l.officeId }])),
+    listings: new Map(listings.map((l) => [l.id, { id: l.id, listingNo: l.listingNo, sec: l.sec, title: l.i18n[0]?.title ?? "", officeId: l.officeId, status: l.status }])),
     offices: new Map(offices.map((o) => [o.id, o])),
     stores: new Map(stores.map((s) => [s.id, s])),
     users: new Map(users.map((u) => [u.id, u])),
@@ -458,7 +458,8 @@ function itemView(actor: Actor, i: Inquiry, rel: Related, cutoff: Date, missing:
     id: i.id,
     kind: i.kind,
     status: i.status,
-    listing: l ? { id: l.id, listingNo: l.listingNo, sec: l.sec, title: l.title } : null,
+    /** status: listing status (staff only) — "approved" public, "contracted" 계약 완료(비공개) */
+    listing: l ? { id: l.id, listingNo: l.listingNo, sec: l.sec, title: l.title, status: l.status } : null,
     /** SHOP / TOUR / AD target: {type: shop_item | travel_product | partner, id, title (Korean)} */
     target: i.targetType && i.targetType !== "listing" && i.targetId ? { type: i.targetType, id: i.targetId, title: rel.contentTitles.get(`${i.targetType}:${i.targetId}`) ?? "" } : null,
     office: i.officeId ? { id: i.officeId, name: rel.offices.get(i.officeId)?.name ?? "" } : null,

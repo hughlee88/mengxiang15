@@ -8,6 +8,12 @@
  *  reject   pending          → draft     ADMIN — reason required (stored in rejectReason)
  *  hide     approved         → hidden    ADMIN
  *  unhide   hidden           → approved  ADMIN — legal re-checked
+ *  close_contract approved   → contracted 계약 완료(비공개): BROKER(own) / ADMIN (owner decision 2026-12-13). Off every customer
+ *                                         screen; approval (approvedAt) and translations are kept. Idempotent in the
+ *                                         service (already contracted → no-op). Never set automatically by contract confirm.
+ *  relist   contracted       → approved  다시 공개: BROKER(own) / ADMIN — no re-approval; legal / import review re-checked and
+ *                                         the active rent limit (listing.rent.maxCount) applies again
+ *  (withdraw also accepts contracted → draft)
  *
  * Imports (이전 자료 불러오기, src/server/listings/import.ts):
  *  - submit / approve: 409 LEGAL_NOT_CONFIRMED while imported (or ADMIN-edited) legal particulars await the broker's
@@ -23,7 +29,8 @@ import { ApiError } from "../errors";
 import { REAPPROVAL_GROUPS, type ListingFieldGroup } from "../rbac/fields";
 import { can, type Action, type Role } from "../rbac/permissions";
 
-export type TransitionAction = "submit" | "withdraw" | "approve" | "reject" | "hide" | "unhide";
+export type TransitionAction = "submit" | "withdraw" | "approve" | "reject" | "hide" | "unhide" | "close_contract" | "relist";
+export const TRANSITION_ACTIONS = ["submit", "withdraw", "approve", "reject", "hide", "unhide", "close_contract", "relist"] as const satisfies readonly TransitionAction[];
 
 interface Rule {
   from: readonly ListingStatus[];
@@ -41,11 +48,13 @@ interface Rule {
 
 export const TRANSITIONS: Record<TransitionAction, Rule> = {
   submit: { from: ["draft"], to: "pending", permission: "listing:submit", requiresTerms: true, requiresLegalConfirmed: true },
-  withdraw: { from: ["pending", "approved", "hidden"], to: "draft", permission: "listing:withdraw" },
+  withdraw: { from: ["pending", "approved", "hidden", "contracted"], to: "draft", permission: "listing:withdraw" },
   approve: { from: ["pending"], to: "approved", permission: "listing:approve", requiresLegal: true, requiresLegalConfirmed: true, requiresImportReview: true },
   reject: { from: ["pending"], to: "draft", permission: "listing:reject", requiresReason: true },
   hide: { from: ["approved"], to: "hidden", permission: "listing:hide" },
   unhide: { from: ["hidden"], to: "approved", permission: "listing:unhide", requiresLegal: true, requiresImportReview: true },
+  close_contract: { from: ["approved"], to: "contracted", permission: "listing:close_contract" },
+  relist: { from: ["contracted"], to: "approved", permission: "listing:relist", requiresLegal: true, requiresLegalConfirmed: true, requiresImportReview: true },
 };
 
 /** Pure check. Throws ApiError; returns the target status. Ownership is checked separately. */

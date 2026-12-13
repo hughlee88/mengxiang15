@@ -486,7 +486,7 @@ d("부동산 광고료 model (DB)", () => {
     await SET.setSetting(db, "realestate.adFee.splitBp", { STORE: 800, INTERPRETER: 1200 }, admin, { reason: "원래대로" });
   });
 
-  it("매물 공개 중단 (계약 완료): BROKER of the own office or ADMIN, after a contract submission; audited withdraw", async () => {
+  it("이 매물 계약 완료로 내리기: BROKER of the own office or ADMIN, after a contract submission; audited close_contract", async () => {
     const otherOffice = await db.brokerOffice.create({ data: { name: "다른 사무소", addr: "제주시", tel: "064", regNo: "adf", brokerName: "다" } });
     const ob = await db.user.create({ data: { email: `adf_other_${Date.now()}@m15.local`, role: "BROKER", officeId: otherOffice.id, name: "adf other" } });
     const otherBroker = { id: ob.id, role: "BROKER", officeId: otherOffice.id } as Actor;
@@ -496,8 +496,9 @@ d("부동산 광고료 model (DB)", () => {
     for (const who of [interp, store]) expect(await code(S.takeDownListingAfterContract(db, who, inq))).toBe("FORBIDDEN");
     expect(await code(S.takeDownListingAfterContract(db, otherBroker, inq))).toBe("NOT_FOUND");
     const r = await S.takeDownListingAfterContract(db, broker1, inq, "ip");
-    expect(r).toMatchObject({ listingId: "seed_r3", status: "draft", alreadyDown: false });
-    expect(await db.auditLog.count({ where: { targetId: "seed_r3", action: { contains: "withdraw" } } })).toBe(1);
+    // 계약 완료(비공개) (2026-12-13): approval and translations kept, off customer screens
+    expect(r).toMatchObject({ listingId: "seed_r3", status: "contracted", alreadyDown: false });
+    expect(await db.auditLog.count({ where: { targetId: "seed_r3", action: "listing.close_contract" } })).toBe(1);
     expect(await S.takeDownListingAfterContract(db, admin, inq, "ip")).toMatchObject({ alreadyDown: true });
   });
 });

@@ -8,7 +8,7 @@ import { formatWon } from "@/lib/money";
 import type { toStaffListingRow } from "@/server/listings/serialize";
 import { api } from "./api";
 import { ErrorBox } from "./ErrorBox";
-import { REVIEW_KO, SEC_KO, STATUS_KO } from "./labels";
+import { CONTRACT_CLOSE_CONFIRM, RELIST_CONFIRM, REVIEW_KO, SEC_KO, STATUS_KO } from "./labels";
 import { useMe } from "./StaffShell";
 
 type Row = ReturnType<typeof toStaffListingRow>;
@@ -29,6 +29,9 @@ export function ListingList() {
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const canCreate = me.permissions.includes("listing:create");
+  /** 계약 완료(비공개) / 다시 공개 from the list (BROKER own office, ADMIN) */
+  const canClose = me.permissions.includes("listing:close_contract");
+  const [rowMsg, setRowMsg] = useState<string | null>(null);
 
   const load = useCallback(
     async (cursor?: string) => {
@@ -54,6 +57,21 @@ export function ListingList() {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- initial fetch for the current filters
     load();
   }, [load]);
+
+  async function contractAction(r: Row, action: "close_contract" | "relist") {
+    if (!window.confirm(action === "close_contract" ? CONTRACT_CLOSE_CONFIRM : RELIST_CONFIRM)) return;
+    setErr(null);
+    setRowMsg(null);
+    setBusy(true);
+    try {
+      const next = await api<{ status: string; notice: string | null }>(`/api/listings/${r.id}/transition`, { method: "POST", json: { action } });
+      setRows((prev) => prev && prev.map((x) => (x.id === r.id ? { ...x, status: next.status as Row["status"] } : x)));
+      setRowMsg(next.notice ?? `${r.listingNo}: ${action === "close_contract" ? "계약 완료(비공개)로 내렸습니다. 고객 화면에서 사라졌습니다." : "다시 공개했습니다."}`);
+    } catch (e) {
+      setErr(e);
+    }
+    setBusy(false);
+  }
 
   async function create(secV: "rent" | "estate", ptype?: PropertyType) {
     setBusy(true);
@@ -129,6 +147,7 @@ export function ListingList() {
         </label>
       </form>
       <ErrorBox error={err} />
+      {rowMsg && <p className="msg-ok" role="status">{rowMsg}</p>}
       {rows === null ? (
         <div className="empty" role="status">불러오는 중…</div>
       ) : rows.length === 0 ? (
@@ -138,8 +157,10 @@ export function ListingList() {
           {rows.map((r) => {
             const where = r.sec === "rent" ? (r.area ? RENT_AREAS[r.area as RentArea].ko : "") : r.ptype ? PROPERTY_TYPES[r.ptype as PropertyType].ko : "";
             const price = r.dealType === "SALE" ? formatWon(r.sale) : [r.deposit !== null ? `보증금 ${formatWon(r.deposit)}` : "", r.rent !== null ? `월 ${formatWon(r.rent)}` : ""].filter(Boolean).join(" · ");
+            const rowAction = canClose && r.status === "approved" ? "close_contract" : canClose && r.status === "contracted" ? "relist" : null;
             return (
-              <Link key={r.id} className="lrow" href={`/admin/listings/${r.id}`}>
+              <div key={r.id} style={rowAction ? { borderBottom: "1px solid var(--line)", paddingBottom: 8 } : undefined}>
+              <Link className="lrow" href={`/admin/listings/${r.id}`} style={rowAction ? { borderBottom: "none" } : undefined}>
                 {r.cover?.kind === "photo" ? (
                   // eslint-disable-next-line @next/next/no-img-element -- own /api/media
                   <img className="thumb" src={r.cover.url} alt="" loading="lazy" />
@@ -163,6 +184,15 @@ export function ListingList() {
                 </div>
                 <span className="mini" aria-hidden="true">열기</span>
               </Link>
+              {rowAction && (
+                <div className="acts-row" style={{ paddingLeft: 76 }}>
+                  <button type="button" className={`mini${rowAction === "relist" ? " pri" : ""}`} disabled={busy} onClick={() => contractAction(r, rowAction)}>
+                    {rowAction === "close_contract" ? "계약 완료(비공개)로 내리기" : "다시 공개"}
+                    <span className="sr-only"> ({r.listingNo})</span>
+                  </button>
+                </div>
+              )}
+              </div>
             );
           })}
           {meta?.nextCursor && (

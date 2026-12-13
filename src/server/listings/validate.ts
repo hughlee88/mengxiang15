@@ -5,6 +5,7 @@ import { LANGS } from "@/lib/lang";
 import { TRANSLATABLE_KEYS } from "@/lib/translatable";
 import { normalizeExternalLink } from "@/lib/external-link";
 import { formatE6, parseLocationInput } from "@/lib/geo";
+import { TRANSITION_ACTIONS } from "./status";
 
 const keys = <T extends Record<string, unknown>>(o: T) => Object.keys(o) as [keyof T & string, ...(keyof T & string)[]];
 
@@ -264,7 +265,7 @@ export const langParam = z.enum(LANGS);
 
 export const transitionSchema = z
   .object({
-    action: z.enum(["submit", "withdraw", "approve", "reject", "hide", "unhide"]),
+    action: z.enum(TRANSITION_ACTIONS),
     reason: z.string().trim().max(500).optional(),
   })
   .strict();

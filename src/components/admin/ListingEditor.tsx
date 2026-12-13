@@ -14,7 +14,7 @@ import { api, ApiErr } from "./api";
 import { CoordsField, coordsToApi } from "./CoordsField";
 import { formatPoint } from "@/lib/geo";
 import { ErrorBox, MissingList } from "./ErrorBox";
-import { SEC_KO, STATUS_KO, fmtDateTime } from "./labels";
+import { CONTRACT_CLOSE_CONFIRM, RELIST_CONFIRM, SEC_KO, STATUS_KO, fmtDateTime } from "./labels";
 import { MediaManager } from "./MediaManager";
 import { CopyNo } from "./CopyNo";
 import { RawSection } from "./RawSection";
@@ -463,16 +463,20 @@ function StatusPanel({
   async function act(action: string, label: string) {
     setErr(null);
     setMsg(null);
+    if (action === "close_contract" && !window.confirm(CONTRACT_CLOSE_CONFIRM)) return;
+    if (action === "relist" && !window.confirm(RELIST_CONFIRM)) return;
     if (action === "reject" && !reason.trim()) {
       setErr(new ApiErr(400, "REASON_REQUIRED", "반려 사유를 입력하세요."));
       return;
     }
     setBusy(true);
     try {
-      const next = await api<StaffListing>(`/api/listings/${l.id}/transition`, { method: "POST", json: { action, ...(action === "reject" ? { reason } : {}) } });
+      const next = await api<StaffListing & { notice?: string | null }>(`/api/listings/${l.id}/transition`, { method: "POST", json: { action, ...(action === "reject" ? { reason } : {}) } });
       onChange(next);
       const zhPublished = next.i18n["zh-CN"]?.reviewStatus === "published" && !next.i18n["zh-CN"]?.stale;
-      setMsg(action === "approve" || action === "unhide" ? (zhPublished ? `${label} 처리했습니다. 고객 화면에 공개됩니다.` : `${label} 처리했습니다. 중국어 번역 검수가 끝나면 고객 화면에 공개됩니다.`) : `${label} 처리했습니다.`);
+      if (next.notice) setMsg(next.notice);
+      else if (action === "close_contract") setMsg("계약 완료(비공개)로 바꿨습니다. 고객 화면에서 내려갔습니다. 승인·번역은 그대로 남아 있습니다.");
+      else setMsg(action === "approve" || action === "unhide" || action === "relist" ? (zhPublished ? `${label} 처리했습니다. 고객 화면에 공개됩니다.` : `${label} 처리했습니다. 중국어 번역 검수가 끝나면 고객 화면에 공개됩니다.`) : `${label} 처리했습니다.`);
     } catch (e) {
       setErr(e);
     }
@@ -497,7 +501,7 @@ function StatusPanel({
   if (l.importReview === "REQUIRED") approveBlock.push("불러온 자료 검토가 끝나지 않았습니다. 아래 '불러온 자료 검토'에서 검토 완료를 누르세요.");
   if (l.legalConfirmation.required) approveBlock.push("공인중개사가 불러온(또는 운영자가 고친) 법정 표시 항목을 아직 확인하지 않았습니다.");
   // unhide only needs the import review (legal confirmation is checked on submit / approve)
-  const blockList = s === "pending" ? approveBlock : s === "hidden" && l.importReview === "REQUIRED" ? approveBlock.slice(0, 1) : [];
+  const blockList = s === "pending" ? approveBlock : (s === "hidden" || s === "contracted") && l.importReview === "REQUIRED" ? approveBlock.slice(0, 1) : [];
   if (role === "BROKER") {
     if (s === "draft")
       buttons.push(
@@ -506,7 +510,7 @@ function StatusPanel({
         </button>,
       );
     if (s === "pending") buttons.push(<button key="wd" className="mini" disabled={busy} onClick={() => act("withdraw", "회수")}>요청 회수</button>);
-    if (s === "approved" || s === "hidden") buttons.push(<button key="wd" className="mini" disabled={busy} onClick={() => act("withdraw", "공개 중단")}>공개 중단하고 작성 중으로</button>);
+    if (s === "approved" || s === "hidden" || s === "contracted") buttons.push(<button key="wd" className="mini" disabled={busy} onClick={() => act("withdraw", "공개 중단")}>공개 중단하고 작성 중으로</button>);
     if (s === "draft") buttons.push(<button key="del" className="mini" disabled={busy} onClick={remove}>삭제</button>);
   }
   if (role === "ADMIN") {
@@ -531,6 +535,13 @@ function StatusPanel({
         </button>,
       );
   }
+  // 계약 완료(비공개) / 다시 공개 — BROKER of the office and ADMIN (owner decision 2026-12-13)
+  if (role === "BROKER" || role === "ADMIN") {
+    if (s === "approved")
+      buttons.push(<button key="cc" className="mini" disabled={busy} onClick={() => act("close_contract", "계약 완료(비공개)")}>계약 완료(비공개)로 내리기</button>);
+    if (s === "contracted")
+      buttons.push(<button key="rl" className="mini pri" disabled={busy} onClick={() => act("relist", "다시 공개")}>다시 공개</button>);
+  }
   const blocked = l.missingLegal.length > 0;
   // LEGAL_INCOMPLETE already lists every missing item; TERMS_INCOMPLETE (승인 요청) lists only the 임대 조건 → keep the full list
   const showMissing = blocked && !(err instanceof ApiErr && err.code === "LEGAL_INCOMPLETE");
@@ -542,7 +553,14 @@ function StatusPanel({
         현재 상태: <b>{STATUS_KO[s]}</b>
         {l.submittedAt && <span className="fine"> · 요청 {fmtDateTime(l.submittedAt)}</span>}
         {l.approvedAt && <span className="fine"> · 승인 {fmtDateTime(l.approvedAt)}</span>}
+        {s === "contracted" && l.contractClosedAt && <span className="fine"> · 계약 완료로 내림 {fmtDateTime(l.contractClosedAt)}</span>}
       </p>
+      {s === "contracted" && (
+        <p className="fine" style={{ margin: "0 0 8px" }}>
+          계약 완료(비공개): 고객 화면에는 보이지 않습니다. 승인과 번역은 그대로 남아 있어 &lsquo;다시 공개&rsquo;를 누르면 바로 공개됩니다.
+          {role === "BROKER" ? " 법정 표시 항목·임대 조건을 고치면 다시 승인 대기로 바뀝니다." : ""}
+        </p>
+      )}
       {l.rejectReason && <div className="missing">반려 사유: {l.rejectReason}</div>}
       {buttons.length > 0 ? <div className="acts-row">{buttons}</div> : <p className="fine">이 계정에서 할 수 있는 상태 변경이 없습니다.</p>}
       {role === "BROKER" && s === "draft" && dirty && (

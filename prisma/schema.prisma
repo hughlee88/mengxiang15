@@ -66,6 +66,9 @@ enum ListingStatus {
   pending
   approved
   hidden
+  /// 계약 완료(비공개) (owner decision 2026-12-13): contracted → off every customer screen, but the approval and the
+  /// translations are kept; "다시 공개" (relist) puts it back to approved without re-approval. BROKER (own office) / ADMIN.
+  contracted
 }
 
 /// Rental area (demo AREAS): 老衡洞 / 莲洞 / 老济州 / 其他
@@ -732,6 +735,10 @@ model Listing {
   hiddenAt     DateTime? @map("hidden_at")
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  /// 계약 완료(비공개): when / by whom (user id) the listing was taken off for a contract. Cleared on relist / withdraw.
+  contractClosedAt DateTime? @map("contract_closed_at")
+  contractClosedBy String?   @map("contract_closed_by")
 
   /// physical unit (호실) this listing advertises — reuse of media / fixed data across re-listings (2026-12-04)
   propertyId       String?            @map("property_id")

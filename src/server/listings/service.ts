@@ -143,6 +143,12 @@ export function listingSearchFilter(qRaw: string | undefined): Prisma.ListingWhe
 /** 번역 검수 대기: no published, up-to-date zh-CN translation (customers read zh-CN, so it is not fully public yet) */
 export const ZH_TODO_FILTER: Prisma.ListingWhereInput = { NOT: { i18n: { some: { lang: "zh_CN", reviewStatus: "published", sourceChangedAt: null } } } };
 
+/**
+ * Rent listings counted against listing.rent.maxCount: every rent listing except 계약 완료(비공개) ones (decision
+ * 2026-12-13 — a contracted rental is off the market; "다시 공개" checks the limit again).
+ */
+export const RENT_LIMIT_WHERE: Prisma.ListingWhereInput = { sec: "rent", status: { not: "contracted" } };
+
 export async function listListings(actor: Actor, q: { sec?: "rent" | "estate"; status?: ListingStatus; officeId?: string; q?: string; zh?: "todo"; take?: number; cursor?: string }) {
   const filters: Prisma.ListingWhereInput = {};
   if (q.zh === "todo") Object.assign(filters, ZH_TODO_FILTER);
@@ -162,7 +168,7 @@ export async function listListings(actor: Actor, q: { sec?: "rent" | "estate"; s
     ...(q.cursor ? { cursor: { id: q.cursor }, skip: 1 } : {}),
   });
   const page = rows.slice(0, take);
-  const rentCount = await getDb().listing.count({ where: { sec: "rent" } });
+  const rentCount = await getDb().listing.count({ where: RENT_LIMIT_WHERE });
   const rentMax = await getSetting(getDb(), "listing.rent.maxCount");
   return {
     items: page.map(toStaffListingRow),
@@ -234,7 +240,7 @@ export async function createListing(actor: Actor, body: unknown, ip: string) {
     async (tx) => {
       if (sec === "rent") {
         const max = await getSetting(tx, "listing.rent.maxCount");
-        const n = await tx.listing.count({ where: { sec: "rent" } });
+        const n = await tx.listing.count({ where: RENT_LIMIT_WHERE });
         if (n >= max) throw new ApiError(409, "RENT_LIMIT", `임대 매물은 최대 ${max}건까지 등록할 수 있습니다.`, { max, count: n });
       }
       const { data } = patchToData(patch, { ptype, sec, est: {} });
@@ -288,6 +294,9 @@ export async function updateListing(actor: Actor, id: string, body: unknown, ip:
     data.submittedAt = new Date();
     data.approvedAt = null;
     data.approvedBy = null;
+    // a contracted listing edited into re-approval leaves the 계약 완료(비공개) state
+    data.contractClosedAt = null;
+    data.contractClosedBy = null;
   }
   const now = new Date();
   const legalTouched = groups.includes("legal") || groups.includes("est");
@@ -344,10 +353,22 @@ export async function deleteListing(actor: Actor, id: string, ip: string) {
   return { id, deleted: true };
 }
 
+/** 계약 완료(비공개) / 다시 공개 pressed again (or the other side was first): no change, this message instead */
+const NOOP_NOTICE: Partial<Record<TransitionAction, { already: ListingStatus; notice: string }>> = {
+  close_contract: { already: "contracted", notice: "이미 계약 완료(비공개) 상태입니다. 바뀐 것은 없습니다." },
+  relist: { already: "approved", notice: "이미 공개 중인 매물입니다. 바뀐 것은 없습니다." },
+};
+
 export async function transitionListing(actor: Actor, id: string, action: TransitionAction, reason: string | undefined, ip: string) {
   const l = await load(id);
   // read access first (404 for other offices), then write ownership for brokers
   assertListingAccess(actor, l, actor.role === "ADMIN" ? "read" : "write");
+  const noop = NOOP_NOTICE[action];
+  // first one wins: a second 계약 완료 / 다시 공개 press is a no-op with a clear message (permission still checked)
+  if (noop && l!.status === noop.already) {
+    if (!can(actor.role, `listing:${action}` as Parameters<typeof can>[1])) throw forbidden();
+    return { ...(await getListing(actor, id)), changed: false, notice: noop.notice };
+  }
   const to = planTransition(actor.role, action, l!.status, {
     missing: missingFor(l!), reason, legalUnconfirmed: legalUnconfirmed(l!), importReviewRequired: l!.importReview === "REQUIRED",
   });
@@ -358,25 +379,46 @@ export async function transitionListing(actor: Actor, id: string, action: Transi
   if (publish) Object.assign(data, { approvedAt: now, approvedBy: actor.id, hiddenAt: null, rejectReason: null, ...(l!.firstApprovedAt ? {} : { firstApprovedAt: now }) });
   if (action === "reject") Object.assign(data, { rejectReason: reason!.trim(), approvedAt: null, approvedBy: null });
   if (action === "hide") Object.assign(data, { hiddenAt: now });
-  if (action === "withdraw") Object.assign(data, { approvedAt: null, approvedBy: null });
+  if (action === "withdraw") Object.assign(data, { approvedAt: null, approvedBy: null, contractClosedAt: null, contractClosedBy: null });
+  // 계약 완료(비공개): approvedAt / approvedBy and the translations stay as they are → relist needs no re-approval
+  if (action === "close_contract") Object.assign(data, { contractClosedAt: now, contractClosedBy: actor.id });
+  if (action === "relist") Object.assign(data, { contractClosedAt: null, contractClosedBy: null });
   const db = getDb();
-  await db.$transaction(async (tx) => {
-    // optimistic concurrency: only transition from the status we validated against
-    const r = await tx.listing.updateMany({ where: { id, status: l!.status }, data: data as Prisma.ListingUncheckedUpdateManyInput });
-    if (r.count !== 1) throw new ApiError(409, "STATUS_CHANGED", "다른 사용자가 상태를 먼저 바꿨습니다. 새로고침 후 다시 시도하세요.");
-    await writeAudit(tx, { actor, action: `listing.${action}`, targetType: "listing", targetId: id, before: { status: l!.status }, after: { status: to, reason: reason ?? null }, ip });
-    if (publish) {
-      // the published listing becomes the unit's own record for future re-listing; reviewed imports lose their import flags
-      if (l!.propertyId) await tx.property.update({ where: { id: l!.propertyId }, data: { masterListingId: id } });
-      await tx.media.updateMany({ where: { listingId: id, flag: SIBLING_UNIT_FLAG }, data: { flag: null } });
+  try {
+    await db.$transaction(
+      async (tx) => {
+        if (action === "relist" && l!.sec === "rent") {
+          // a contracted rental did not count toward the active rent limit; coming back it does again
+          const max = await getSetting(tx, "listing.rent.maxCount");
+          const n = await tx.listing.count({ where: { AND: [RENT_LIMIT_WHERE, { id: { not: id } }] } });
+          if (n >= max) throw new ApiError(409, "RENT_LIMIT", `임대 매물은 최대 ${max}건까지 공개할 수 있습니다. 다른 임대 매물을 정리한 뒤 다시 공개하세요.`, { max, count: n });
+        }
+        // optimistic concurrency: only transition from the status we validated against
+        const r = await tx.listing.updateMany({ where: { id, status: l!.status }, data: data as Prisma.ListingUncheckedUpdateManyInput });
+        if (r.count !== 1) throw new ApiError(409, "STATUS_CHANGED", "다른 사용자가 상태를 먼저 바꿨습니다. 새로고침 후 다시 시도하세요.");
+        await writeAudit(tx, { actor, action: `listing.${action}`, targetType: "listing", targetId: id, before: { status: l!.status }, after: { status: to, reason: reason ?? null }, ip });
+        if (publish) {
+          // the published listing becomes the unit's own record for future re-listing; reviewed imports lose their import flags
+          if (l!.propertyId) await tx.property.update({ where: { id: l!.propertyId }, data: { masterListingId: id } });
+          await tx.media.updateMany({ where: { listingId: id, flag: SIBLING_UNIT_FLAG }, data: { flag: null } });
+        }
+        if (action === "submit" && l!.importReview === "REQUIRED")
+          await notifyListingImportReview(tx, {
+            listingId: id, listingNo: l!.listingNo, officeName: l!.office.name, sourceListingNo: l!.importedFrom?.listingNo ?? "",
+            scope: l!.importScope === "building" ? "building" : "unit", at: now,
+          });
+      },
+      action === "relist" ? { isolationLevel: "Serializable" } : undefined,
+    );
+  } catch (e) {
+    // the other side was faster with the same 계약 완료 / 다시 공개 → same no-op answer
+    if (noop && e instanceof ApiError && e.code === "STATUS_CHANGED") {
+      const cur = await db.listing.findUnique({ where: { id }, select: { status: true } });
+      if (cur?.status === noop.already) return { ...(await getListing(actor, id)), changed: false, notice: noop.notice };
     }
-    if (action === "submit" && l!.importReview === "REQUIRED")
-      await notifyListingImportReview(tx, {
-        listingId: id, listingNo: l!.listingNo, officeName: l!.office.name, sourceListingNo: l!.importedFrom?.listingNo ?? "",
-        scope: l!.importScope === "building" ? "building" : "unit", at: now,
-      });
-  });
-  return getListing(actor, id);
+    throw e;
+  }
+  return { ...(await getListing(actor, id)), changed: true, notice: null as string | null };
 }
 
 export async function putListingI18n(actor: Actor, id: string, lang: ApiLang, body: unknown, ip: string) {

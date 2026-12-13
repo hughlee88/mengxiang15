@@ -4,7 +4,7 @@ import { createListing, listListings } from "@/server/listings/service";
 
 const q = z.object({
   sec: z.enum(["rent", "estate"]).optional(),
-  status: z.enum(["draft", "pending", "approved", "hidden"]).optional(),
+  status: z.enum(["draft", "pending", "approved", "hidden", "contracted"]).optional(),
   officeId: z.string().max(40).optional(),
   /** listing number ("R-00012", "r12", "12") or title substring */
   q: z.string().max(100).optional(),

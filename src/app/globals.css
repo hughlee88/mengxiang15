@@ -255,6 +255,7 @@ textarea{padding:10px 12px;resize:vertical}
 .bd.pending{background:var(--warn);color:var(--warnInk)}
 .bd.approved{background:var(--okBg);color:var(--okInk)}
 .bd.hidden{background:#444;color:#fff}
+.bd.contracted{background:#5b4a8a;color:#fff}
 .bd.miss{background:var(--errBg);color:var(--errInk)}
 .bd.pub{background:var(--okBg);color:var(--okInk)}
 .lock{font-size:12px;padding:2px 8px;border-radius:6px;background:var(--card);color:var(--soft);margin-left:6px;font-weight:400;vertical-align:middle}

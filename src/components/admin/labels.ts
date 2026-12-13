@@ -1,6 +1,10 @@
 import { EST_FIELDS, LEGAL_FIELDS, OFFICE_FIELDS, TERMS_FIELDS } from "@/lib/listing-fields";
 
-export const STATUS_KO: Record<string, string> = { draft: "작성 중", pending: "승인 대기", approved: "공개", hidden: "숨김" };
+export const STATUS_KO: Record<string, string> = { draft: "작성 중", pending: "승인 대기", approved: "공개", hidden: "숨김", contracted: "계약 완료(비공개)" };
+/** 계약 완료(비공개) / 다시 공개 — confirm texts shared by the listing editor, 매물 관리 list, contract page, inquiry detail */
+export const CONTRACT_CLOSE_CONFIRM =
+  "이 매물을 '계약 완료(비공개)'로 내릴까요?\n고객 화면(목록·상세·검색·찜)에서 바로 사라집니다. 승인과 번역은 그대로 남아, 나중에 '다시 공개'를 누르면 다시 승인받지 않고 공개됩니다.";
+export const RELIST_CONFIRM = "이 매물을 다시 공개할까요?\n승인과 번역이 그대로 유지된 채 고객 화면에 바로 나옵니다.";
 export const REVIEW_KO: Record<string, string> = { draft: "번역 초안", reviewed: "검수 완료", published: "공개" };
 export const SOURCE_KO: Record<string, string> = { original: "원문", machine: "자동 번역", human: "사람 번역" };
 /** change-password screen (forced after an operator-set password, or self-service from the header) */
