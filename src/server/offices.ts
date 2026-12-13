@@ -2,7 +2,7 @@ import { z } from "zod";
 import { assertOfficeCapacity, lockAccountLimits } from "./account-limits";
 import { writeAudit } from "./audit";
 import { ApiError, forbidden, notFound } from "./errors";
-import { getDb, type BrokerOffice, type OfficeI18n } from "./db";
+import { getDb, type BrokerOffice, type OfficeI18n, type Tx } from "./db";
 import { fromDbLang, toDbLang, type ApiLang } from "@/lib/lang";
 import { hasHangul, missingOfficeTranslations, OFFICE_TEXT_KEYS } from "@/lib/translatable";
 import { officeI18nOf, officeTextOf } from "./listings/serialize";
@@ -84,34 +84,50 @@ export async function createOffice(actor: Actor, body: unknown, ip: string) {
   return officeView(r.o);
 }
 
-/** ADMIN: any office (+ active). BROKER: own office only, legal fields only. Changes apply to every listing's legal office display. */
+/**
+ * ADMIN: any office (+ active, tax fields). Changes apply to every listing's legal office display.
+ * BROKER (owner decision 2026-12-13): no direct edit any more — the own office's changes are requested in '내 정보' and
+ * applied when ADMIN approves (src/server/partner-changes.ts). Own office → 403 CHANGE_REQUEST_REQUIRED, other → 404.
+ */
 export async function updateOffice(actor: Actor, id: string, body: unknown, ip: string) {
-  const allowed = can(actor.role, "office:manage") || (can(actor.role, "office:update_own") && canAccessOffice(actor, id, "write"));
-  if (!allowed) throw actor.role === "BROKER" ? notFound() : forbidden();
-  const input = can(actor.role, "office:manage") ? adminOfficeSchema.partial().parse(body) : officeSchema.partial().parse(body);
+  if (!can(actor.role, "office:manage")) {
+    if (can(actor.role, "office:update_own") && canAccessOffice(actor, id, "write"))
+      throw new ApiError(403, "CHANGE_REQUEST_REQUIRED", "사무소 정보는 '내 정보'에서 변경을 요청하면 운영자 승인 후 반영됩니다.");
+    throw actor.role === "BROKER" ? notFound() : forbidden();
+  }
+  const input = adminOfficeSchema.partial().parse(body);
   const db = getDb();
   const before = await db.brokerOffice.findUnique({ where: { id } });
   if (!before) throw notFound();
-  const r = await db.$transaction(async (tx) => {
-    if ("active" in input && input.active === true && !before.active) {
-      await lockAccountLimits(tx);
-      await assertOfficeCapacity(tx, id);
-    }
-    const o = await tx.brokerOffice.update({ where: { id }, data: input });
-    let queued = 0;
-    // F4: Korean source changed → reviewed/published translations become stale (stay public) + machine drafts
-    if (OFFICE_TEXT_KEYS.some((k) => before[k] !== o[k])) {
-      await tx.officeI18n.updateMany({ where: { officeId: id, reviewStatus: { in: ["reviewed", "published"] } }, data: { sourceChangedAt: new Date() } });
-      queued = await enqueueTranslation(tx, "office", id);
-    }
-    await writeAudit(tx, { actor, action: "office.update", targetType: "office", targetId: id, before, after: o, ip });
-    // 거래 중단 / 재개: BROKER accounts suspended / restored in the same transaction (src/server/partner-status.ts)
-    const partner = await applyPartnerActiveChange(tx, actor, "office", id, before.active, o.active, ip);
-    return { o, queued, partner };
-  });
+  const r = await db.$transaction((tx) => applyOfficePatch(tx, actor, before, input, ip));
   if (r.queued) scheduleTranslationRun({ targetType: "office", targetId: id });
   const changed = r.partner.suspended.length + r.partner.restored.length + r.partner.notRestored.length > 0 || before.active !== r.o.active;
   return changed ? { ...officeView(r.o), accountChange: partnerChangeSummary(r.partner) } : officeView(r.o);
+}
+
+/**
+ * The office update itself (validated patch; capacity check on re-activation; stale translations + machine drafts when
+ * the Korean legal text changes; audited office.update; 거래 중단 / 재개 of its accounts). Shared by updateOffice and the
+ * approval of a broker's office change request (src/server/partner-changes.ts). The caller schedules the translation
+ * run after commit when `queued` > 0.
+ */
+export async function applyOfficePatch(tx: Tx, actor: Actor, before: BrokerOffice, input: Partial<z.infer<typeof adminOfficeSchema>>, ip: string) {
+  const id = before.id;
+  if ("active" in input && input.active === true && !before.active) {
+    await lockAccountLimits(tx);
+    await assertOfficeCapacity(tx, id);
+  }
+  const o = await tx.brokerOffice.update({ where: { id }, data: input });
+  let queued = 0;
+  // F4: Korean source changed → reviewed/published translations become stale (stay public) + machine drafts
+  if (OFFICE_TEXT_KEYS.some((k) => before[k] !== o[k])) {
+    await tx.officeI18n.updateMany({ where: { officeId: id, reviewStatus: { in: ["reviewed", "published"] } }, data: { sourceChangedAt: new Date() } });
+    queued = await enqueueTranslation(tx, "office", id);
+  }
+  await writeAudit(tx, { actor, action: "office.update", targetType: "office", targetId: id, before, after: o, ip });
+  // 거래 중단 / 재개: BROKER accounts suspended / restored in the same transaction (src/server/partner-status.ts)
+  const partner = await applyPartnerActiveChange(tx, actor, "office", id, before.active, o.active, ip);
+  return { o, queued, partner };
 }
 
 // ───────────── office translations (name / addr / brokerName) ─────────────

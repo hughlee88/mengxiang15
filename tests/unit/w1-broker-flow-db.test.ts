@@ -286,7 +286,9 @@ d("broker workflow — DB", () => {
   });
 
   it("D: office source change → office drafts / suggestion; failed provider retries then fails", async () => {
-    await svc.offices.updateOffice(broker1, "seed_office_1", { addr: "제주시 노형동 (새 주소)" }, "ip");
+    // 2026-12-13: brokers request office changes (내 정보, ADMIN approves) — the direct edit is ADMIN only now
+    expect(await code(svc.offices.updateOffice(broker1, "seed_office_1", { addr: "x" }, "ip"))).toBe("CHANGE_REQUEST_REQUIRED");
+    await svc.offices.updateOffice(admin, "seed_office_1", { addr: "제주시 노형동 (새 주소)" }, "ip");
     expect(await svc.jobs.runTranslationJobs({ targetType: "office", targetId: "seed_office_1" })).toMatchObject({ done: 1 });
     const rows = await db.officeI18n.findMany({ where: { officeId: "seed_office_1" } });
     const zh = rows.find((r) => r.lang === "zh_CN")!;
@@ -295,7 +297,7 @@ d("broker workflow — DB", () => {
     expect(rows.some((r) => r.lang === "en")).toBe(false);
 
     const boom = { name: "boom", available: true, translate: async () => { throw new Error("provider down"); } };
-    await svc.offices.updateOffice(broker1, "seed_office_1", { brokerName: "김예시2" }, "ip");
+    await svc.offices.updateOffice(admin, "seed_office_1", { brokerName: "김예시2" }, "ip");
     const errSpy = console.error;
     console.error = () => {};
     try {

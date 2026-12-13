@@ -7,7 +7,7 @@
 import { z } from "zod";
 import { logPiiAccess, writeAudit } from "./audit";
 import { forbidden, notFound } from "./errors";
-import { getDb, type Agency } from "./db";
+import { getDb, type Agency, type Tx } from "./db";
 import { can } from "./rbac/permissions";
 import { zExternalLink } from "./listings/validate";
 import type { Actor } from "./rbac/ownership";
@@ -88,14 +88,18 @@ export async function updateAgency(actor: Actor, id: string, body: unknown, ip: 
   const db = getDb();
   const before = await db.agency.findUnique({ where: { id } });
   if (!before) throw notFound();
-  const partner = Object.keys(b).length
-    ? await db.$transaction(async (tx) => {
-        const after = await tx.agency.update({ where: { id }, data: b });
-        await writeAudit(tx, { actor, action: "agency.update", targetType: "agency", targetId: id, before, after, ip });
-        // 거래 중단 / 재개: AGENCY accounts suspended / restored in the same transaction (src/server/partner-status.ts)
-        return applyPartnerActiveChange(tx, actor, "agency", id, before.active, after.active, ip);
-      })
-    : null;
+  const partner = Object.keys(b).length ? await db.$transaction((tx) => applyAgencyPatch(tx, actor, before, b, ip)) : null;
   const out = await getAgency(actor, id, ip, "admin.agencies.update");
   return partner ? { ...out, accountChange: partnerChangeSummary(partner) } : out;
+}
+
+/**
+ * The agency update itself (validated patch, audited agency.update, 거래 중단 / 재개 of its accounts). Shared by the ADMIN
+ * edit above and the approval of the agency's own change request (src/server/partner-changes.ts).
+ */
+export async function applyAgencyPatch(tx: Tx, actor: Actor, before: Agency, b: z.infer<typeof agencyPatchSchema>, ip: string | undefined) {
+  const after = await tx.agency.update({ where: { id: before.id }, data: b });
+  await writeAudit(tx, { actor, action: "agency.update", targetType: "agency", targetId: before.id, before, after, ip });
+  // 거래 중단 / 재개: AGENCY accounts suspended / restored in the same transaction (src/server/partner-status.ts)
+  return applyPartnerActiveChange(tx, actor, "agency", before.id, before.active, after.active, ip);
 }

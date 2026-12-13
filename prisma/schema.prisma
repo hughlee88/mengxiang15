@@ -556,6 +556,44 @@ model SellerPayoutAccount {
   @@map("seller_payout_accounts")
 }
 
+/// 거래처 변경 요청 (owner decision 2026-12-13): a partner (QR store / broker office / travel agency / direct seller)
+/// proposes changes to its own business info and payout account; live data is unchanged until ADMIN approves
+/// (src/server/partner-changes.ts). At most one PENDING request per target (partial unique index in the migration).
+enum PartnerChangeTarget {
+  STORE
+  OFFICE
+  AGENCY
+  SELLER
+}
+
+enum PartnerChangeStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+model PartnerChangeRequest {
+  id          String              @id @default(cuid())
+  targetType  PartnerChangeTarget @map("target_type")
+  /// stores.id / broker_offices.id / agencies.id / users.id (SELLER)
+  targetId    String              @map("target_id")
+  /// { field: proposed value } — only the fields the partner may change, only changed ones
+  proposed    Json
+  requestedBy String              @map("requested_by")
+  status      PartnerChangeStatus @default(PENDING)
+  decidedBy   String?             @map("decided_by")
+  decidedAt   DateTime?           @map("decided_at")
+  /// reject reason (required on REJECTED)
+  reason      String?
+  createdAt   DateTime            @default(now()) @map("created_at")
+  updatedAt   DateTime            @updatedAt @map("updated_at")
+
+  @@index([targetType, targetId, createdAt])
+  @@index([status, createdAt])
+  @@map("partner_change_requests")
+}
+
 model Session {
   id         String   @id @default(cuid())
   /// sha256(token) hex — raw token only lives in the cookie

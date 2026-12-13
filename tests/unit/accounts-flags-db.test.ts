@@ -121,7 +121,8 @@ d("account limits · feature flags · guest inquiry linking", () => {
     const { listFeatureFlags, setFeatureFlag, isFeatureEnabled } = await import("@/server/flags");
     const before = await listFeatureFlags(admin, db);
     expect(before.items.map((f) => f.key)).toEqual(["autoTranslate", "stats", "mypage"]);
-    expect(before.items.every((f) => !f.enabled)).toBe(true);
+    // migrations: autoTranslate / stats start off; mypage was turned on by the owner (2026-12-13, migration customer_contact_display)
+    expect(Object.fromEntries(before.items.map((f) => [f.key, f.enabled]))).toEqual({ autoTranslate: false, stats: false, mypage: true });
     const r = await setFeatureFlag(admin, "stats", { enabled: true }, "1.2.3.4", db);
     expect(r).toMatchObject({ key: "stats", enabled: true, updatedBy: admin.id });
     expect(await isFeatureEnabled(db, "stats")).toBe(true);

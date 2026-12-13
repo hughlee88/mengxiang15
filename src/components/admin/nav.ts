@@ -12,7 +12,7 @@ import { CONTENT_TYPE_KO, contentSlugsFor } from "./labels";
 export type ShellPage =
   | "listings" | "properties" | "editor" | "upload" | "contract" | "inquiries" | "stores" | "store" | "content" | "approvals" | "agencies" | "settings"
   | "settlement" | "mysettlement" | "orders" | "commerce" | "ads" | "stats" | "commerceown" | "outbox" | "accounts" | "archive" | "password"
-  | "travelbookings" | "suppliers";
+  | "travelbookings" | "suppliers" | "partnerchanges" | "myinfo";
 
 export type NavGroupKey = "estate" | "consult" | "content" | "partners" | "commerce" | "ops" | "mine";
 
@@ -80,6 +80,7 @@ export function navItemsFor(me: NavUser, flags: NavFlags = {}): NavItem[] {
     p.has("store:read_own") && { key: "store", label: "내 매장", href: STORE_HOME, pages: ["store"], group: "mine" },
     p.has("settlement:manage") && { key: "settlement", label: "부동산 정산", href: "/admin/settlement", pages: ["settlement"], group: "estate" },
     p.has("settlement:read_own") && (me.role === "BROKER" || me.role === "INTERPRETER") && { key: "mysettlement", label: "내 정산", href: "/admin/settlement/mine", pages: ["mysettlement"], group: "mine" },
+    p.has("partner_change:review") && { key: "partnerchanges", label: "거래처 변경 요청", href: "/admin/partner-changes", pages: ["partnerchanges"], group: "partners", title: "거래처가 요청한 사업자·계좌 정보 변경 승인" },
     p.has("user:manage") && { key: "accounts", label: "사무소·직원 계정", href: "/admin/accounts", pages: ["accounts"], group: "partners" },
     p.has("feerules:write") && { key: "settings", label: "설정", href: "/admin/settings", pages: ["settings"], group: "ops" },
     p.has("orders:manage") && { key: "orders", label: "주문", href: "/admin/orders", pages: ["orders"], group: "commerce" },
@@ -89,6 +90,7 @@ export function navItemsFor(me: NavUser, flags: NavFlags = {}): NavItem[] {
     p.has("stats:read") && flags.stats !== false && { key: "stats", label: "통계", href: "/admin/stats", pages: ["stats"], group: "ops" },
     p.has("outbox:read") && { key: "outbox", label: "알림 발송함", href: "/admin/outbox", pages: ["outbox"], group: "consult" },
     p.has("archive:manage") && { key: "archive", label: "원본 보관", href: "/admin/archive", pages: ["archive"], group: "ops" },
+    p.has("partner_info:request_own") && { key: "myinfo", label: "내 정보", href: "/admin/my-info", pages: ["myinfo"], group: "mine", title: "사업자·계좌 정보 확인과 변경 요청" },
     p.has("commerce:settlement_own") && { key: "commerceown", label: "내 정산", href: "/admin/commerce/own", pages: ["commerceown"], group: "mine" },
   ];
   return out.filter((x): x is NavItem => !!x);
@@ -147,6 +149,7 @@ export function todoItems(t: OpsTodo): TodoItem[] {
     },
     { key: "payout-estate", label: "지급할 부동산 정산", count: t.payouts.estate.count, amount: t.payouts.estate.amount, href: "/admin/settlement" },
     { key: "payout-commerce", label: "지급할 쇼핑·여행 정산", count: t.payouts.commerce.count, amount: t.payouts.commerce.amount, href: "/admin/commerce" },
+    { key: "partner-changes", label: "거래처 변경 요청", count: t.partnerChanges ?? 0, note: "사업자·계좌 정보 변경 승인 대기", href: "/admin/partner-changes" },
   ];
 }
 

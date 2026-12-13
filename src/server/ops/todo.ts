@@ -11,6 +11,7 @@
  *    commissionFilters unpaid / overdue, same as the travel-bookings tabs); unpaidAmount = Σ (commission − paid so far).
  *  - payouts: PENDING payouts of real-estate closings (/admin/settlement); PENDING commerce payouts (seller statements and
  *    other payees) + CONFIRMED 상품 공급자 statements (/admin/commerce).
+ *  - partnerChanges: PENDING 거래처 변경 요청 (partner-changes.ts; queue /admin/partner-changes).
  *  - flags.stats: the 통계 feature flag (the menu hides 통계 while it is off).
  */
 import { moneyToApi } from "@/lib/money";
@@ -34,6 +35,8 @@ export interface OpsTodo {
   adFeeUnpaid: { count: number; remaining: number };
   travelCommission: { unpaid: number; overdue: number; unpaidAmount: number };
   payouts: { estate: { count: number; amount: number }; commerce: { count: number; amount: number } };
+  /** PENDING 거래처 변경 요청 (always set by opsTodo; optional for older callers / fixtures) */
+  partnerChanges?: number;
   flags: { stats: boolean };
 }
 
@@ -44,7 +47,7 @@ export async function opsTodo(actor: Actor, db: Db = getDb(), now = new Date()):
   if (actor.role !== "ADMIN") throw forbidden();
   const { minutes, cutoff } = await reminderCutoff(db, now);
   const travelTabs = commissionFilters(kstYmd(now));
-  const [contentPending, listingPending, overdue, submitted, adFeeRows, travelUnpaid, travelOverdue, estatePay, commercePay, supplierSt, stats] = await Promise.all([
+  const [contentPending, listingPending, overdue, submitted, adFeeRows, travelUnpaid, travelOverdue, estatePay, commercePay, supplierSt, stats, partnerChanges] = await Promise.all([
     Promise.all(CONTENT_TYPES.map((t) => delegate(db, t).count({ where: { status: "pending" } }))),
     db.listing.count({ where: { OR: [{ status: "pending" }, { importReview: "REQUIRED", status: { in: ["approved", "hidden"] } }] } }),
     db.inquiry.count({ where: overdueWhere(cutoff) }),
@@ -60,6 +63,7 @@ export async function opsTodo(actor: Actor, db: Db = getDb(), now = new Date()):
     db.payout.aggregate({ where: { status: "PENDING", commerceClosingId: { not: null } }, _count: { _all: true }, _sum: { total: true } }),
     db.shopSupplierStatement.aggregate({ where: { status: "CONFIRMED" }, _count: { _all: true }, _sum: { payableAmount: true } }),
     isFeatureEnabled(db, "stats"),
+    db.partnerChangeRequest.count({ where: { status: "PENDING" } }),
   ]);
   const unpaidAd = adFeeRows.map(serializeAdFeePayment).filter((p) => p !== null && p.remaining > 0);
   return {
@@ -76,6 +80,7 @@ export async function opsTodo(actor: Actor, db: Db = getDb(), now = new Date()):
         amount: moneyToApi((commercePay._sum.total ?? ZERO) + (supplierSt._sum.payableAmount ?? ZERO)),
       },
     },
+    partnerChanges,
     flags: { stats: stats },
   };
 }

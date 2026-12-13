@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { logPiiAccess, writeAudit } from "../audit";
 import { ApiError, badRequest, forbidden, notFound } from "../errors";
-import { getDb, Prisma, type Store } from "../db";
+import { getDb, Prisma, type Store, type Tx } from "../db";
 import { UPLOAD } from "../config";
 import { can } from "../rbac/permissions";
 import type { Actor } from "../rbac/ownership";
@@ -196,15 +196,20 @@ export async function updateStore(actor: Actor, id: string, body: unknown, ip: s
   const db = getDb();
   const before = await db.store.findUnique({ where: { id } });
   if (!before) throw notFound();
-  if (Object.keys(b).length) {
-    await db.$transaction(async (tx) => {
-      const after = await tx.store.update({ where: { id }, data: b });
-      const changed = Object.fromEntries(Object.keys(b).map((k) => [k, (after as Record<string, unknown>)[k]]));
-      const prev = Object.fromEntries(Object.keys(b).map((k) => [k, (before as Record<string, unknown>)[k]]));
-      await writeAudit(tx, { actor, action: "store.update", targetType: "store", targetId: id, before: prev, after: { ...changed, reason }, ip });
-    });
-  }
+  if (Object.keys(b).length) await db.$transaction((tx) => applyStorePatch(tx, actor, before, b, reason, ip));
   return getStore(actor, id, ip, "admin.stores.update");
+}
+
+/**
+ * The store update itself (validated patch, audited store.update). Shared by the ADMIN edit above and the approval of
+ * a store's own change request (src/server/partner-changes.ts) — one place, one rule.
+ */
+export async function applyStorePatch(tx: Tx, actor: Actor, before: Store, b: Omit<z.infer<typeof storePatchSchema>, "reason">, reason: string | undefined, ip: string | undefined) {
+  const after = await tx.store.update({ where: { id: before.id }, data: b });
+  const changed = Object.fromEntries(Object.keys(b).map((k) => [k, (after as Record<string, unknown>)[k]]));
+  const prev = Object.fromEntries(Object.keys(b).map((k) => [k, (before as Record<string, unknown>)[k]]));
+  await writeAudit(tx, { actor, action: "store.update", targetType: "store", targetId: before.id, before: prev, after: { ...changed, reason }, ip });
+  return after;
 }
 
 /** PUT /api/admin/stores/:id/photo (multipart `file`, JPG/PNG/WebP). Replaces the previous photo. */
