@@ -220,14 +220,17 @@ export async function notifyTourInquiryCreated(
  */
 export async function notifyTravelCommissionOverdue(
   db: DbLike,
-  b: { id: string; bookingNo: string; agencyId: string; agencyName: string; title: string; serviceDate: string; due: number; dueDate: string; day: string },
+  b: { id: string; bookingNo: string; agencyId: string; agencyName: string; title: string; serviceDate: string; due: number; paid?: number; dueDate: string; day: string },
 ) {
+  const won = (n: number) => `${n.toLocaleString("ko-KR")}원`;
+  // partial payments (2026-12-13): the notice states what is left
+  const paid = b.paid ?? 0;
   return enqueue(db, {
     template: "TRAVEL_COMMISSION_OVERDUE_V1",
     recipients: [...(await agencyRecipients(db, b.agencyId)), ...(await adminRecipients(db))],
     payload: {
       예약번호: b.bookingNo, 여행사: b.agencyName || "-", 상품명: b.title || "-", 이용일: b.serviceDate,
-      수수료: `${b.due.toLocaleString("ko-KR")}원`, 납부기한: b.dueDate, 링크: staffLink(`/admin/travel-bookings/${b.id}`),
+      수수료: paid > 0 ? `남은 ${won(b.due - paid)} (수수료 ${won(b.due)} 중 ${won(paid)} 입금)` : won(b.due), 납부기한: b.dueDate, 링크: staffLink(`/admin/travel-bookings/${b.id}`),
     },
     related: { type: "travel_booking", id: b.id },
     eventKey: b.day,

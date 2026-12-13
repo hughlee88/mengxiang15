@@ -5,14 +5,19 @@
  *  create  — AGENCY (own agency's TOUR inquiry) or ADMIN: 예약 확정 = full prepayment (amount + payment date required).
  *            Freezes the product fee split (like orders) and the cancellation policy (setting travel.booking.policy);
  *            the inquiry becomes CONTRACTED (예약 확정).
- *  edit    — service date / people / amount / payment date / memo. AGENCY: until the commission is recorded as paid
- *            (then 409 COMMISSION_PAID_LOCKED). ADMIN: always; after payment a reason is required (audited).
+ *  edit    — service date / people / amount / payment date / memo. AGENCY: until any commission payment is recorded
+ *            (then 409 COMMISSION_PAID_LOCKED). ADMIN: always; after a payment a reason is required (audited) and the
+ *            commission can never drop below what was already received (409 COMMISSION_BELOW_PAID, also a DB trigger).
  *  status  — CONFIRMED → COMPLETED (service date reached) | NO_SHOW (service date reached; nothing refunded) |
  *            CANCELLED (cancellation date ≤ service date, reason; refund computed by the policy snapshot; ADMIN may
  *            override the refund with a reason). ADMIN may move a booking back to CONFIRMED with a reason.
- *  paid    — ADMIN: one full payment record (date, amount = commission due, method, reference); ADMIN may undo it with
- *            a reason. Recorded payment locks the booking for the agency.
- *  overdue — daily job: unpaid commission of a FINAL booking (이용 완료 / 노쇼 / 취소) after the due date → notice to the
+ *  receipts — ADMIN (owner decision 2026-12-13, partial payments like the real-estate ad fee): one record per payment
+ *            the agency makes (KST date, amount > 0, method, memo) on a final booking; Σ never exceeds the commission
+ *            due incl. VAT (400 AMOUNT_EXCEEDS_REMAINING, DB trigger). 미납 / 일부 입금 / 완납 are derived
+ *            (travel_bookings.commission_paid_total / commission_paid_in_full_on, DB triggers). A wrong record is deleted
+ *            with a reason (audited). Any recorded payment locks the booking for the agency. The single-payment columns
+ *            commission_paid_* are LEGACY (carried over by migration 20261230110000_travel_commission_receipts).
+ *  overdue — daily job: commission not fully paid of a FINAL booking (이용 완료 / 노쇼 / 취소) after the due date → notice to the
  *            agency + ADMIN once per KST day. A booking still CONFIRMED after its service date is not overdue (its
  *            commission is provisional): it gets a daily 결과 입력 필요 notice instead (owner decision 2026-12-10).
  * Every change is written to audit_logs (target travel_booking). Customer personal data is never part of a booking.
@@ -29,8 +34,9 @@ import { freezeCommerceSnapshot } from "../commerce/orders";
 import type { CommerceSnapshot } from "../commerce/split";
 import { AccountKind } from "../db/generated/enums";
 import { notifyTravelCommissionOverdue, notifyTravelResultNeeded } from "../notify/service";
+import { withSerializationRetry } from "../db/retry";
 import {
-  bookingQty, cancellationRefund, commissionDueDate, commissionState, computeBookingCommission, isYmd, kstYmd, policyLines, resultNeeded,
+  bookingQty, cancellationRefund, commissionDueDate, commissionPayment, commissionState, computeBookingCommission, isYmd, kstYmd, policyLines, resultNeeded,
   type CommissionResult, type TravelBookingStatusValue, type TravelPolicySnapshot,
 } from "./policy";
 
@@ -86,23 +92,29 @@ export const statusSchema = z
   })
   .strict();
 
-export const paidSchema = z
+export const receiptSchema = z
   .object({
-    paidOn: ymd,
+    /** KST date the money arrived */
+    receivedOn: ymd,
+    /** > 0, ≤ remaining */
     amount: won,
     method: z.enum(["TRANSFER", "CASH", "OTHER"]),
-    reference: z.string().trim().max(200).optional(),
+    memo: z.string().trim().max(300).optional(),
   })
   .strict();
 
-export const unpaySchema = z.object({ reason }).strict();
+export const receiptVoidSchema = z.object({ receiptId: z.string().trim().min(1).max(60), reason }).strict();
 
 export const listQuery = z.object({
   agencyId: z.string().max(40).optional(),
   /** service month YYYY-MM */
   month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
   status: z.enum(["CONFIRMED", "COMPLETED", "CANCELLED", "NO_SHOW"]).optional(),
-  commission: z.enum(["unpaid", "overdue", "provisional", "paid", "none"]).optional(),
+  /**
+   * awaiting: 미납 (final, nothing received) · partial: 일부 입금 (final) · paid: 완납 · unpaid: awaiting + partial ·
+   * overdue: unpaid after the due date · provisional: 예약 확정 (not owed yet) · none: nothing due
+   */
+  commission: z.enum(["awaiting", "partial", "unpaid", "overdue", "provisional", "paid", "none"]).optional(),
   take: z.coerce.number().int().min(1).max(500).optional(),
 });
 
@@ -116,7 +128,11 @@ export const BANK_GUIDANCE = "플랫폼 계좌로 송금 후 운영자가 확인
 
 // ───────────────────────────── load / serialize ─────────────────────────────
 
-const include = { agency: { select: { id: true, name: true } }, travelProduct: { select: { unit: true } } } satisfies Prisma.TravelBookingInclude;
+const include = {
+  agency: { select: { id: true, name: true } },
+  travelProduct: { select: { unit: true } },
+  commissionReceipts: { orderBy: [{ receivedOn: "asc" }, { createdAt: "asc" }] },
+} satisfies Prisma.TravelBookingInclude;
 type BookingFull = Prisma.TravelBookingGetPayload<{ include: typeof include }>;
 
 interface StoredLines {
@@ -136,11 +152,15 @@ function storeLines(c: CommissionResult): StoredLines {
 export function serializeBooking(b: BookingFull, actor: Actor, today: string) {
   const policy = b.policySnapshot as unknown as TravelPolicySnapshot;
   const stored = b.commissionLines as unknown as StoredLines;
-  const paid = b.commissionPaidAt !== null;
+  const paid = b.commissionPaidTotal;
+  const remaining = b.commissionDue > paid ? b.commissionDue - paid : ZERO;
+  /** any payment recorded → the agency can no longer change the booking */
+  const anyPaid = paid > ZERO;
   const sup = isSupervisor(actor);
   const state = commissionState({ status: b.status, due: b.commissionDue, paid, dueDate: ymdOf(b.dueDate), today });
   const serviceReached = today >= ymdOf(b.serviceDate);
-  const canAct = sup || !paid;
+  const canAct = sup || !anyPaid;
+  const final = b.status !== "CONFIRMED";
   return {
     id: b.id,
     bookingNo: b.bookingNo,
@@ -174,22 +194,25 @@ export function serializeBooking(b: BookingFull, actor: Actor, today: string) {
       lines: stored.lines.map((l) => (sup ? l : { ...l, accountKind: null, accountId: null })),
       dueDate: ymdOf(b.dueDate),
       state,
-      paid: paid
-        ? { on: b.commissionPaidOn ? ymdOf(b.commissionPaidOn) : null, amount: moneyToApi(b.commissionPaidAmount), method: b.commissionPaidMethod, reference: b.commissionPaidRef, at: iso(b.commissionPaidAt) }
-        : null,
-      /** the recorded payment no longer matches the commission (ADMIN correction after payment) */
-      mismatch: paid && b.commissionPaidAmount !== null && b.commissionPaidAmount !== b.commissionDue,
+      /** 미납 / 일부 입금 / 완납 (NONE: nothing due) */
+      payment: commissionPayment(b.commissionDue, paid),
+      /** Σ receipts so far / what is left (commission due incl. VAT − paid) */
+      paid: moneyToApi(paid),
+      remaining: moneyToApi(remaining),
+      /** KST date of the receipt that completed the commission (null while not fully paid) */
+      paidInFullOn: b.commissionPaidInFullOn ? ymdOf(b.commissionPaidInFullOn) : null,
+      receipts: b.commissionReceipts.map((r) => ({ id: r.id, receivedOn: ymdOf(r.receivedOn), amount: moneyToApi(r.amount), method: r.method, memo: r.memo, createdAt: iso(r.createdAt) })),
     },
-    /** the agency can no longer change anything (commission recorded as paid) */
-    locked: paid && !sup,
+    /** the agency can no longer change anything (a commission payment is recorded) */
+    locked: anyPaid && !sup,
     can: {
       edit: canAct,
       complete: canAct && b.status === "CONFIRMED" && serviceReached,
       noShow: canAct && b.status === "CONFIRMED" && serviceReached,
       cancel: canAct && b.status === "CONFIRMED",
       reopen: sup && b.status !== "CONFIRMED",
-      markPaid: sup && !paid && b.status !== "CONFIRMED" && b.commissionDue > ZERO,
-      unpay: sup && paid,
+      recordReceipt: sup && final && remaining > ZERO,
+      voidReceipt: sup && b.commissionReceipts.length > 0,
       overrideRefund: sup,
     },
     createdAt: iso(b.createdAt),
@@ -332,13 +355,13 @@ export async function listBookings(db: Db, actor: Actor, raw: unknown, now = new
     const [y, m] = q.month.split("-").map(Number) as [number, number];
     and.push({ serviceDate: { gte: new Date(Date.UTC(y, m - 1, 1)), lt: new Date(Date.UTC(y, m, 1)) } });
   }
-  if (q.commission === "paid") and.push({ commissionPaidAt: { not: null } });
-  if (q.commission === "none") and.push({ commissionPaidAt: null, commissionDue: 0 });
-  // unpaid / overdue: final bookings only; a CONFIRMED booking's commission is provisional (2026-12-10)
-  if (q.commission === "unpaid") and.push({ commissionPaidAt: null, commissionDue: { gt: 0 }, status: { in: [...FINAL_STATUSES] } });
-  if (q.commission === "overdue") and.push({ commissionPaidAt: null, commissionDue: { gt: 0 }, status: { in: [...FINAL_STATUSES] }, dueDate: { lt: dateOf(today) } });
-  if (q.commission === "provisional") and.push({ commissionPaidAt: null, commissionDue: { gt: 0 }, status: "CONFIRMED" });
+  const tabs = commissionFilters(today);
+  const base = [...and];
+  if (q.commission) and.push(tabs[q.commission]);
   const rows = await db.travelBooking.findMany({ where: { AND: and }, include, orderBy: [{ dueDate: "asc" }, { bookingNo: "asc" }], take: q.take ?? 500 });
+  // tab counts under the other filters (agency / month / status)
+  const countOf = (k: keyof typeof tabs) => db.travelBooking.count({ where: { AND: [...base, tabs[k]] } });
+  const [awaiting, partial, paidCount, overdueTab, provisionalTab] = await Promise.all([countOf("awaiting"), countOf("partial"), countOf("paid"), countOf("overdue"), countOf("provisional")]);
   const items = rows.map((b) => serializeBooking(b, actor, today));
   const sum = (f: (i: BookingView) => number) => items.reduce((a, i) => a + f(i), 0);
   const agencies = sup ? await db.agency.findMany({ select: { id: true, name: true, active: true }, orderBy: { name: "asc" } }) : null;
@@ -352,9 +375,13 @@ export async function listBookings(db: Db, actor: Actor, raw: unknown, now = new
       kept: sum((i) => i.keptAmount),
       /** commission of final bookings (이용 완료 / 노쇼 / 취소) — what is actually owed */
       commissionDue: sum((i) => (i.status === "CONFIRMED" ? 0 : i.commission.due)),
-      paid: sum((i) => (i.commission.paid ? (i.commission.paid.amount ?? 0) : 0)),
-      unpaid: sum((i) => (i.commission.state === "UNPAID" || i.commission.state === "OVERDUE" ? i.commission.due : 0)),
-      overdue: sum((i) => (i.commission.state === "OVERDUE" ? i.commission.due : 0)),
+      /** Σ recorded payments (incl. partial payments) */
+      paid: sum((i) => i.commission.paid),
+      /** what is left to pay on final bookings (commission − paid) */
+      unpaid: sum((i) => (i.commission.state === "UNPAID" || i.commission.state === "OVERDUE" ? i.commission.remaining : 0)),
+      unpaidCount: items.filter((i) => i.commission.state === "UNPAID" || i.commission.state === "OVERDUE").length,
+      partialCount: items.filter((i) => i.commission.payment === "PARTIAL" && i.status !== "CONFIRMED").length,
+      overdue: sum((i) => (i.commission.state === "OVERDUE" ? i.commission.remaining : 0)),
       overdueCount: items.filter((i) => i.commission.state === "OVERDUE").length,
       /** 예상 수수료: bookings still 예약 확정 (not owed yet, never overdue) */
       provisional: sum((i) => (i.commission.state === "PROVISIONAL" ? i.commission.due : 0)),
@@ -362,9 +389,28 @@ export async function listBookings(db: Db, actor: Actor, raw: unknown, now = new
       /** 결과 입력 필요: still 예약 확정 after the service date */
       resultNeededCount: items.filter((i) => i.resultNeeded).length,
     },
+    /** number of bookings per commission tab (under the agency / month / status filters) */
+    counts: { awaiting, partial, unpaid: awaiting + partial, paid: paidCount, overdue: overdueTab, provisional: provisionalTab },
     agencies,
     bankGuidance: BANK_GUIDANCE,
   };
+}
+
+/**
+ * Where-clauses of the commission tabs (owner decision 2026-12-13: 미납 / 일부 입금 / 완납). 미납 / 일부 입금 / 기한 지남:
+ * final bookings only — a CONFIRMED booking's commission is provisional (2026-12-10). Shared with 오늘 할 일 (ops/todo.ts).
+ */
+export function commissionFilters(today: string) {
+  const open = { commissionDue: { gt: 0 }, commissionPaidInFullOn: null, status: { in: [...FINAL_STATUSES] } } satisfies Prisma.TravelBookingWhereInput;
+  return {
+    awaiting: { ...open, commissionPaidTotal: 0 },
+    partial: { ...open, commissionPaidTotal: { gt: 0 } },
+    unpaid: open,
+    overdue: { ...open, dueDate: { lt: dateOf(today) } },
+    provisional: { commissionDue: { gt: 0 }, commissionPaidInFullOn: null, status: "CONFIRMED" },
+    paid: { commissionPaidInFullOn: { not: null } },
+    none: { commissionDue: 0 },
+  } satisfies Record<string, Prisma.TravelBookingWhereInput>;
 }
 
 // ───────────────────────────── edit / status ─────────────────────────────
@@ -375,9 +421,17 @@ function snapOf(b: BookingFull) {
 
 function assertWritable(actor: Actor, b: BookingFull, reasonGiven: string | undefined) {
   if (!can(actor.role, "travel_booking:record")) throw forbidden();
-  if (b.commissionPaidAt === null) return;
-  if (!isSupervisor(actor)) throw new ApiError(409, "COMMISSION_PAID_LOCKED", "수수료 납부가 확인된 실적은 고칠 수 없습니다. 정정이 필요하면 운영자에게 요청하세요.");
-  if (!reasonGiven) throw new ApiError(400, "REASON_REQUIRED", "수수료 납부 후 정정은 사유를 입력해야 합니다.");
+  if (b.commissionPaidTotal === ZERO) return;
+  if (!isSupervisor(actor)) throw new ApiError(409, "COMMISSION_PAID_LOCKED", "수수료 입금이 확인된 실적은 고칠 수 없습니다. 정정이 필요하면 운영자에게 요청하세요.");
+  if (!reasonGiven) throw new ApiError(400, "REASON_REQUIRED", "수수료 입금 후 정정은 사유를 입력해야 합니다.");
+}
+
+/** the commission can never drop below what was already received (also a DB trigger) */
+function assertNotBelowPaid(b: BookingFull, c: Computed) {
+  if (c.commission.due < b.commissionPaidTotal)
+    throw new ApiError(409, "COMMISSION_BELOW_PAID", "바뀐 수수료가 이미 입금된 금액보다 적습니다. 먼저 잘못된 입금 기록을 취소하세요.", {
+      due: moneyToApi(c.commission.due), paid: moneyToApi(b.commissionPaidTotal),
+    });
 }
 
 async function guardedUpdate(tx: Tx, b: BookingFull, data: Prisma.TravelBookingUncheckedUpdateManyInput) {
@@ -405,6 +459,7 @@ export async function updateBooking(db: Db, actor: Actor, id: string, body: unkn
         { status: b.status, amount, serviceDate, cancelledOn: b.cancelledOn ? ymdOf(b.cancelledOn) : null, people, agencyId: b.agencyId, ...snapOf(b) },
         keepOverride ? b.refundAmount : null,
       );
+      assertNotBelowPaid(b, c);
       const data = {
         serviceDate: dateOf(serviceDate), people, amount, paymentReceivedOn: p.paymentReceivedOn ? dateOf(p.paymentReceivedOn) : b.paymentReceivedOn, memo: p.memo ?? b.memo,
         refundOverrideReason: keepOverride ? b.refundOverrideReason : null, ...computedData(c),
@@ -447,6 +502,7 @@ export async function changeBookingStatus(db: Db, actor: Actor, id: string, body
       }
       const to = p.to as TravelBookingStatusValue;
       const c = compute({ status: to, amount: b.amount, serviceDate, cancelledOn, people: b.people, agencyId: b.agencyId, ...snapOf(b) }, p.refundOverride?.amount ?? null);
+      assertNotBelowPaid(b, c);
       const data: Prisma.TravelBookingUncheckedUpdateManyInput = {
         status: to, ...computedData(c),
         refundOverrideReason: p.refundOverride ? p.refundOverride.reason : null,
@@ -465,43 +521,73 @@ export async function changeBookingStatus(db: Db, actor: Actor, id: string, body
   return getBooking(db, actor, id, now);
 }
 
-// ───────────────────────────── commission payment (ADMIN) ─────────────────────────────
+// ───────────────────────────── commission receipts (ADMIN) ─────────────────────────────
 
-/** POST /api/admin/travel-bookings/:id/commission-paid {paidOn, amount, method, reference?} — full payment only */
-export async function markCommissionPaid(db: Db, actor: Actor, id: string, body: unknown, ip?: string | null, now = new Date()) {
+/**
+ * POST /api/admin/travel-bookings/:id/commission-receipts {receivedOn, amount, method, memo?} — ADMIN: one (partial)
+ * payment of the agency. Final booking with a commission only (409 BOOKING_NOT_FINAL / NOTHING_DUE / ALREADY_PAID_IN_FULL);
+ * amount > 0 and ≤ what is left (400 AMOUNT_EXCEEDS_REMAINING; also a DB trigger); date not in the future (KST).
+ */
+export async function recordCommissionReceipt(db: Db, actor: Actor, id: string, body: unknown, ip?: string | null, now = new Date()) {
   if (!isSupervisor(actor)) throw forbidden();
-  const p = paidSchema.parse(body);
-  assertNotFutureDay(p.paidOn, kstYmd(now), "PAID_DATE_IN_FUTURE", "수령일");
-  await db.$transaction(
-    async (tx) => {
-      const b = await loadScoped(tx, actor, id);
-      if (b.commissionPaidAt) throw new ApiError(409, "ALREADY_PAID", "이미 수수료 수령이 기록되어 있습니다.");
-      if (b.status === "CONFIRMED") throw new ApiError(409, "BOOKING_NOT_FINAL", "이용 완료·취소·노쇼 처리 뒤에 수수료 수령을 기록하세요.");
-      if (b.commissionDue === ZERO) throw new ApiError(409, "NOTHING_DUE", "받을 수수료가 없습니다 (전액 환불).");
-      if (p.amount !== b.commissionDue) throw new ApiError(400, "AMOUNT_MISMATCH", "수령액은 수수료 전액과 같아야 합니다 (부분 납부는 기록하지 않습니다).", { due: moneyToApi(b.commissionDue) });
-      await guardedUpdate(tx, b, {
-        commissionPaidOn: dateOf(p.paidOn), commissionPaidAmount: p.amount, commissionPaidMethod: p.method, commissionPaidRef: p.reference ?? null, commissionPaidBy: actor.id, commissionPaidAt: now,
-      });
-      await writeAudit(tx, { actor, action: "travel_booking.commission.paid", targetType: "travel_booking", targetId: id, after: { paidOn: p.paidOn, amount: p.amount, method: p.method, reference: p.reference ?? null }, ip });
-    },
-    { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+  const p = receiptSchema.parse(body);
+  assertNotFutureDay(p.receivedOn, kstYmd(now), "RECEIVED_DATE_IN_FUTURE", "입금일");
+  if (p.amount <= ZERO) throw new ApiError(400, "AMOUNT_REQUIRED", "입금액은 1원 이상이어야 합니다.");
+  await withSerializationRetry(() =>
+    db.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "travel_bookings" WHERE "id" = ${id} FOR UPDATE`;
+        const b = await loadScoped(tx, actor, id);
+        if (b.status === "CONFIRMED") throw new ApiError(409, "BOOKING_NOT_FINAL", "이용 완료·취소·노쇼 처리 뒤에 수수료 입금을 기록하세요.");
+        if (b.commissionDue === ZERO) throw new ApiError(409, "NOTHING_DUE", "받을 수수료가 없습니다 (전액 환불).");
+        const remaining = b.commissionDue - b.commissionPaidTotal;
+        if (remaining <= ZERO) throw new ApiError(409, "ALREADY_PAID_IN_FULL", "이미 수수료 전액 입금이 기록되어 있습니다.", { due: moneyToApi(b.commissionDue) });
+        if (p.amount > remaining)
+          throw new ApiError(400, "AMOUNT_EXCEEDS_REMAINING", "입금액이 남은 금액보다 많습니다. 받은 금액을 다시 확인하세요.", {
+            due: moneyToApi(b.commissionDue), paid: moneyToApi(b.commissionPaidTotal), remaining: moneyToApi(remaining),
+          });
+        const r = await tx.travelCommissionReceipt.create({
+          data: { bookingId: b.id, receivedOn: dateOf(p.receivedOn), amount: p.amount, method: p.method, memo: p.memo ?? "", recordedBy: actor.id, createdAt: now },
+        });
+        // the DB trigger has derived the payment state
+        const after = await tx.travelBooking.findUniqueOrThrow({ where: { id: b.id }, select: { commissionPaidTotal: true, commissionPaidInFullOn: true } });
+        await writeAudit(tx, {
+          actor, action: "travel_booking.commission.received", targetType: "travel_booking", targetId: id,
+          after: {
+            receiptId: r.id, receivedOn: p.receivedOn, amount: p.amount, method: p.method, memo: p.memo ?? null, due: b.commissionDue,
+            paidBefore: b.commissionPaidTotal, paidAfter: after.commissionPaidTotal, paidInFullOn: after.commissionPaidInFullOn ? ymdOf(after.commissionPaidInFullOn) : null,
+          },
+          ip,
+        });
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    ),
   );
   return getBooking(db, actor, id, now);
 }
 
-/** POST /api/admin/travel-bookings/:id/commission-unpaid {reason} — undo a wrong payment record (ADMIN) */
-export async function unmarkCommissionPaid(db: Db, actor: Actor, id: string, body: unknown, ip?: string | null, now = new Date()) {
+/** POST /api/admin/travel-bookings/:id/commission-receipts/void {receiptId, reason} — ADMIN: delete a wrong receipt (audited) */
+export async function voidCommissionReceipt(db: Db, actor: Actor, id: string, body: unknown, ip?: string | null, now = new Date()) {
   if (!isSupervisor(actor)) throw forbidden();
-  const p = unpaySchema.parse(body);
-  await db.$transaction(async (tx) => {
-    const b = await loadScoped(tx, actor, id);
-    if (!b.commissionPaidAt) throw new ApiError(409, "NOT_PAID", "수수료 수령 기록이 없습니다.");
-    await guardedUpdate(tx, b, { commissionPaidOn: null, commissionPaidAmount: null, commissionPaidMethod: null, commissionPaidRef: null, commissionPaidBy: null, commissionPaidAt: null });
-    await writeAudit(tx, {
-      actor, action: "travel_booking.commission.unpaid", targetType: "travel_booking", targetId: id,
-      before: { paidOn: b.commissionPaidOn ? ymdOf(b.commissionPaidOn) : null, amount: b.commissionPaidAmount, method: b.commissionPaidMethod, reference: b.commissionPaidRef }, after: { reason: p.reason }, ip,
-    });
-  });
+  const p = receiptVoidSchema.parse(body);
+  await withSerializationRetry(() =>
+    db.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "travel_bookings" WHERE "id" = ${id} FOR UPDATE`;
+        const b = await loadScoped(tx, actor, id);
+        const r = b.commissionReceipts.find((x) => x.id === p.receiptId);
+        if (!r) throw new ApiError(404, "RECEIPT_NOT_FOUND", "이 예약의 입금 기록이 아닙니다.");
+        await tx.travelCommissionReceipt.delete({ where: { id: r.id } });
+        await writeAudit(tx, {
+          actor, action: "travel_booking.commission.receipt_voided", targetType: "travel_booking", targetId: id,
+          before: { receiptId: r.id, receivedOn: ymdOf(r.receivedOn), amount: r.amount, method: r.method, memo: r.memo, paidBefore: b.commissionPaidTotal },
+          after: { reason: p.reason },
+          ip,
+        });
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    ),
+  );
   return getBooking(db, actor, id, now);
 }
 
@@ -511,7 +597,7 @@ export async function unmarkCommissionPaid(db: Db, actor: Actor, id: string, bod
 export const FINAL_STATUSES = ["COMPLETED", "NO_SHOW", "CANCELLED"] as const;
 
 /**
- * Unpaid commission of a FINAL booking (이용 완료 / 노쇼 / 취소) after its due date → TRAVEL_COMMISSION_OVERDUE_V1 to the
+ * Commission not fully paid (미납 / 일부 입금) of a FINAL booking (이용 완료 / 노쇼 / 취소) after its due date → TRAVEL_COMMISSION_OVERDUE_V1 to the
  * agency + ADMIN users, once per booking per KST day (overdue_notified_on is claimed atomically, so parallel workers
  * never send twice). CONFIRMED bookings are excluded (provisional commission) — see runTravelResultNeeded.
  */
@@ -521,7 +607,7 @@ export async function runTravelCommissionOverdue(opts: { db?: Db; now?: Date; li
   const today = dateOf(kstYmd(now));
   const due = await db.travelBooking.findMany({
     where: {
-      status: { in: [...FINAL_STATUSES] }, commissionPaidAt: null, commissionDue: { gt: 0 }, dueDate: { lt: today },
+      status: { in: [...FINAL_STATUSES] }, commissionPaidInFullOn: null, commissionDue: { gt: 0 }, dueDate: { lt: today },
       OR: [{ overdueNotifiedOn: null }, { overdueNotifiedOn: { lt: today } }],
     },
     include: { agency: { select: { name: true } } },
@@ -532,13 +618,13 @@ export async function runTravelCommissionOverdue(opts: { db?: Db; now?: Date; li
   for (const b of due) {
     const done = await db.$transaction(async (tx) => {
       const c = await tx.travelBooking.updateMany({
-        where: { id: b.id, status: { in: [...FINAL_STATUSES] }, commissionPaidAt: null, overdueNotifiedOn: b.overdueNotifiedOn },
+        where: { id: b.id, status: { in: [...FINAL_STATUSES] }, commissionPaidInFullOn: null, overdueNotifiedOn: b.overdueNotifiedOn },
         data: { overdueNotifiedOn: today },
       });
       if (c.count !== 1) return false;
       await notifyTravelCommissionOverdue(tx, {
         id: b.id, bookingNo: b.bookingNo, agencyId: b.agencyId, agencyName: b.agency.name, title: b.itemTitle, serviceDate: ymdOf(b.serviceDate),
-        due: moneyToApi(b.commissionDue), dueDate: ymdOf(b.dueDate), day: ymdOf(today),
+        due: moneyToApi(b.commissionDue), paid: moneyToApi(b.commissionPaidTotal), dueDate: ymdOf(b.dueDate), day: ymdOf(today),
       });
       return true;
     });

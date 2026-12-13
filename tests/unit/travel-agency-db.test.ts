@@ -2,8 +2,8 @@
  * 여행사 직접 수납 (owner decision 2026-12-09) — DB flow:
  * TOUR inquiry routed to the product's agency (INQ_TOUR_V1 to agency + ADMIN) → agency list / detail with contact
  * (PII-logged), agency B / shop inquiries invisible → reminder to agency + ADMIN → createOrder for agency travel refused →
- * booking (full prepayment) → complete → commission due service + 1 → ADMIN marks paid → agency locked, ADMIN correction
- * with reason (audited) → no-show forfeit 50/50 + VAT → daily overdue job (once per day) → cancellation tiers / ADMIN
+ * booking (full prepayment) → complete → commission due service + 1 → ADMIN records the payment (receipts, 2026-12-13)
+ * → agency locked, ADMIN correction with reason (audited; never below what was received) → no-show forfeit 50/50 + VAT → daily overdue job (once per day) → cancellation tiers / ADMIN
  * refund override → 결과 미입력 filter → agency 내 정산 commission totals.
  * THROWAWAY database only; skipped unless M15_TEST_DATABASE_URL is set. Booking dates are explicit (2027-03 … 2027-04).
  */
@@ -177,7 +177,7 @@ d("travel agency collects — DB", () => {
     expect(b.bookingNo).toMatch(/^TB-\d+$/);
     expect(b.commission).toMatchObject({ basis: "FEE_SPLIT", due: 29_370, dueDate: "2027-03-11", state: "PROVISIONAL" });
     expect(b.commission.lines.every((l) => l.accountKind === null)).toBe(true); // other payees hidden from the agency
-    expect(b.can).toMatchObject({ complete: false, noShow: false, cancel: true, markPaid: false, overrideRefund: false });
+    expect(b.can).toMatchObject({ complete: false, noShow: false, cancel: true, recordReceipt: false, overrideRefund: false });
     expect(await code(book(agency1, inq.t1!, "2027-03-10", now))).toBe("BOOKING_EXISTS");
     expect((await db.inquiry.findUniqueOrThrow({ where: { id: inq.t1! } })).status).toBe("CONTRACTED");
     expect(await code(INQ.patchInquiry(agency1, inq.t1!, { status: "CLOSED" }, "ip", db))).toBeNull(); // 성사 안 됨 / 종료 allowed
@@ -192,15 +192,18 @@ d("travel agency collects — DB", () => {
     expect(await code(TB.changeBookingStatus(db, agency1, bk.b1!, { to: "COMPLETED" }, "ip", at("2027-03-09T23:59:59")))).toBe("SERVICE_DATE_NOT_REACHED");
     const c = await TB.changeBookingStatus(db, agency1, bk.b1!, { to: "COMPLETED" }, "ip", at("2027-03-10T00:00:00"));
     expect(c).toMatchObject({ status: "COMPLETED", keptAmount: 267_000, commission: { basis: "FEE_SPLIT", due: 29_370, agencyNet: 237_630, dueDate: "2027-03-11" } });
-    expect(c.can.markPaid).toBe(false);
+    expect(c.can.recordReceipt).toBe(false);
     expect((await TB.getBooking(db, admin, bk.b1!, at("2027-03-12T09:00:00"))).commission.state).toBe("OVERDUE");
     expect((await TB.getBooking(db, admin, bk.b1!, at("2027-03-11T23:00:00"))).commission.state).toBe("UNPAID");
 
-    expect(await code(TB.markCommissionPaid(db, agency1, bk.b1!, { paidOn: "2027-03-11", amount: 29_370, method: "TRANSFER" }, "ip", at("2027-03-11T12:00:00")))).toBe("FORBIDDEN");
-    expect(await code(TB.markCommissionPaid(db, admin, bk.b1!, { paidOn: "2027-03-11", amount: 29_000, method: "TRANSFER" }, "ip", at("2027-03-11T12:00:00")))).toBe("AMOUNT_MISMATCH");
-    const p = await TB.markCommissionPaid(db, admin, bk.b1!, { paidOn: "2027-03-11", amount: 29_370, method: "TRANSFER", reference: "입금자 드림여행사" }, "ip", at("2027-03-11T12:00:00"));
-    expect(p.commission).toMatchObject({ state: "PAID", paid: { on: "2027-03-11", amount: 29_370, method: "TRANSFER" }, mismatch: false });
-    expect(await code(TB.markCommissionPaid(db, admin, bk.b1!, { paidOn: "2027-03-11", amount: 29_370, method: "TRANSFER" }, "ip", at("2027-03-11T12:00:00")))).toBe("ALREADY_PAID");
+    const rc = (actor: Actor, body: Record<string, unknown>, kst = "2027-03-11T12:00:00") => TB.recordCommissionReceipt(db, actor, bk.b1!, body, "ip", at(kst));
+    expect(await code(rc(agency1, { receivedOn: "2027-03-11", amount: 29_370, method: "TRANSFER" }))).toBe("FORBIDDEN");
+    expect(await code(rc(admin, { receivedOn: "2027-03-11", amount: 29_371, method: "TRANSFER" }))).toBe("AMOUNT_EXCEEDS_REMAINING");
+    expect(await code(rc(admin, { receivedOn: "2027-03-12", amount: 100, method: "TRANSFER" }))).toBe("RECEIVED_DATE_IN_FUTURE");
+    const p = await rc(admin, { receivedOn: "2027-03-11", amount: 29_370, method: "TRANSFER", memo: "입금자 드림여행사" });
+    expect(p.commission).toMatchObject({ state: "PAID", payment: "PAID", paid: 29_370, remaining: 0, paidInFullOn: "2027-03-11" });
+    expect(p.commission.receipts).toMatchObject([{ receivedOn: "2027-03-11", amount: 29_370, method: "TRANSFER", memo: "입금자 드림여행사" }]);
+    expect(await code(rc(admin, { receivedOn: "2027-03-11", amount: 1, method: "TRANSFER" }))).toBe("ALREADY_PAID_IN_FULL");
 
     const ag = await TB.getBooking(db, agency1, bk.b1!, at("2027-03-12T09:00:00"));
     expect(ag.locked).toBe(true);
@@ -209,12 +212,20 @@ d("travel agency collects — DB", () => {
     expect(await code(TB.changeBookingStatus(db, agency1, bk.b1!, { to: "NO_SHOW" }, "ip", at("2027-03-12T09:00:00")))).toBe("COMMISSION_PAID_LOCKED");
 
     expect(await code(TB.updateBooking(db, admin, bk.b1!, { people: 2, amount: 178_000 }, "ip", at("2027-03-12T09:00:00")))).toBe("REASON_REQUIRED");
+    // the commission can never drop below what was received: cancel the wrong receipt first, then record again
+    expect(await code(TB.updateBooking(db, admin, bk.b1!, { people: 2, amount: 178_000, reason: "여행사 요청: 실제 인원 2명" }, "ip", at("2027-03-12T09:00:00")))).toBe("COMMISSION_BELOW_PAID");
+    await TB.voidCommissionReceipt(db, admin, bk.b1!, { receiptId: p.commission.receipts[0]!.id, reason: "인원 정정 후 다시 기록" }, "ip", at("2027-03-12T09:00:00"));
     const fix = await TB.updateBooking(db, admin, bk.b1!, { people: 2, amount: 178_000, reason: "여행사 요청: 실제 인원 2명" }, "ip", at("2027-03-12T09:00:00"));
-    expect(fix.commission).toMatchObject({ due: 19_580, mismatch: true, state: "PAID" });
+    expect(fix.commission).toMatchObject({ due: 19_580, paid: 0, payment: "UNPAID", state: "OVERDUE" });
+    const again = await rc(admin, { receivedOn: "2027-03-11", amount: 19_580, method: "TRANSFER" }, "2027-03-12T09:05:00");
+    expect(again.commission).toMatchObject({ payment: "PAID", state: "PAID", paid: 19_580, remaining: 0 });
     const audit = await db.auditLog.findFirstOrThrow({ where: { targetId: bk.b1!, action: "travel_booking.update" } });
     expect(audit).toMatchObject({ actorRole: "ADMIN" });
     expect((audit.after as Record<string, unknown>).reason).toBe("여행사 요청: 실제 인원 2명");
-    expect(fix.history.map((h) => h.action)).toEqual(["travel_booking.create", "travel_booking.status.completed", "travel_booking.commission.paid", "travel_booking.update"]);
+    expect(again.history.map((h) => h.action)).toEqual([
+      "travel_booking.create", "travel_booking.status.completed", "travel_booking.commission.received", "travel_booking.commission.receipt_voided", "travel_booking.update", "travel_booking.commission.received",
+    ]);
+    expect(again.history.find((h) => h.action === "travel_booking.commission.receipt_voided")).toMatchObject({ reason: "인원 정정 후 다시 기록" });
   });
 
   it("no-show: forfeit 50/50 + VAT on the platform share; daily overdue job notifies agency + ADMIN once per day", async () => {
@@ -246,8 +257,13 @@ d("travel agency collects — DB", () => {
     expect((await TB.listBookings(db, admin, { agencyId: "seed_agency_1", month: "2027-03" }, at("2027-03-13T09:00:00"))).items.length).toBe(2);
     expect(await code(TB.listBookings(db, agency1, { agencyId: "seed_agency_1" }))).toBe("FORBIDDEN");
     expect((await TB.listBookings(db, agencyB, {}, at("2027-03-13T09:00:00"))).items).toEqual([]);
-    await TB.markCommissionPaid(db, admin, b.id, { paidOn: "2027-03-13", amount: 146_850, method: "TRANSFER" }, "ip", at("2027-03-13T10:00:00"));
-    expect(await job("2027-03-14T09:00:00")).toBe(0);
+    // partly paid → still overdue (the notice states what is left); fully paid → no more notices
+    await TB.recordCommissionReceipt(db, admin, b.id, { receivedOn: "2027-03-13", amount: 100_000, method: "TRANSFER" }, "ip", at("2027-03-13T10:00:00"));
+    expect(await job("2027-03-14T09:00:00")).toBe(1);
+    const last = await db.notification.findFirstOrThrow({ where: { relatedId: b.id, template: "TRAVEL_COMMISSION_OVERDUE_V1", recipientUserId: admin.id }, orderBy: { createdAt: "desc" } });
+    expect(JSON.stringify(last.payload)).toContain("남은 46,850원");
+    await TB.recordCommissionReceipt(db, admin, b.id, { receivedOn: "2027-03-14", amount: 46_850, method: "CASH" }, "ip", at("2027-03-14T10:00:00"));
+    expect(await job("2027-03-15T09:00:00")).toBe(0);
   });
 
   it("cancellation tiers from the KST cancellation date; ADMIN refund override with reason (audited); full refund → nothing due", async () => {
@@ -270,7 +286,7 @@ d("travel agency collects — DB", () => {
     const b4 = await book(agency1, id4, "2027-04-20", at("2027-03-02T10:00:00"));
     const f = await TB.changeBookingStatus(db, agency1, b4.id, { to: "CANCELLED", reason: "고객 사정" }, "ip", new Date("2027-04-17T14:59:59Z")); // 2027-04-17 23:59:59 KST
     expect(f).toMatchObject({ cancelledOn: "2027-04-17", refundAmount: 267_000, keptAmount: 0, commission: { basis: "NONE", due: 0, state: "NONE" } });
-    expect(await code(TB.markCommissionPaid(db, admin, b4.id, { paidOn: "2027-04-18", amount: 0, method: "TRANSFER" }, "ip", at("2027-04-18T10:00:00")))).toBe("NOTHING_DUE");
+    expect(await code(TB.recordCommissionReceipt(db, admin, b4.id, { receivedOn: "2027-04-18", amount: 1, method: "TRANSFER" }, "ip", at("2027-04-18T10:00:00")))).toBe("NOTHING_DUE");
     // after the service date a cancellation is refused (record a no-show instead)
     const id5 = await submitTour("t5x");
     const b5 = await book(agency1, id5, "2027-04-20", at("2027-03-02T10:00:00"));

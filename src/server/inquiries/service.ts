@@ -395,7 +395,7 @@ type Related = {
   /** "<targetType>:<id>" → Korean title of the shop item / travel product / partner */
   contentTitles: Map<string, string>;
   /** 여행 예약 실적 per inquiry id */
-  bookings: Map<string, { id: string; bookingNo: string; status: string; commissionPaid: boolean }>;
+  bookings: Map<string, { id: string; bookingNo: string; status: string; commissionPaid: boolean; commissionPartlyPaid: boolean }>;
   agencies: Map<string, { id: string; name: string }>;
 };
 
@@ -414,7 +414,7 @@ async function loadRelated(db: DbLike, rows: Inquiry[], extraStoreIds: string[] 
     storeIds.length ? db.store.findMany({ where: { id: { in: storeIds } }, select: { id: true, code: true, name: true, status: true } }) : [],
     userIds.length ? db.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } }) : [],
     rows.length ? db.contractSubmission.findMany({ where: { inquiryId: { in: rows.map((r) => r.id) } }, select: { id: true, inquiryId: true, status: true, paymentCompletedAt: true, updatedAt: true } }) : [],
-    tourIds.length ? db.travelBooking.findMany({ where: { inquiryId: { in: tourIds } }, select: { id: true, inquiryId: true, bookingNo: true, status: true, commissionPaidAt: true } }) : [],
+    tourIds.length ? db.travelBooking.findMany({ where: { inquiryId: { in: tourIds } }, select: { id: true, inquiryId: true, bookingNo: true, status: true, commissionPaidTotal: true, commissionPaidInFullOn: true } }) : [],
     agencyIds.length ? db.agency.findMany({ where: { id: { in: agencyIds } }, select: { id: true, name: true } }) : [],
   ]);
   return {
@@ -424,7 +424,7 @@ async function loadRelated(db: DbLike, rows: Inquiry[], extraStoreIds: string[] 
     users: new Map(users.map((u) => [u.id, u])),
     submissions: new Map(subs.map((s) => [s.inquiryId, { id: s.id, status: s.status, payable: s.status === "CONFIRMED" && s.paymentCompletedAt !== null, updatedAt: s.updatedAt }])),
     contentTitles: new Map(contentRows.map((c) => [`${CONTENT_TARGET_TYPE[c.ownerType as keyof typeof CONTENT_TARGET_TYPE]}:${c.ownerId}`, c.title])),
-    bookings: new Map(bookings.map((b) => [b.inquiryId, { id: b.id, bookingNo: b.bookingNo, status: b.status, commissionPaid: b.commissionPaidAt !== null }])),
+    bookings: new Map(bookings.map((b) => [b.inquiryId, { id: b.id, bookingNo: b.bookingNo, status: b.status, commissionPaid: b.commissionPaidInFullOn !== null, commissionPartlyPaid: b.commissionPaidInFullOn === null && b.commissionPaidTotal > BigInt(0) }])),
     agencies: new Map(agencies.map((a) => [a.id, a])),
   };
 }
