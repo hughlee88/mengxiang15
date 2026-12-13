@@ -3,12 +3,16 @@ import { json, open, readJson } from "@/server/http";
 import { limitOrThrow } from "@/server/auth/guard";
 import { COOKIES, PUBLIC_LIMITS } from "@/server/config";
 import { submitInquiry } from "@/server/inquiries/service";
+import { inquiryContactInfo } from "@/server/inquiries/contact";
+import { getDb } from "@/server/db";
+import { inquiryRef } from "@/lib/inquiry-ref";
 import { sendPendingNotifications } from "@/server/notify/service";
 import { isVisitorId } from "@/server/tracking/scan";
 
 /**
  * POST /api/public/inquiries — 의향서 제출 (members and non-members). See submitSchema in server/inquiries/service.ts.
- * 201 {duplicate:false, inquiry} | 200 {duplicate:true, inquiry} (same submission within 2 minutes)
+ * 201 {duplicate:false, inquiry, ref, contact} | 200 {duplicate:true, …} (same submission within 2 minutes) — ref = short reference
+ * number (Q-XXXXXX), contact = official WeChat ID / usual reply minutes / night start hour (src/server/inquiries/contact.ts)
  * kinds: RENT / ESTATE / LAND_REPORT (listingId), SHOP / TOUR / AD (targetId = shop item / travel product / partner;
  * TOUR also date + people), ASK (message), SELL_REQUEST (sell {cat: living, cond, title, price, defect, desc}),
  * FIND_REQUEST (find {cat: luxury|living|beauty, brand, title, qty, code, maxPrice, neededBy, pickup, link, notes}; WeChat ID
@@ -26,5 +30,6 @@ export const POST = open(async ({ req, ip, user }) => {
   const r = await submitInquiry(await readJson(req), { visitorId, userId: user?.role === "CUSTOMER" ? user.id : null, ip });
   // deliver the new-inquiry notifications right away (the worker would pick them up within its interval anyway)
   if (!r.duplicate) after(() => sendPendingNotifications().catch((e) => console.error("[notify] after-submit send failed", e)));
-  return json(r, { status: r.duplicate ? 200 : 201 });
+  const contact = await inquiryContactInfo(getDb()).catch(() => null);
+  return json({ ...r, ref: inquiryRef(r.inquiry.id), contact }, { status: r.duplicate ? 200 : 201 });
 });

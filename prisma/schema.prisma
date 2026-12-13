@@ -254,6 +254,8 @@ enum TravelBookingStatus {
 enum AttributionMethod {
   AUTO_SINGLE
   CUSTOMER_CHOICE
+  /// the customer chose "记不清 / 기억 안 남" → most recently scanned store (owner 2026-12-13)
+  CUSTOMER_UNSURE
   ADMIN_OVERRIDE
   NONE
 }

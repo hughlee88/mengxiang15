@@ -5,6 +5,11 @@ import Link from "next/link";
 import type { Locale } from "@/i18n";
 import { fillCount } from "@/i18n/plural";
 import type { InquiryKind, InquiryStrings, InquiryTerms, TourLimits } from "./inquiry-keys";
+
+/** POST /api/public/inquiries → contact (src/server/inquiries/contact.ts) */
+type DoneContact = { officialWechat: string | null; replyMinutes: number; nightUntil: number | null };
+import { CopyButton } from "./CopyButton";
+import { STORE_CHOICE_RECENT } from "@/lib/inquiry-ref";
 import { SellPhotoPicker, type SellPhoto, type SellPhotoLimits } from "./SellPhotoPicker";
 import { clearResubmit, takeResubmit } from "./MyPageResubmit";
 import { consentVars, type PublicBusinessInfo } from "@/lib/business-info-view";
@@ -103,7 +108,7 @@ export function InquiryForm({
   const [ackOver, setAckOver] = useState(false);
   const [err, setErr] = useState<{ text: string; field?: Field } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState<{ duplicate: boolean; wechat: string; phone: string } | null>(null);
+  const [done, setDone] = useState<{ duplicate: boolean; wechat: string; phone: string; ref: string | null; contact: DoneContact | null } | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const popOk = useRef<HTMLButtonElement>(null);
   const rent = kind === "RENT";
@@ -316,10 +321,10 @@ export function InquiryForm({
       setBusy(false);
       return fail(s["err.NETWORK"]);
     }
-    const j = (await r.json().catch(() => null)) as { data?: { duplicate: boolean }; error?: { code: string; details?: Record<string, unknown> } } | null;
+    const j = (await r.json().catch(() => null)) as { data?: { duplicate: boolean; ref?: string; contact?: DoneContact | null }; error?: { code: string; details?: Record<string, unknown> } } | null;
     setBusy(false);
     if (r.ok && j?.data) {
-      setDone({ duplicate: j.data.duplicate, wechat: wid, phone: ph });
+      setDone({ duplicate: j.data.duplicate, wechat: wid, phone: ph, ref: j.data.ref ?? null, contact: j.data.contact ?? null });
       return;
     }
     await onError(r.status, j?.error?.code ?? "UNKNOWN", j?.error?.details ?? {});
@@ -436,6 +441,16 @@ export function InquiryForm({
             <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>{tour.policy.map((l) => <li key={l}>{l}</li>)}</ul>
           </div>
         ) : null}
+        {done.ref && <p className="inq-ref"><b translate="no">{fill(s["inq.done.ref"], { ref: done.ref })}</b></p>}
+        {!isPartner && done.contact && (
+          <p className="fine">{done.contact.nightUntil !== null ? fill(s["inq.done.night"], { h: done.contact.nightUntil }) : fill(s["inq.done.reply"], { n: done.contact.replyMinutes })}</p>
+        )}
+        {done.contact?.officialWechat && (
+          <p className="fine">
+            {fill(s["inq.done.official"], { id: done.contact.officialWechat })}{" "}
+            <CopyButton value={done.contact.officialWechat} label={s["inq.done.copyId"]} done={s["common.copied"]} failed={s["common.copyFail"]} />
+          </p>
+        )}
         {done.duplicate && <p className="fine">{s["inq.done.duplicate"]}</p>}
         {kind === "RENT" || kind === "ESTATE" ? (
           <Link className="go alt" href={backHref ?? `/${locale}`}>{s["inq.done.more"]}</Link>
@@ -739,6 +754,11 @@ export function InquiryForm({
                 </span>
               </label>
             ))}
+            <label className="stopt">
+              <input type="radio" name="store" value={STORE_CHOICE_RECENT} checked={storeId === STORE_CHOICE_RECENT} onChange={() => setStoreId(STORE_CHOICE_RECENT)} />
+              <span className="noph" aria-hidden="true">?</span>
+              <span className="stn"><b>{s["inq.store.unsure"]}</b></span>
+            </label>
           </div>
         </fieldset>
       )}

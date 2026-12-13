@@ -4,7 +4,10 @@
  */
 import type { Role } from "../rbac/permissions";
 
-export type AttributionMethodValue = "AUTO_SINGLE" | "CUSTOMER_CHOICE" | "ADMIN_OVERRIDE" | "NONE";
+export type AttributionMethodValue = "AUTO_SINGLE" | "CUSTOMER_CHOICE" | "CUSTOMER_UNSURE" | "ADMIN_OVERRIDE" | "NONE";
+
+import { STORE_CHOICE_RECENT } from "@/lib/inquiry-ref";
+export { STORE_CHOICE_RECENT };
 
 export type AttributionDecision =
   | { ok: true; method: AttributionMethodValue; storeId: string | null }
@@ -14,15 +17,19 @@ export type AttributionDecision =
  * candidates: ACTIVE stores scanned by the visitor/customer, most recent first.
  *  0 → NONE (a chosen store is rejected — nothing to choose from)
  *  1 → AUTO_SINGLE (a chosen store must be that one)
- *  ≥2 → the customer must choose one of them (no default) → CUSTOMER_CHOICE
+ *  ≥2 → the customer must choose one of them (no default) → CUSTOMER_CHOICE, or "记不清" (STORE_CHOICE_RECENT) → the most
+ *       recently scanned store → CUSTOMER_UNSURE
+ * STORE_CHOICE_RECENT with 0 / 1 candidates behaves like no choice (NONE / AUTO_SINGLE).
  */
 export function decideAttribution(candidates: readonly string[], chosen: string | null | undefined): AttributionDecision {
-  const pick = chosen ?? null;
+  const recent = chosen === STORE_CHOICE_RECENT;
+  const pick = recent ? null : (chosen ?? null);
   if (candidates.length === 0) return pick ? { ok: false, code: "STORE_CHOICE_INVALID" } : { ok: true, method: "NONE", storeId: null };
   if (candidates.length === 1) {
     if (pick && pick !== candidates[0]) return { ok: false, code: "STORE_CHOICE_INVALID" };
     return { ok: true, method: "AUTO_SINGLE", storeId: candidates[0]! };
   }
+  if (recent) return { ok: true, method: "CUSTOMER_UNSURE", storeId: candidates[0]! };
   if (!pick) return { ok: false, code: "STORE_CHOICE_REQUIRED" };
   if (!candidates.includes(pick)) return { ok: false, code: "STORE_CHOICE_INVALID" };
   return { ok: true, method: "CUSTOMER_CHOICE", storeId: pick };

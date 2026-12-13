@@ -1,9 +1,9 @@
+import { readableWon } from "@/components/customer/format";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
-import { formatWon } from "@/lib/money";
 import { isLocale, pick, t, translator, type Locale } from "@/i18n";
 import { Footer, Header } from "@/components/customer/Header";
 import { EmptyState, FeedFallback } from "@/components/customer/Feed";
@@ -85,7 +85,7 @@ async function ShopBody({ locale, searchParams }: { locale: Locale; searchParams
                     {x.cat === "special" ? tr("shop.cat.special") : tr(`shop.cond.${x.cond}`)} · {x.seller === "PLATFORM" ? tr("shop.platform") : tr("shop.user")}
                   </span>
                   <b lang={x.text.lang}>{x.text.title}</b>
-                  <span className="money">{x.price ? formatWon(x.price) : tr("price.negotiable")}</span>
+                  <span className="money">{x.price ? readableWon(x.price, locale) : tr("price.negotiable")}</span>
                 </div>
               </Link>
             );

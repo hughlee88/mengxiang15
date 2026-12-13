@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { afterEach, describe, expect, it } from "vitest";
-import { allowedTransitions, canRecordFirstContact, checkPeople, checkStay, checkTransition, decideAttribution, maskWechat, stayDaysOf, STATUS_TRANSITIONS } from "@/server/inquiries/rules";
+import { allowedTransitions, canRecordFirstContact, checkPeople, checkStay, checkTransition, decideAttribution, maskWechat, stayDaysOf, STATUS_TRANSITIONS, STORE_CHOICE_RECENT } from "@/server/inquiries/rules";
 import { fill, formatKst, render, TEMPLATE_CODES, TEMPLATES } from "@/server/notify/templates";
 import { backoffMs, emailAddress, kakaoAddress } from "@/server/notify/service";
 import { clampQrSize, qrCardsPdf, qrPng, storeQrTarget } from "@/server/qr/render";
@@ -35,6 +35,11 @@ describe("attribution decision (HANDOFF 4장 2번)", () => {
     expect(decideAttribution(["s2", "s1"], null)).toEqual({ ok: false, code: "STORE_CHOICE_REQUIRED" });
     expect(decideAttribution(["s2", "s1"], "s3")).toEqual({ ok: false, code: "STORE_CHOICE_INVALID" });
     expect(decideAttribution(["s2", "s1"], "s1")).toEqual({ ok: true, method: "CUSTOMER_CHOICE", storeId: "s1" });
+  });
+  it("记不清 (RECENT) → the most recently scanned store; with 0 / 1 stores it is the same as no choice", () => {
+    expect(decideAttribution(["s2", "s1"], STORE_CHOICE_RECENT)).toEqual({ ok: true, method: "CUSTOMER_UNSURE", storeId: "s2" });
+    expect(decideAttribution(["s1"], STORE_CHOICE_RECENT)).toEqual({ ok: true, method: "AUTO_SINGLE", storeId: "s1" });
+    expect(decideAttribution([], STORE_CHOICE_RECENT)).toEqual({ ok: true, method: "NONE", storeId: null });
   });
 });
 

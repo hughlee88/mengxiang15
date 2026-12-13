@@ -1,8 +1,8 @@
+import { readableWon } from "@/components/customer/format";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
-import { formatWon } from "@/lib/money";
 import { isLocale, pick, t, translator, type Locale } from "@/i18n";
 import { ApiError } from "@/server/errors";
 import { getPublicContent } from "@/server/content/public";
@@ -57,7 +57,7 @@ async function Detail({ params }: { params: PageProps<"/[locale]/shop/[id]">["pa
           </span>
           <h1 lang={x.text.lang} style={{ fontSize: 19, lineHeight: 1.3, margin: "4px 0 6px" }}>{x.text.title}</h1>
           <div className="price">
-            {x.price ? formatWon(x.price) : tr("price.negotiable")} {x.soldOut && <small>· {tr("shop.soldOut")}</small>}
+            {x.price ? readableWon(x.price, locale) : tr("price.negotiable")} {x.soldOut && <small>· {tr("shop.soldOut")}</small>}
           </div>
           {x.cat === "luxury" && x.authCertified && <span className="authb">{tr("shop.auth")}</span>}
           {x.text.desc && <p lang={x.text.lang} className="pre">{x.text.desc}</p>}

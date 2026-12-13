@@ -25,6 +25,8 @@ const bytes = z.number().int().positive().max(20 * 1024 ** 3);
  * (src/server/settlement) — see HANDOFF 3.6.
  */
 export const SETTING_SCHEMAS = {
+  /** 참고 환율 (사업자 결정 2026-12-13, migration customer_contact_display): 1 위안(CNY) = N 원 — customer detail pages add "约 ¥… (参考)" to won prices; 0 = not shown */
+  "display.krwPerCny": z.number().int().min(0).max(10000),
   /** 부가세율 (bp, 1000 = 10%) — applied to party fees (수수료 부가세 별도) */
   "tax.vat.bp": bp,
   /** 임대 매물 최대 등록 수 */

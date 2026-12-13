@@ -1,9 +1,9 @@
+import { readableWon } from "@/components/customer/format";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
-import { formatWon } from "@/lib/money";
 import { isLocale, t, translator, type Locale, type MsgKey } from "@/i18n";
 import { ApiError } from "@/server/errors";
 import { getPublicContent } from "@/server/content/public";
@@ -86,7 +86,7 @@ async function Detail({ params }: { params: PageProps<"/[locale]/tour/[id]">["pa
                   <span>
                     <b lang={p.text.lang}>{p.text.title}</b>
                     <span className="price" style={{ fontSize: 15 }}>
-                      {p.price ? tr("travel.priceUnit", { amount: formatWon(p.price), unit: tr(`travel.unit.${p.unit}` as MsgKey) }) : tr("price.negotiable")}
+                      {p.price ? tr("travel.priceUnit", { amount: readableWon(p.price, locale), unit: tr(`travel.unit.${p.unit}` as MsgKey) }) : tr("price.negotiable")}
                     </span>
                     {p.days ? <span className="fine"> · {tr("travel.daysValue", { n: p.days })}</span> : null}
                   </span>

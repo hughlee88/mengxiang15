@@ -6,8 +6,7 @@ import { fillCount } from "@/i18n/plural";
 import { useRouter } from "next/navigation";
 import type { Locale } from "@/i18n";
 import type { listFavorites, myInquiries, myOrders } from "@/server/commerce/me";
-import { formatWon } from "@/lib/money";
-import { wonFor } from "./format";
+import { readableWon, wonFor } from "./format";
 import type { MyPageStrings } from "./MyPageKeys";
 import { saveResubmit, type ResubmitPrefill } from "./MyPageResubmit";
 
@@ -165,7 +164,7 @@ function State({ s, err, retry }: { s: S; err: boolean; retry: () => void }) {
   return <div className="empty" role="status" aria-busy="true">{s["me.loading"]}</div>;
 }
 
-/** listing prices use the customer money format (150万韩元 / 150만 원); shop / tour prices stay ₩-formatted */
+/** listing prices use the customer money format (150万韩元 / 150만 원); shop / tour too (owner 2026-12-13: one won format everywhere) */
 function priceOf(c: Card, s: S, locale: Locale): string {
   if (c.sec) {
     const won = wonFor(locale);
@@ -176,7 +175,7 @@ function priceOf(c: Card, s: S, locale: Locale): string {
     }
     return c.deposit ? won(c.deposit) : s["price.negotiable"];
   }
-  return c.price ? formatWon(c.price) : "";
+  return c.price ? readableWon(c.price, locale) : "";
 }
 
 function Thumb({ c, alt }: { c: Card | null; alt: string }) {
@@ -315,9 +314,9 @@ function OrdersList({ locale, s }: { locale: Locale; s: S }) {
                   <span className={`cm-st cm-os-${o.status}`}>{s[`me.orderStatus.${o.status}` as keyof S] ?? o.status}</span>
                 </div>
                 {href ? <Link href={href} prefetch={false} className="cm-ttl">{title}</Link> : <b className="cm-ttl">{title}</b>}
-                <span className="price">{formatWon(o.amount)} <small>{fill(s["me.qty"], { n: o.qty })}</small></span>
+                <span className="price">{readableWon(o.amount, locale)} <small>{fill(s["me.qty"], { n: o.qty })}</small></span>
                 {o.serviceDate && <span className="fine">{fill(s["me.serviceDate"], { date: o.serviceDate })}</span>}
-                {o.refundAmount > 0 && <span className="fine warnt">{fill(s["me.refund"], { amount: formatWon(o.refundAmount) })}</span>}
+                {o.refundAmount > 0 && <span className="fine warnt">{fill(s["me.refund"], { amount: readableWon(o.refundAmount, locale) })}</span>}
                 <span className="fine">{fill(s["me.orderedAt"], { date: dateText(locale, o.createdAt) })}</span>
               </li>
             );

@@ -87,7 +87,7 @@ export function mediaFlagKo(flag: string | null, durationSec?: number | null): s
   return flag;
 }
 export const ATTR_METHOD_KO: Record<string, string> = {
-  AUTO_SINGLE: "자동 (스캔 매장 1곳)", CUSTOMER_CHOICE: "고객 선택", ADMIN_OVERRIDE: "운영자 변경", NONE: "귀속 없음",
+  AUTO_SINGLE: "자동 (스캔 매장 1곳)", CUSTOMER_CHOICE: "고객 선택", CUSTOMER_UNSURE: "고객 '기억 안 남' → 가장 최근 스캔 매장", ADMIN_OVERRIDE: "운영자 변경", NONE: "귀속 없음",
 };
 export const CONTRACT_SUB_KO: Record<string, string> = { SUBMITTED: "운영자 확인 대기", CONFIRMED: "확인 완료", REJECTED: "반려됨" };
 export const CONTRACT_SUB_BD: Record<string, string> = { SUBMITTED: "pending", CONFIRMED: "approved", REJECTED: "miss" };

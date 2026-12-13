@@ -1,9 +1,9 @@
+import { readableWon } from "@/components/customer/format";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
-import { formatWon } from "@/lib/money";
 import { isLocale, pick, t, translator, type Locale, type MsgKey } from "@/i18n";
 import { ApiError } from "@/server/errors";
 import { getPublicContent } from "@/server/content/public";
@@ -63,7 +63,7 @@ async function Detail({ params }: { params: PageProps<"/[locale]/travel/[id]">["
         <Carousel items={slidesOf(x.media, x.text.title)} slideLabel={tr("detail.slide", { n: "{n}", total: "{total}" })} />
         <section className="sec">
           <h1 lang={x.text.lang} style={{ fontSize: 19, lineHeight: 1.3, margin: "0 0 6px" }}>{x.text.title}</h1>
-          <div className="price">{x.price ? tr("travel.priceUnit", { amount: formatWon(x.price), unit: tr(`travel.unit.${x.unit}` as MsgKey) }) : tr("price.negotiable")}</div>
+          <div className="price">{x.price ? tr("travel.priceUnit", { amount: readableWon(x.price, locale), unit: tr(`travel.unit.${x.unit}` as MsgKey) }) : tr("price.negotiable")}</div>
           <Tags tags={x.text.tags} lang={x.text.lang} />
           <div style={{ marginTop: 10 }}>
             <Kv
