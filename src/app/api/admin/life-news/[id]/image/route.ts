@@ -7,6 +7,7 @@ type P = { id: string };
 /** GET /api/admin/life-news/:id/image — the stored picture (also of hidden posts), ADMIN */
 export const GET = authed<P>({ action: "life_news:manage" }, async ({ req, params }) => {
   const o = await lifeNewsImageObject(params.id, { publicOnly: false });
+  if (o.builtin) return new Response(null, { status: 302, headers: { location: o.builtin, "cache-control": "private, no-store" } });
   return streamStoredObject(req, o.key, { "content-type": o.mime, "cache-control": "private, no-store" });
 });
 

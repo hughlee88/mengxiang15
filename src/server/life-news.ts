@@ -140,9 +140,18 @@ export async function deleteLifeNews(actor: Actor, id: string, ip?: string, db: 
   return { ok: true };
 }
 
+/**
+ * Pictures that ship with the app (public/life-news/, committed): the migration's sample posts point at them with
+ * image_key "builtin:<file>". Only this list is served — never a path taken from the database.
+ */
+export const LIFE_NEWS_BUILTIN_IMAGES: Record<string, string> = {
+  "builtin:sample-07-phones.png": "/life-news/sample-07-phones.png",
+};
+const isBuiltin = (k: string) => k.startsWith("builtin:");
+
 async function removeObjects(...keys: (string | null)[]) {
   const st = getStorage();
-  for (const k of keys) if (k) await st.delete(k).catch(() => {});
+  for (const k of keys) if (k && !isBuiltin(k)) await st.delete(k).catch(() => {});
 }
 
 /** PUT /api/admin/life-news/:id/image (multipart `file`, JPG/PNG/WebP) — adds or replaces the picture */
@@ -205,8 +214,13 @@ export async function lifeNewsImageObject(id: string, opts: { publicOnly: boolea
   const r = await db.lifeNews.findUnique({ where: { id }, select: { hidden: true, imageKey: true, imageWebKey: true } });
   if (!r?.imageKey || (opts.publicOnly && r.hidden)) throw notFound();
   const key = opts.publicOnly && r.imageWebKey ? r.imageWebKey : r.imageKey;
+  if (isBuiltin(key)) {
+    const file = LIFE_NEWS_BUILTIN_IMAGES[key];
+    if (!file) throw notFound();
+    return { key, builtin: file, mime: "image/png" };
+  }
   const ext = key.split(".").pop();
-  return { key, mime: ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg" };
+  return { key, builtin: null, mime: ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg" };
 }
 
 /** 중국어 자동 번역 (draft — ADMIN checks it before saving) */

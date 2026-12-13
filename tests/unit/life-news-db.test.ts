@@ -57,8 +57,16 @@ d("제주 생활 소식 (DB)", () => {
   it("migration samples are visible in both languages, newest first", async () => {
     const zh = await L.listLifeNewsPublic("zh-CN");
     const samples = zh.filter((x) => x.id.startsWith("lifenews_sample_"));
-    expect(samples.map((x) => x.id)).toEqual(["lifenews_sample_01", "lifenews_sample_02", "lifenews_sample_03", "lifenews_sample_04", "lifenews_sample_05", "lifenews_sample_06"]);
-    expect(samples.every((x) => x.title && x.body && x.tags.length > 0 && [...x.body].length <= 200)).toBe(true);
+    expect(samples.map((x) => x.id)).toEqual(["lifenews_sample_07", "lifenews_sample_01", "lifenews_sample_02", "lifenews_sample_03", "lifenews_sample_04", "lifenews_sample_05", "lifenews_sample_06"]);
+    expect(samples.every((x) => x.title && (x.body || x.imageUrl) && x.tags.length > 0 && [...x.body].length <= 200)).toBe(true);
+    // sample 07: title + picture + hashtags only; its picture ships with the app (public/life-news/)
+    const s7 = samples[0];
+    expect(s7.body).toBe("");
+    expect(s7.imageUrl).toMatch(/^\/api\/public\/life-news\/lifenews_sample_07\/image\?v=/);
+    const o = await L.lifeNewsImageObject("lifenews_sample_07", { publicOnly: true });
+    expect(o.builtin).toBe("/life-news/sample-07-phones.png");
+    const { existsSync } = await import("node:fs");
+    expect(Object.values(L.LIFE_NEWS_BUILTIN_IMAGES).every((f) => existsSync(path.join(process.cwd(), "public", f)))).toBe(true);
     const ko = await L.listLifeNewsPublic("ko", { tag: "체류" });
     expect(ko.map((x) => x.id).sort()).toEqual(["lifenews_sample_02", "lifenews_sample_04"]);
   });
