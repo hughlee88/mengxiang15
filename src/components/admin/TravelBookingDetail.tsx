@@ -81,7 +81,7 @@ export function TravelBookingDetail({ id }: { id: string }) {
     return (
       <>
         <ErrorBox error={loadErr instanceof ApiErr && loadErr.status === 404 ? new Error("예약 실적을 찾을 수 없거나 볼 권한이 없습니다.") : loadErr} />
-        <Link className="mini" href="/admin/travel-bookings">← 목록</Link>
+        <Link className="mini" href="/admin/travel-bookings">← 예약 실적 목록</Link>
       </>
     );
   }
@@ -93,7 +93,10 @@ export function TravelBookingDetail({ id }: { id: string }) {
 
   return (
     <>
-      <p style={{ margin: "0 0 10px" }}><Link className="mini" href="/admin/travel-bookings">← 목록</Link> <Link className="mini" href={`/admin/inquiries/${d.inquiryId}`}>문의 보기</Link></p>
+      <p className="acts-row" style={{ margin: "0 0 10px" }}>
+        <Link className="mini" href="/admin/travel-bookings">← 예약 실적 목록</Link>
+        <Link className="mini" href={`/admin/inquiries/${d.inquiryId}`}>이 예약의 문의 보기</Link>
+      </p>
       <h1 style={{ fontSize: 20, margin: "0 0 4px" }}>
         <span translate="no">{d.bookingNo}</span> <span className={`bd ${BOOKING_STATUS_BD[d.status] ?? ""}`}>{BOOKING_STATUS_KO[d.status]}</span>{" "}
         <span className={`bd ${COMMISSION_STATE_BD[c.state] ?? ""}`}>{COMMISSION_STATE_KO[c.state]}</span>
@@ -139,9 +142,10 @@ export function TravelBookingDetail({ id }: { id: string }) {
               <table className="tbl">
                 <thead><tr><th scope="col">받는 쪽</th><th scope="col">방식</th><th scope="col">금액</th><th scope="col">부가세</th></tr></thead>
                 <tbody>
-                  {c.lines.map((l, k) => (
+                  {/* the agency does not see 0원 rows (e.g. QR매장 0%) nor where an unassigned share went (internal) */}
+                  {c.lines.filter((l) => sup || l.agency || l.amount !== 0 || l.vatAmount !== 0).map((l, k) => (
                     <tr key={k}>
-                      <td>{l.partyName}{l.agency ? <span className="fine"> (여행사 몫)</span> : null}{l.note === "UNRESOLVED_TO_PLATFORM" ? <div className="fine">받을 곳 없음 → 플랫폼</div> : null}</td>
+                      <td>{l.partyName}{l.agency ? <span className="fine"> (여행사 몫)</span> : null}{sup && l.note === "UNRESOLVED_TO_PLATFORM" ? <div className="fine">받을 곳 없음 → 플랫폼</div> : null}</td>
                       <td className="fine">{l.agency ? "나머지" : l.mode === "PCT" && l.valueBp !== null ? `${l.valueBp / 100}%` : l.mode === "FIXED" ? "정액" : "—"}{l.capped ? " · 상한 적용" : ""}</td>
                       <td className="money">{won(l.amount)}</td>
                       <td className="money">{l.vatAmount ? won(l.vatAmount) : "—"}</td>
