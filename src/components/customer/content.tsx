@@ -8,6 +8,7 @@ import { translator, type Locale, type MsgKey } from "@/i18n";
 import { listPublicContent } from "@/server/content/public";
 import { FeedVideo } from "./FeedVideo";
 import type { CarouselItem } from "./Carousel";
+import { BackLink } from "./BackLink";
 import { IconBack } from "./icons";
 import { LangMenu } from "./LangMenu";
 import type { FavoriteType } from "./FavoriteButton";
@@ -89,9 +90,9 @@ export function ContentHeader({ locale, back, titleKey, fav }: { locale: Locale;
   const tr = translator(locale);
   return (
     <header className="shh top">
-      <Link className="ib" href={back} aria-label={tr("nav.back")}>
+      <BackLink fallback={back} label={tr("nav.back")}>
         <IconBack />
-      </Link>
+      </BackLink>
       <span className="shh-t">{tr(titleKey)}</span>
       {fav && <FavoriteSlot type={fav.type} id={fav.id} locale={locale} />}
       <LangMenu locale={locale} />

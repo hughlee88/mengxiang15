@@ -13,6 +13,7 @@ import { ExternalLinkButton } from "./ExternalLink";
 import { Gallery, type DefectItem, type GalleryGroup } from "./Gallery";
 import { IntentButton } from "./IntentButton";
 import { INQUIRY_KEYS } from "./inquiry-keys";
+import { BackLink } from "./BackLink";
 import { IconBack, IconClock, IconPin } from "./icons";
 import { FactsRow, OfficeBadge } from "./ListingBits";
 import { locationLine } from "./ListingPost";
@@ -29,9 +30,9 @@ export function DetailHeader({ locale }: { locale: Locale }) {
   const tr = translator(locale);
   return (
     <header className="shh top">
-      <Link className="ib" href={`/${locale}`} aria-label={tr("nav.back")}>
+      <BackLink fallback={`/${locale}`} label={tr("nav.back")}>
         <IconBack />
-      </Link>
+      </BackLink>
       <span className="shh-t">{tr("detail.title")}</span>
       <LangMenu locale={locale} />
     </header>

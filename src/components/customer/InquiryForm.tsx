@@ -437,8 +437,10 @@ export function InquiryForm({
           </div>
         ) : null}
         {done.duplicate && <p className="fine">{s["inq.done.duplicate"]}</p>}
-        {kind === "RENT" || kind === "ESTATE" || !backHref ? (
+        {kind === "RENT" || kind === "ESTATE" ? (
           <Link className="go alt" href={backHref ?? `/${locale}`}>{s["inq.done.more"]}</Link>
+        ) : !backHref ? (
+          <Link className="go alt" href={`/${locale}`}>{s["inq.done.home"]}</Link>
         ) : (
           <Link className="go alt" href={backHref}>{s["inq.done.back"]}</Link>
         )}

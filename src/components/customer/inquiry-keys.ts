@@ -17,7 +17,7 @@ export const INQUIRY_KEYS = [
   "inq.done.bodyTour", "travel.policyTitle", "travel.policyNote",
   "inq.consentCompanyFallback", "inq.consentOfficerFallback",
   "inq.submit", "inq.submitAsk", "inq.submitShop", "inq.submitTour", "inq.submitAd", "inq.submitReport", "inq.submitSell", "inq.submitFind",
-  "inq.submitting", "inq.done.title", "inq.done.body", "inq.done.duplicate", "inq.done.more", "inq.done.back",
+  "inq.submitting", "inq.done.title", "inq.done.body", "inq.done.duplicate", "inq.done.more", "inq.done.home", "inq.done.back",
   "inq.pop.title", "inq.pop.max", "inq.pop.ok", "inq.pop.change",
   "inq.err.WECHAT_REQUIRED", "inq.err.CONSENT_REQUIRED", "inq.err.MOVE_IN_REQUIRED", "inq.err.STAY_REQUIRED",
   "inq.err.PEOPLE_REQUIRED", "inq.err.MESSAGE_REQUIRED", "inq.err.STAY_TOO_SHORT", "inq.err.STAY_TOO_SHORT_one", "inq.err.PEOPLE_OVER_LIMIT", "inq.err.PEOPLE_OVER_LIMIT_one",
