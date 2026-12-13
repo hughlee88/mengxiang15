@@ -55,6 +55,33 @@ describe("listing status transitions", () => {
   });
 });
 
+describe("계약 완료(비공개) (owner decision 2026-12-13)", () => {
+  it("approved → contracted → approved: BROKER and ADMIN; others 403", () => {
+    for (const r of ["BROKER", "ADMIN"] as const) {
+      expect(planTransition(r, "close_contract", "approved", { missing: none })).toBe("contracted");
+      expect(planTransition(r, "relist", "contracted", { missing: none })).toBe("approved");
+    }
+    for (const r of ["INTERPRETER", "STORE", "CUSTOMER"] as const) {
+      expect(err(() => planTransition(r, "close_contract", "approved", { missing: none })).status).toBe(403);
+      expect(err(() => planTransition(r, "relist", "contracted", { missing: none })).status).toBe(403);
+    }
+  });
+  it("only from approved / contracted; withdraw also from contracted; relist re-checks legal and import review", () => {
+    for (const s of ["draft", "pending", "hidden"] as const) expect(err(() => planTransition("ADMIN", "close_contract", s, { missing: none })).code).toBe("INVALID_TRANSITION");
+    expect(err(() => planTransition("BROKER", "relist", "hidden", { missing: none })).code).toBe("INVALID_TRANSITION");
+    expect(planTransition("BROKER", "withdraw", "contracted", { missing: none })).toBe("draft");
+    expect(err(() => planTransition("BROKER", "relist", "contracted", { missing })).code).toBe("LEGAL_INCOMPLETE");
+    expect(err(() => planTransition("BROKER", "relist", "contracted", { missing: none, importReviewRequired: true })).code).toBe("IMPORT_REVIEW_REQUIRED");
+    expect(err(() => planTransition("BROKER", "relist", "contracted", { missing: none, legalUnconfirmed: true })).code).toBe("LEGAL_NOT_CONFIRMED");
+    // closing never needs anything
+    expect(planTransition("BROKER", "close_contract", "approved", { missing, importReviewRequired: true, legalUnconfirmed: true })).toBe("contracted");
+  });
+  it("a broker edit of legal / terms on a contracted listing needs re-approval; shared fields do not", () => {
+    expect(statusAfterEdit("BROKER", "contracted", ["terms"])).toBe("pending");
+    expect(statusAfterEdit("BROKER", "contracted", ["area", "media"])).toBe("contracted");
+  });
+});
+
 describe("required 임대 조건 (rent: minimum rental period, owner decision 2026-12-10)", () => {
   const minMonths: MissingItem[] = [{ key: "terms.minMonths", label: "임대인 최소 요구 기간(개월)" }];
   it("submit is blocked (422 TERMS_INCOMPLETE) while it is missing; other missing legal items do not block submit", () => {

@@ -288,6 +288,9 @@ export function toStaffListing(l: ListingFull, viewerRole: Role) {
     approvedAt: l.approvedAt?.toISOString() ?? null,
     rejectReason: l.rejectReason,
     hiddenAt: l.hiddenAt?.toISOString() ?? null,
+    /** 계약 완료(비공개): when / by whom (user id) — null unless status = contracted */
+    contractClosedAt: l.contractClosedAt?.toISOString() ?? null,
+    contractClosedBy: l.contractClosedBy,
     createdAt: l.createdAt.toISOString(),
     updatedAt: l.updatedAt.toISOString(),
   };

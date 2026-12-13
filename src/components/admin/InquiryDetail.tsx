@@ -9,7 +9,7 @@ import { ErrorBox } from "./ErrorBox";
 import { CopyNo } from "./CopyNo";
 import { ResponseNote } from "./InquiryList";
 import {
-  ATTR_METHOD_KO, CONTRACT_SUB_BD, CONTRACT_SUB_KO, INQ_KIND_KO, TARGET_ADMIN_URL, TARGET_TYPE_KO, INQ_STATUS_BD, INQ_TO_KO, LANG_KO, STORE_STATUS_KO,
+  ATTR_METHOD_KO, CONTRACT_CLOSE_CONFIRM, CONTRACT_SUB_BD, CONTRACT_SUB_KO, INQ_KIND_KO, TARGET_ADMIN_URL, TARGET_TYPE_KO, INQ_STATUS_BD, INQ_TO_KO, LANG_KO, STORE_STATUS_KO,
   TOUR_TO_KO, fmtDateTime, inqStatusKo, stayKo,
 } from "./labels";
 import { TravelBookingPanel } from "./TravelBookingPanel";
@@ -195,6 +195,18 @@ export function InquiryDetail({ id }: { id: string }) {
       () => {},
     );
   }, [isAdmin]);
+
+  /** 이 매물 계약 완료로 내리기 (계약 완료(비공개)) — after a contract was submitted; BROKER own office / ADMIN, first one wins */
+  async function closeListing() {
+    if (!window.confirm(CONTRACT_CLOSE_CONFIRM)) return;
+    const box: { notice: string | null } = { notice: null };
+    const done = await act("", async () => {
+      const r = await api<{ alreadyDown: boolean; notice: string | null }>(`/api/inquiries/${id}/contract-submission/take-down`, { method: "POST", json: {} });
+      box.notice = r.notice;
+      return api<Detail>(`/api/inquiries/${id}`);
+    });
+    if (done) setOk(box.notice ?? "매물을 계약 완료(비공개)로 내렸습니다. 고객 화면에서 사라졌습니다.");
+  }
 
   async function act(label: string, fn: () => Promise<Detail>) {
     setErr(null);
@@ -429,6 +441,15 @@ export function InquiryDetail({ id }: { id: string }) {
                 )}
                 <Link className="mini" href={`/admin/inquiries/${id}/contract`}>계약 내용 {d.contractSubmission ? "보기" : "입력"} →</Link>
               </div>
+              {d.listing && d.contractSubmission && d.contractSubmission.status !== "REJECTED" && (me.role === "BROKER" || isAdmin) && (
+                <div className="acts-row" style={{ marginTop: 6 }}>
+                  {d.listing.status === "approved" ? (
+                    <button className="mini" disabled={busy} onClick={closeListing}>이 매물 계약 완료로 내리기</button>
+                  ) : d.listing.status === "contracted" ? (
+                    <span className="bd contracted">매물: 계약 완료(비공개)</span>
+                  ) : null}
+                </div>
+              )}
             </>
           )}
           {agencyTour && (

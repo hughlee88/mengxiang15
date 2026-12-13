@@ -17,6 +17,10 @@ export const ACTIONS = [
   "listing:reject",
   "listing:hide",
   "listing:unhide",
+  /** 계약 완료(비공개): take an approved listing off customer screens, keeping approval + translations (BROKER own, ADMIN) */
+  "listing:close_contract",
+  /** 다시 공개: contracted → approved without re-approval (BROKER own, ADMIN) */
+  "listing:relist",
   "listing:media",
   /** Korean original intro text/tags (shared ADMIN + BROKER) */
   "listing:i18n:original",
@@ -132,6 +136,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Action[]> = {
   ADMIN: ALL,
   BROKER: [
     "listing:read", "listing:create", "listing:update", "listing:delete", "listing:submit", "listing:withdraw",
+    "listing:close_contract", "listing:relist",
     "listing:media", "listing:i18n:original", "listing:raw", "office:read", "office:update_own", "inquiry:read", "inquiry:update",
     "contract:read", "contract:submit", "listing:import", "listing:confirm_legal", "property:read", "settlement:read_own",
   ],

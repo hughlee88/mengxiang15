@@ -6,7 +6,7 @@ import { formatWon } from "@/lib/money";
 import { api, ApiErr } from "./api";
 import { ErrorBox } from "./ErrorBox";
 import { fmtTime } from "./RawAssets";
-import { fmtDateTime } from "./labels";
+import { CONTRACT_CLOSE_CONFIRM, fmtDateTime } from "./labels";
 import { kstLocalInput, kstLocalToIso } from "./OrderLabels";
 import { normalizeWarnings, WarnText } from "./warnings";
 import { AD_PAY_BD, AD_PAY_KO, AD_PAY_RULE, AdFeePaymentEditor, type AdFeePaymentView } from "./AdFeePayment";
@@ -292,26 +292,27 @@ export function ContractSubmissionPage({ inquiryId }: { inquiryId: string }) {
         />
       )}
       {isBroker && s?.status === "CONFIRMED" && <p className="fine">운영자가 확인한 계약은 수정할 수 없습니다. 바꿀 내용이 있으면 운영자에게 문의하세요.</p>}
-      {s && s.status !== "REJECTED" && (isBroker || isAdmin) && <TakeDown inquiryId={v.inquiryId} listingStatus={v.listingStatus ?? null} onDone={load} />}
+      {s && s.status !== "REJECTED" && (isBroker || isAdmin) && <TakeDown inquiryId={v.inquiryId} listingId={v.listingId} listingStatus={v.listingStatus ?? null} onDone={load} />}
     </div>
   );
 }
 
 /**
- * 매물 공개 중단 (계약 완료) — BROKER of the office or ADMIN, whoever is first. The listing goes back to 작성 중; the broker
- * can list it again later through the normal approval.
+ * 이 매물 계약 완료로 내리기 — 계약 완료(비공개), BROKER of the office or ADMIN, whoever is first (owner decision 2026-12-13).
+ * The listing leaves every customer screen but keeps its approval and translations; "다시 공개" (listing editor / 매물 관리)
+ * puts it back without re-approval.
  */
-function TakeDown({ inquiryId, listingStatus, onDone }: { inquiryId: string; listingStatus: string | null; onDone: () => void }) {
+function TakeDown({ inquiryId, listingId, listingStatus, onDone }: { inquiryId: string; listingId: string; listingStatus: string | null; onDone: () => void }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
   const [msg, setMsg] = useState<string | null>(null);
   async function go() {
-    if (!window.confirm("이 매물을 고객 화면에서 내릴까요? 매물은 '작성 중'으로 돌아가고, 나중에 다시 승인 요청하면 공개할 수 있습니다.")) return;
+    if (!window.confirm(CONTRACT_CLOSE_CONFIRM)) return;
     setErr(null);
     setBusy(true);
     try {
-      const r = await api<{ alreadyDown: boolean }>(`/api/inquiries/${encodeURIComponent(inquiryId)}/contract-submission/take-down`, { method: "POST", json: {} });
-      setMsg(r.alreadyDown ? "이미 공개가 중단된 매물입니다." : "매물 공개를 중단했습니다 (작성 중으로 바뀜).");
+      const r = await api<{ alreadyDown: boolean; notice: string | null }>(`/api/inquiries/${encodeURIComponent(inquiryId)}/contract-submission/take-down`, { method: "POST", json: {} });
+      setMsg(r.notice ?? "매물을 계약 완료(비공개)로 내렸습니다. 고객 화면에서 사라졌습니다.");
       onDone();
     } catch (e) {
       setErr(e);
@@ -324,9 +325,16 @@ function TakeDown({ inquiryId, listingStatus, onDone }: { inquiryId: string; lis
       {msg && <p className="msg-ok" role="status">{msg}</p>}
       {listingStatus === "approved" ? (
         <>
-          <p className="fine" style={{ marginTop: 0 }}>계약이 끝난 매물은 공개를 중단하세요. 중개사와 운영자 중 먼저 누른 사람이 내립니다.</p>
-          <button className="mini" disabled={busy} onClick={go}>매물 공개 중단 (계약 완료)</button>
+          <p className="fine" style={{ marginTop: 0 }}>
+            계약된 매물은 고객 화면에서 내리세요. 승인과 번역은 그대로 남아, 나중에 매물 편집 화면에서 &lsquo;다시 공개&rsquo;하면 바로 공개됩니다. 중개사와 운영자 중 먼저 누른 사람이 내립니다.
+          </p>
+          <button className="mini" disabled={busy} onClick={go}>이 매물 계약 완료로 내리기</button>
         </>
+      ) : listingStatus === "contracted" ? (
+        <p className="fine" style={{ margin: 0 }}>
+          <span className="bd contracted">계약 완료(비공개)</span> 고객 화면에 보이지 않습니다.{" "}
+          <Link href={`/admin/listings/${listingId}`}>매물 편집 화면</Link>에서 &lsquo;다시 공개&rsquo;할 수 있습니다.
+        </p>
       ) : (
         !msg && <p className="fine" style={{ margin: 0 }}>이 매물은 지금 공개 중이 아닙니다.</p>
       )}

@@ -6,7 +6,8 @@
 
 export type ListingSec = "rent" | "estate";
 export type PropertyType = "apt" | "house" | "officetel" | "shop" | "land";
-export type ListingStatus = "draft" | "pending" | "approved" | "hidden";
+/** contracted = 계약 완료(비공개): off customer screens, approval + translations kept (relist → approved) */
+export type ListingStatus = "draft" | "pending" | "approved" | "hidden" | "contracted";
 export type RentArea = "nohyeong" | "yeon" | "gujeju" | "other";
 export type ObjType = "APT" | "HOUSE" | "MULTIPLEX" | "MULTI_HOUSEHOLD" | "OFFICETEL" | "SHOP" | "LAND";
 export type DealType = "MONTHLY" | "JEONSE" | "SALE" | "LEASE";

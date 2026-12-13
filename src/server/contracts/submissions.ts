@@ -276,7 +276,7 @@ export async function getContractSubmission(db: Db, actor: Actor, inquiryId: str
   const version = await getFeeRuleVersionAt(db);
   return {
     inquiryId: inq.id, listingId: listing.id, listingNo: listing.listingNo, submission: s ? serializeSubmission(s) : null, contract,
-    /** listing status: "approved" = public → BROKER (own office) / ADMIN may take it down after the contract */
+    /** listing status: "approved" = public → BROKER (own office) / ADMIN may set 계약 완료(비공개) ("contracted") */
     listingStatus: listing.status,
     /** today's VAT rate + rounding for the live 광고료 VAT display in the form (the server recomputes on save / confirm) */
     adFeeConfig: { vatBp: await getSetting(db, "tax.vat.bp"), rounding: version ? { mode: version.roundingMode, unit: version.roundingUnit } : { mode: "FLOOR", unit: 1 } },
@@ -523,24 +523,29 @@ export async function rejectContractSubmission(db: Db, actor: Actor, inquiryId: 
 }
 
 /**
- * POST /api/inquiries/:id/contract-submission/take-down — 매물 공개 중단 (계약 완료), owner decision 2026-12-12: the BROKER of
- * the listing's office or ADMIN, once a contract was submitted for the inquiry (not a rejected one). Uses the normal
- * listing transition "withdraw" (공개 → 작성 중, audited as listing.withdraw with the reason) so the broker can re-list
- * later through the usual approval. Whoever is first takes it down; afterwards → { alreadyDown: true }.
+ * POST /api/inquiries/:id/contract-submission/take-down — "이 매물 계약 완료로 내리기", owner decisions 2026-12-12 / 2026-12-13:
+ * the BROKER of the listing's office or ADMIN, once a contract was submitted for the inquiry (not a rejected one; the
+ * operator need not have confirmed it). Uses the listing transition "close_contract" (공개 → 계약 완료(비공개), audited as
+ * listing.close_contract): off every customer screen, approval and translations kept, "다시 공개" without re-approval.
+ * Whoever is first takes it down; afterwards (or when the listing is not public) → { alreadyDown: true, notice }.
  */
 export async function takeDownListingAfterContract(db: Db, actor: Actor, inquiryId: string, ip?: string) {
   if (!can(actor.role, "contract:submit") && !can(actor.role, "contract:review")) throw forbidden();
   const { listing } = await loadInquiryScope(db, actor, inquiryId);
   const s = await db.contractSubmission.findUnique({ where: { inquiryId }, select: { status: true } });
-  if (!s || s.status === "REJECTED") throw new ApiError(409, "CONTRACT_REQUIRED", "계약 내용이 제출된 문의에서만 매물 공개를 중단할 수 있습니다.");
-  const now = async () => (await db.listing.findUniqueOrThrow({ where: { id: listing.id }, select: { status: true } })).status;
-  if (listing.status !== "approved") return { listingId: listing.id, listingNo: listing.listingNo, status: listing.status, alreadyDown: true };
+  if (!s || s.status === "REJECTED") throw new ApiError(409, "CONTRACT_REQUIRED", "계약 내용이 제출된 문의에서만 매물을 계약 완료로 내릴 수 있습니다.");
+  const base = { listingId: listing.id, listingNo: listing.listingNo };
+  if (listing.status !== "approved" && listing.status !== "contracted")
+    return { ...base, status: listing.status, alreadyDown: true, notice: "이 매물은 지금 공개 중이 아니어서 바꾸지 않았습니다." };
   try {
-    await transitionListing(actor, listing.id, "withdraw", "계약 완료 — 매물 공개 중단", ip ?? "");
+    const r = await transitionListing(actor, listing.id, "close_contract", "계약 완료 — 문의 " + inquiryId, ip ?? "");
+    return { ...base, status: r.status, alreadyDown: !r.changed, notice: r.notice };
   } catch (e) {
-    // the other side was faster (optimistic status check)
-    if (e instanceof ApiError && (e.code === "STATUS_CHANGED" || e.code === "INVALID_TRANSITION")) return { listingId: listing.id, listingNo: listing.listingNo, status: await now(), alreadyDown: true };
+    // the listing changed in between (e.g. hidden by the operator) → report the current state
+    if (e instanceof ApiError && (e.code === "STATUS_CHANGED" || e.code === "INVALID_TRANSITION")) {
+      const cur = (await db.listing.findUniqueOrThrow({ where: { id: listing.id }, select: { status: true } })).status;
+      return { ...base, status: cur, alreadyDown: true, notice: "이 매물은 지금 공개 중이 아니어서 바꾸지 않았습니다." };
+    }
     throw e;
   }
-  return { listingId: listing.id, listingNo: listing.listingNo, status: await now(), alreadyDown: false };
 }
