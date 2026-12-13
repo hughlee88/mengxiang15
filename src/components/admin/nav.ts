@@ -6,6 +6,7 @@
  *  - one flat row otherwise (BROKER, INTERPRETER, STORE, AGENCY, SELLER, ADVERTISER) — unchanged from before.
  * 2026-12-09 owner request: the ADMIN row had become one long flat list (17+ items).
  */
+import type { OpsTodo } from "@/server/ops/todo";
 import { CONTENT_TYPE_KO, contentSlugsFor } from "./labels";
 
 export type ShellPage =
@@ -54,12 +55,17 @@ interface NavUser {
   permissions: readonly string[];
 }
 
+/** feature flags the menu depends on (from GET /api/admin/todo); unknown (not loaded yet) = shown */
+export interface NavFlags {
+  stats?: boolean;
+}
+
 /** visible items of a user, in display order (same items, labels and conditions as the former flat row) */
-export function navItemsFor(me: NavUser): NavItem[] {
+export function navItemsFor(me: NavUser, flags: NavFlags = {}): NavItem[] {
   const p = new Set(me.permissions);
   const supplier = SUPPLIER_ROLES.includes(me.role);
   const out: (NavItem | false)[] = [
-    p.has("listing:read") && { key: "listings", label: "매물 관리", href: "/admin", pages: ["listings", "properties"], group: "estate" },
+    p.has("listing:read") && { key: "listings", label: "매물 관리", href: "/admin", pages: ["listings", "properties", "editor"], group: "estate" },
     p.has("listing:raw") && { key: "upload", label: "자료 올리기", href: "/admin/upload", pages: ["upload"], group: "estate" },
     p.has("content:read") && {
       key: "content", label: supplier ? contentSlugsFor(me.role).map((x) => CONTENT_TYPE_KO[x]).join("·") : "콘텐츠", href: contentHome(me.role), pages: ["content"], group: "content",
@@ -80,7 +86,7 @@ export function navItemsFor(me: NavUser): NavItem[] {
     p.has("orders:manage") && { key: "commerce", label: "쇼핑·여행 정산", href: "/admin/commerce", pages: ["commerce"], group: "commerce" },
     p.has("orders:manage") && p.has("travel_booking:supervise") && { key: "travelbookings", label: "여행사 실적·수수료", href: "/admin/travel-bookings", pages: ["travelbookings"], group: "commerce" },
     p.has("orders:manage") && { key: "ads", label: "광고비", href: "/admin/ads", pages: ["ads"], group: "commerce" },
-    p.has("stats:read") && { key: "stats", label: "통계", href: "/admin/stats", pages: ["stats"], group: "ops" },
+    p.has("stats:read") && flags.stats !== false && { key: "stats", label: "통계", href: "/admin/stats", pages: ["stats"], group: "ops" },
     p.has("outbox:read") && { key: "outbox", label: "알림 발송함", href: "/admin/outbox", pages: ["outbox"], group: "consult" },
     p.has("archive:manage") && { key: "archive", label: "원본 보관", href: "/admin/archive", pages: ["archive"], group: "ops" },
     p.has("commerce:settlement_own") && { key: "commerceown", label: "내 정산", href: "/admin/commerce/own", pages: ["commerceown"], group: "mine" },
@@ -95,19 +101,59 @@ export interface NavGroupView {
   items: NavItem[];
   /** the current page is in this group */
   current: boolean;
+  /** 할 일 count of this group's screens (ADMIN; 0 = nothing to do) */
+  badge: number;
 }
 
 export type NavModel = { mode: "flat"; items: NavItem[] } | { mode: "grouped"; groups: NavGroupView[]; openKey: NavGroupKey };
 
 /** flat row for small menus; otherwise the non-empty groups in NAV_GROUPS order, the current page's group open */
-export function navModel(me: NavUser, current: ShellPage): NavModel {
-  const items = navItemsFor(me);
+export function navModel(me: NavUser, current: ShellPage, todo: OpsTodo | null = null): NavModel {
+  const items = navItemsFor(me, todo?.flags);
   if (items.length <= FLAT_MAX) return { mode: "flat", items };
+  const badges = navBadges(todo);
   const groups = NAV_GROUPS.map((g) => {
     const gi = items.filter((i) => i.group === g.key);
-    return { ...g, items: gi, current: gi.some((i) => i.pages.includes(current)) };
+    return { ...g, items: gi, current: gi.some((i) => i.pages.includes(current)), badge: gi.reduce((a, i) => a + (badges[i.href] ?? 0), 0) };
   }).filter((g) => g.items.length > 0);
   return { mode: "grouped", groups, openKey: (groups.find((g) => g.current) ?? groups[0]!).key };
 }
 
 export const isCurrent = (i: NavItem, current: ShellPage) => i.pages.includes(current);
+
+// ───────────────────────────── 오늘 할 일 (ADMIN) ─────────────────────────────
+
+export interface TodoItem {
+  key: string;
+  label: string;
+  count: number;
+  /** money left (원), when the item is about money */
+  amount?: number;
+  /** extra short note ("기한 지남 2건") */
+  note?: string;
+  href: string;
+}
+
+/** the 오늘 할 일 rows, in a fixed order (zero counts included — the panel hides them) */
+export function todoItems(t: OpsTodo): TodoItem[] {
+  return [
+    { key: "approvals", label: "승인 대기 콘텐츠·매물", count: t.approvals, href: "/admin/approvals" },
+    { key: "inquiries", label: "미응답 문의", count: t.inquiriesOverdue, note: `${t.reminderMinutes}분 넘게 첫 연락 없음`, href: "/admin/inquiries" },
+    { key: "contracts", label: "계약 확인 대기", count: t.contractsToConfirm, note: "상담 관리에서 ‘운영자 확인 대기’ 표시", href: "/admin/inquiries" },
+    { key: "adfee", label: "광고료 미수", count: t.adFeeUnpaid.count, amount: t.adFeeUnpaid.remaining, href: "/admin/settlement" },
+    {
+      key: "travel", label: "여행사 수수료 미납", count: t.travelCommission.unpaid, amount: t.travelCommission.unpaidAmount,
+      note: t.travelCommission.overdue ? `기한 지남 ${t.travelCommission.overdue}건` : undefined, href: "/admin/travel-bookings",
+    },
+    { key: "payout-estate", label: "지급할 부동산 정산", count: t.payouts.estate.count, amount: t.payouts.estate.amount, href: "/admin/settlement" },
+    { key: "payout-commerce", label: "지급할 쇼핑·여행 정산", count: t.payouts.commerce.count, amount: t.payouts.commerce.amount, href: "/admin/commerce" },
+  ];
+}
+
+/** 할 일 count per menu link (href → Σ counts); empty while not loaded */
+export function navBadges(t: OpsTodo | null): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!t) return out;
+  for (const i of todoItems(t)) out[i.href] = (out[i.href] ?? 0) + i.count;
+  return out;
+}

@@ -5,13 +5,34 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api, type Me } from "./api";
 import { PASSWORD_PAGE, ROLE_KO } from "./labels";
-import { STORE_HOME, SUPPLIER_ROLES, contentHome, isCurrent, navModel, type NavGroupKey, type NavItem, type ShellPage } from "./nav";
+import type { OpsTodo } from "@/server/ops/todo";
+import { STORE_HOME, SUPPLIER_ROLES, contentHome, isCurrent, navBadges, navModel, type NavGroupKey, type NavItem, type ShellPage } from "./nav";
 
 const MeContext = createContext<Me | null>(null);
 export function useMe(): Me {
   const me = use(MeContext);
   if (!me) throw new Error("useMe outside StaffShell");
   return me;
+}
+
+/** 오늘 할 일 counts (ADMIN only; null while loading, on error and for other roles) — one GET /api/admin/todo per shown page */
+const TodoContext = createContext<{ todo: OpsTodo | null; failed: boolean }>({ todo: null, failed: false });
+export const useOpsTodo = () => use(TodoContext);
+
+function useTodoFetch(enabled: boolean) {
+  const [s, setS] = useState<{ todo: OpsTodo | null; failed: boolean }>({ todo: null, failed: false });
+  // pages stay mounted hidden (Activity): effects re-run when the page is shown again → fresh counts after each navigation
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    api<OpsTodo>("/api/admin/todo")
+      .then((todo) => live && setS({ todo, failed: false }))
+      .catch(() => live && setS((x) => ({ todo: x.todo, failed: true })));
+    return () => {
+      live = false;
+    };
+  }, [enabled]);
+  return s;
 }
 
 const STAFF_AREA_ROLES = ["ADMIN", "BROKER", "INTERPRETER", "STORE", "SELLER", "AGENCY", "ADVERTISER"];
@@ -31,6 +52,7 @@ export { contentHome, type ShellPage };
  */
 export function StaffShell({ current, need, children }: { current: ShellPage; need?: string; children: ReactNode }) {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
+  const todo = useTodoFetch(!!me && me.role === "ADMIN" && !me.mustChangePassword && current !== "password");
   useEffect(() => {
     api<{ user: Me | null }>("/api/auth/me")
       .then((d) => {
@@ -76,25 +98,40 @@ export function StaffShell({ current, need, children }: { current: ShellPage; ne
   const allowed = !need || me.permissions.includes(need);
   return (
     <MeContext value={me}>
-      <header className="abar">
-        <b>梦想15分钟 관리</b>
-        <StaffNav me={me} current={current} />
-        <span className="sp" style={{ flex: 1 }} />
-        <span className="who">{me.name ?? me.email} · {ROLE_KO[me.role]}</span>
-        <Link className="mini" href={PASSWORD_PAGE} aria-current={current === "password" ? "page" : undefined}>비밀번호 변경</Link>
-        <button className="mini" onClick={logout}>로그아웃</button>
-      </header>
-      <main className="amain" id="main">
-        {allowed ? children : <div className="empty" role="alert">이 계정은 이 화면을 쓸 수 없습니다. <Link href={me.role === "STORE" ? STORE_HOME : SUPPLIER_ROLES.includes(me.role) ? contentHome(me.role) : "/admin"}>처음 화면으로</Link></div>}
-      </main>
+      <TodoContext value={todo}>
+        <header className="abar">
+          <b>梦想15分钟 관리</b>
+          <StaffNav me={me} current={current} todo={todo.todo} />
+          <span className="sp" style={{ flex: 1 }} />
+          <span className="who">{me.name ?? me.email} · {ROLE_KO[me.role]}</span>
+          <Link className="mini" href={PASSWORD_PAGE} aria-current={current === "password" ? "page" : undefined}>비밀번호 변경</Link>
+          <button className="mini" onClick={logout}>로그아웃</button>
+        </header>
+        <main className="amain" id="main">
+          {allowed ? children : <div className="empty" role="alert">이 계정은 이 화면을 쓸 수 없습니다. <Link href={me.role === "STORE" ? STORE_HOME : SUPPLIER_ROLES.includes(me.role) ? contentHome(me.role) : "/admin"}>처음 화면으로</Link></div>}
+        </main>
+      </TodoContext>
     </MeContext>
   );
 }
 
-function NavLink({ item, current }: { item: NavItem; current: ShellPage }) {
+/** red count = real work waiting (할 일); never used for "current page" */
+function Badge({ n }: { n: number }) {
+  if (n <= 0) return null;
+  return (
+    <span className="nbadge">
+      <span className="sr-only"> 할 일 </span>
+      {n > 99 ? "99+" : n}
+      <span className="sr-only">건</span>
+    </span>
+  );
+}
+
+function NavLink({ item, current, badge = 0 }: { item: NavItem; current: ShellPage; badge?: number }) {
   return (
     <Link href={item.href} aria-current={isCurrent(item, current) ? "page" : undefined} title={item.title}>
       {item.label}
+      <Badge n={badge} />
     </Link>
   );
 }
@@ -102,12 +139,14 @@ function NavLink({ item, current }: { item: NavItem; current: ShellPage }) {
 /**
  * Staff menu (src/components/admin/nav.ts). Small menus: one flat row. ADMIN: two levels — group buttons (disclosure
  * pattern: aria-expanded / aria-controls; ←/→/Home/End move between groups) and the open group's links. The group of
- * the current page is open on load and marked "현재"; the current link has aria-current="page".
+ * the current page is open on load and marked "현재" (neutral underline); the current link has aria-current="page".
+ * ADMIN: red counts (오늘 할 일, GET /api/admin/todo) on groups and links; 통계 is hidden while its feature flag is off.
  * Clicking another group goes to that group's first page (2026-12-12 owner report: the previous page's content stayed
  * under a newly opened group, e.g. 매물 관리 under 상담).
  */
-function StaffNav({ me, current }: { me: Me; current: ShellPage }) {
-  const model = navModel(me, current);
+function StaffNav({ me, current, todo }: { me: Me; current: ShellPage; todo: OpsTodo | null }) {
+  const model = navModel(me, current, todo);
+  const badges = navBadges(todo);
   const [open, setOpen] = useState<NavGroupKey | null>(null);
   const router = useRouter();
   // pages stay mounted but hidden (cacheComponents → Activity): forget the group picked on this page when it is hidden,
@@ -117,7 +156,7 @@ function StaffNav({ me, current }: { me: Me; current: ShellPage }) {
   if (model.mode === "flat")
     return (
       <nav className="anav" aria-label="관리 메뉴">
-        {model.items.map((i) => <NavLink key={i.key} item={i} current={current} />)}
+        {model.items.map((i) => <NavLink key={i.key} item={i} current={current} badge={badges[i.href]} />)}
       </nav>
     );
   const openKey = open ?? model.openKey;
@@ -151,13 +190,14 @@ function StaffNav({ me, current }: { me: Me; current: ShellPage }) {
             >
               {x.label}
               {x.current && <span className="sr-only"> (현재 위치)</span>}
+              <Badge n={x.badge} />
             </button>
           </li>
         ))}
       </ul>
       <ul className="nitems" id="anav-items" role="list" aria-label={`${g.label} 메뉴`}>
         {g.items.map((i) => (
-          <li key={i.key}><NavLink item={i} current={current} /></li>
+          <li key={i.key}><NavLink item={i} current={current} badge={badges[i.href]} /></li>
         ))}
       </ul>
     </nav>

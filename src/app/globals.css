@@ -222,12 +222,20 @@ textarea{padding:10px 12px;resize:vertical}
 .ngroups{flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:4px!important}
 .ngroups li{flex:none}
 .ngroups button{position:relative;min-height:44px;padding:0 14px;border-radius:8px;border:1px solid transparent;background:none;color:var(--ink);font:inherit;font-size:14px;font-weight:600;white-space:nowrap;cursor:pointer}
-.ngroups button.cur::after{content:"";position:absolute;top:8px;right:5px;width:6px;height:6px;border-radius:50%;background:var(--accent)}
+.ngroups button.cur::after{content:"";position:absolute;left:14px;right:14px;bottom:6px;height:2px;border-radius:1px;background:currentColor;opacity:.55}
+.nbadge{display:inline-grid;place-items:center;min-width:20px;height:20px;margin-left:5px;padding:0 6px;border-radius:10px;background:var(--accent);color:#fff;font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;vertical-align:1px}
+.nitems a .nbadge{margin-left:4px}
+.todo{margin:0 0 14px;padding:12px;border-radius:12px;border:1px solid var(--line)}
+.todo h2{margin:0 0 8px;font-size:16px}
+.todo ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px}
+.todo li a{display:grid;gap:2px;min-height:44px;padding:10px 12px;border-radius:10px;background:var(--card);color:inherit;text-decoration:none}
+.todo li a b{font-size:22px;font-variant-numeric:tabular-nums;color:var(--errInk)}
+@media(hover:hover){.todo li a:hover{box-shadow:inset 0 0 0 1px var(--line)}}
 .ngroups button[aria-expanded=true]{background:var(--brand);color:#fff}
 @media(max-width:600px){.ngroups button{padding:0 10px}}
 @media(hover:hover){.ngroups button:hover{border-color:var(--line)}.nitems a:hover{background:var(--card)}}
 .nitems{flex-wrap:wrap}
-.nitems a{display:inline-grid;place-items:center;min-height:44px;padding:0 12px;border-radius:8px;text-decoration:none;font-size:14px;color:inherit}
+.nitems a{display:inline-flex;align-items:center;min-height:44px;padding:0 12px;border-radius:8px;text-decoration:none;font-size:14px;color:inherit}
 .nitems a[aria-current=page]{background:var(--card);font-weight:700;box-shadow:inset 0 -3px 0 var(--brand)}
 .who{font-size:13px;color:var(--soft)}
 .amain{padding:14px}
