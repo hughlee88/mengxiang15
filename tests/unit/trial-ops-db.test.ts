@@ -114,7 +114,7 @@ d("production bootstrap on an empty DB", () => {
     // a trial shows every screen: autoTranslate / stats / mypage are turned on (audited)
     const flags = await db.featureFlag.findMany({ where: { key: { in: ["autoTranslate", "stats", "mypage"] } } });
     expect(flags.map((f) => [f.key, f.enabled]).sort()).toEqual([["autoTranslate", true], ["mypage", true], ["stats", true]]);
-    expect(await db.auditLog.count({ where: { action: "feature_flag.update" } })).toBe(3);
+    expect(await db.auditLog.count({ where: { action: "feature_flag.update" } })).toBe(2); // mypage is already on since migration customer_contact_display (2026-12-13)
     const r2 = await insertTrialDemo(db, { env, demoMediaDir });
     expect(r2.created).toEqual([]);
     expect(r2.passwordSource).toBe("unchanged");
