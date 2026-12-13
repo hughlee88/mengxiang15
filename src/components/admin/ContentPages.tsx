@@ -32,6 +32,8 @@ interface QueueItem {
   missingCount: number;
   /** LISTING: imported data awaits the ADMIN import review (approve blocked until completed) */
   needsImportReview?: boolean;
+  /** the zh-CN translation is published and up to date (customers read zh-CN) */
+  zhPublished: boolean;
 }
 const OWNER_KO: Record<string, string> = { SELLER: "판매자", PLATFORM: "플랫폼", PARTNER: "제휴 상점", AGENCY: "여행사", OFFICE: "중개사무소" };
 const hrefOf = (i: QueueItem) => (i.type === "LISTING" ? `/admin/listings/${i.id}` : `/admin/content/${SLUG_OF[i.type]}/${i.id}`);
@@ -66,7 +68,11 @@ export function ApprovalQueue() {
     setBusy(i.id);
     try {
       await api(`/api/content/${SLUG_OF[i.type]}/${i.id}/transition`, { method: "POST", json: { action: "approve" } });
-      setOk(`'${i.titleKo || i.id}'을(를) 승인했습니다. 고객 화면에 공개됩니다.`);
+      setOk(
+        i.zhPublished
+          ? `'${i.titleKo || i.id}'을(를) 승인했습니다. 고객 화면에 공개됩니다.`
+          : `'${i.titleKo || i.id}'을(를) 승인했습니다. 중국어 번역 검수가 끝나면 고객 화면에 공개됩니다.`,
+      );
       await load();
     } catch (e) {
       setErr(e);
@@ -74,7 +80,8 @@ export function ApprovalQueue() {
     setBusy(null);
   }
 
-  const shown = (items ?? []).filter((i) => !type || i.type === type);
+  const shown = (items ?? []).filter((i) => (type === "ZH_TODO" ? !i.zhPublished : !type || i.type === type));
+  const zhTodo = (items ?? []).filter((i) => !i.zhPublished).length;
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   return (
     <>
@@ -84,7 +91,11 @@ export function ApprovalQueue() {
         {(["LISTING", "SHOP_ITEM", "TOUR", "TRAVEL_PRODUCT", "PARTNER"] as const).map((t) => (
           <button key={t} className="pill" aria-pressed={type === t} onClick={() => setType(t)}>{CONTENT_ENUM_KO[t]} {counts[t] ?? 0}</button>
         ))}
+        <button className="pill" aria-pressed={type === "ZH_TODO"} onClick={() => setType("ZH_TODO")}>번역 검수 대기 {zhTodo}</button>
       </div>
+      {type === "ZH_TODO" && (
+        <p className="fine">중국어 번역이 아직 검수(공개)되지 않은 항목입니다. 승인해도 통역원이 번역을 검수해야 고객 화면에 보입니다. 공개 중인 매물까지 모두 보려면 매물 관리에서 &lsquo;중국어 번역: 번역 검수 대기&rsquo;를 고르세요.</p>
+      )}
       {ok && <p className="msg-ok" role="status">{ok}</p>}
       <ErrorBox error={err} />
       {items === null ? (
@@ -105,10 +116,11 @@ export function ApprovalQueue() {
                   <td className="nw">{CONTENT_ENUM_KO[i.type] ?? i.type}</td>
                   <td>
                     <Link className="rowlink" href={hrefOf(i)}>{i.ref && <span className="lnocol" translate="no" style={{ marginRight: 6 }}>{i.ref}</span>}{i.titleKo || "(제목 없음)"}</Link>
-                    {i.needsImportReview && (
+                    {(i.needsImportReview || !i.zhPublished) && (
                       <div className="badges" style={{ marginTop: 0 }}>
-                        <span className="bd pending">불러온 자료 검토 필요</span>
-                        {i.status !== "pending" && <span className="bd">공개 후 수정됨</span>}
+                        {i.needsImportReview && <span className="bd pending">불러온 자료 검토 필요</span>}
+                        {i.needsImportReview && i.status !== "pending" && <span className="bd">공개 후 수정됨</span>}
+                        {!i.zhPublished && <span className="bd">중국어 번역 검수 대기</span>}
                       </div>
                     )}
                   </td>

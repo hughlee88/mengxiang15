@@ -111,3 +111,32 @@ export function maskWechat(v: string): string {
   if (v.length <= 3) return v.slice(0, 1) + "**";
   return v.slice(0, 2) + "*".repeat(Math.min(v.length - 4, 6) || 1) + v.slice(-2);
 }
+
+/** "010-1234-5678" → "***-****-5678": every digit but the last 4 hidden (separators kept) */
+export function maskPhone(v: string): string {
+  const total = (v.match(/\d/g) ?? []).length;
+  let seen = 0;
+  return v.replace(/\d/g, (d) => (++seen > total - 4 ? d : "*"));
+}
+
+/**
+ * Owner decision 2026-12-13: a BROKER always sees the customer's WeChat ID (and phone) masked — the platform makes the
+ * first contact and relays; brokers never contact the customer directly. ADMIN / INTERPRETER / AGENCY see them in full.
+ */
+export function contactMaskedFor(role: Role): boolean {
+  return role === "BROKER";
+}
+
+/**
+ * A BROKER may not close (종료) an inquiry while its contract submission waits for the operator's confirmation
+ * (SUBMITTED): closing would bury the contract the operator still has to check. Only the operator can reopen a closed
+ * inquiry anyway.
+ */
+export function brokerCloseBlocked(role: Role, to: InquiryStatusValue, contractStatus: string | null | undefined): boolean {
+  return role === "BROKER" && to === "CLOSED" && contractStatus === "SUBMITTED";
+}
+
+/** allowedTransitions minus a broker's 종료 while the contract awaits confirmation (UI hint; the server re-checks) */
+export function allowedTransitionsFor(role: Role, from: InquiryStatusValue, contractStatus: string | null | undefined): InquiryStatusValue[] {
+  return allowedTransitions(role, from).filter((to) => !brokerCloseBlocked(role, to, contractStatus));
+}

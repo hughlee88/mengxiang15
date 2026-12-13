@@ -237,7 +237,7 @@ export function ContractSubmissionPage({ inquiryId }: { inquiryId: string }) {
         {s?.adFeePayment && s.adFeePayment.status !== "PAID" && (
           <span className={`bd ${AD_PAY_BD[s.adFeePayment.status]}`}>광고료 {AD_PAY_KO[s.adFeePayment.status]} · 남은 금액 {won(s.adFeePayment.remaining)}</span>
         )}
-        {s?.contractId && <span className="bd">계약 {s.contractId}</span>}
+        {s?.contractId && <span className="bd">계약 등록됨 · <span translate="no">{v.listingNo}</span></span>}
         {v?.contract && (
           <span className="bd" title="확인 시점에 저장된 요율표·광고료 배분 스냅샷">요율표 버전 {v.contract.feeRuleVersion} 적용 · 확인 {fmtDateTime(v.contract.createdAt)}</span>
         )}
@@ -306,7 +306,7 @@ function TakeDown({ inquiryId, listingStatus, onDone }: { inquiryId: string; lis
   const [err, setErr] = useState<unknown>(null);
   const [msg, setMsg] = useState<string | null>(null);
   async function go() {
-    if (!window.confirm("이 매물을 손님 화면에서 내릴까요? 매물은 '작성 중'으로 돌아가고, 나중에 다시 승인 요청하면 공개할 수 있습니다.")) return;
+    if (!window.confirm("이 매물을 고객 화면에서 내릴까요? 매물은 '작성 중'으로 돌아가고, 나중에 다시 승인 요청하면 공개할 수 있습니다.")) return;
     setErr(null);
     setBusy(true);
     try {
@@ -620,7 +620,7 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
       )}
       <div className="grid2">
         <label htmlFor="c-coll">
-          중개보수를 받는 쪽 *
+          중개보수를 받는 쪽 (선택 · 참고 계산용)
           <select id="c-coll" value={collected} onChange={(e) => setCollected(e.target.value as Collected)}>
             <option value="BOTH">{lease ? "양쪽 모두 (임차인·임대인)" : "양쪽 모두 (매수인·매도인)"}</option>
             {PAYER_SIDES[deal].map((sd) => <option key={sd} value={sd}>{COLLECTED_KO[sd]}</option>)}
@@ -659,7 +659,8 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
 
       <h3>광고료 *</h3>
       <p className="fine" style={{ marginTop: 0 }}>
-        이 앱이 계산한 중개보수(참고) — 고객과 정한 중개보수를 참고해, 플랫폼에 낼 광고료를 입력하세요. 광고료는 부가세 별도입니다.
+        {preview && amountsReady ? `이 앱이 계산한 중개보수(참고): ${won(preview.sides.reduce((a, x) => a + x.feeAmount, 0))} — ` : ""}
+        고객과 정한 중개보수를 참고해, 플랫폼에 낼 광고료를 입력하세요. 광고료는 부가세 별도입니다.
       </p>
       <div className="grid2">
         <MoneyInput id="c-adfee" label="광고료 (부가세 별도, 원)" value={adFee} onChange={setAdFee} required />
@@ -679,8 +680,8 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
 
       <label htmlFor="c-note" style={{ marginTop: 10 }}>메모 (선택)<textarea id="c-note" rows={3} maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} /></label>
 
-      <h3>계약서 사본 *</h3>
-      <p className="fine" style={{ marginTop: 0 }}>PDF·JPG·PNG. 운영자 확인에 꼭 필요합니다. 개인정보가 담긴 서류라 열람 기록이 남습니다.</p>
+      <h3>계약서 사본</h3>
+      <p className="fine" style={{ marginTop: 0 }}>PDF·JPG·PNG. 먼저 제출해도 되지만, 운영자가 계약을 확인하기 전까지 올려 주세요(사본이 있어야 확인합니다). 개인정보가 담긴 서류라 열람 기록이 남습니다.</p>
       {doc && (
         <p className="acts-row" style={{ margin: "0 0 6px" }}>
           <a className="mini" href={doc.downloadUrl} download aria-label={`계약서 사본 ${doc.originalName} 내려받기`}>{doc.originalName} ({formatBytes(doc.sizeBytes)})</a>
@@ -703,7 +704,7 @@ function BrokerForm({ view, s, onSaved }: { view: View; s: Submission | null; on
         <button className="mini pri" onClick={submit} disabled={busy || !!up} style={{ minWidth: 140 }}>
           {busy ? "저장 중…" : !s ? "제출" : s.status === "REJECTED" ? "다시 제출" : "수정 저장"}
         </button>
-        {!doc && <span className="fine">계약서 사본 없이도 제출할 수 있지만, 운영자는 사본이 있어야 확인합니다.</span>}
+        {!doc && <span className="fine">계약서 사본은 운영자 확인 전까지 올려 주세요.</span>}
       </div>
       {missingFields.length > 0 ? (
         <div className="missing" role="alert">필수 계약 항목이 비어 있습니다: {missingFields.map((m) => FIELD_KO[m] ?? m).join(", ")}</div>
@@ -739,11 +740,13 @@ function AdminActions({ inquiryId, s, locked, adLocked, onSaved, reload }: {
       setBusy(false);
     }
   }
-  const confirm = () =>
-    run(async () => {
+  const confirm = () => {
+    if (!window.confirm("계약을 확인할까요?\n지금의 광고료 배분과 부가세율이 이 계약에 고정되어, 확인한 뒤에는 고칠 수 없습니다.")) return;
+    return run(async () => {
       const r = await api<{ submission: Submission; contract: { id: string; feeRuleVersion: number }; warnings: string[] }>(`${base}/confirm`, { method: "POST", json: note.trim() ? { note: note.trim() } : {} });
       onSaved(r.submission, `계약을 확인했습니다. 지금 적용 중인 광고료 배분과 요율표(버전 ${r.contract.feeRuleVersion})가 이 계약에 고정 저장되었습니다. 광고료가 들어오면 아래에서 입금을 기록하세요(나눠서 받으면 받을 때마다).`, r.warnings);
     });
+  };
   const reject = () => {
     if (!reason.trim()) {
       setErr(new Error("반려 사유를 입력하세요."));

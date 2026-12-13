@@ -53,6 +53,16 @@ export const zLocation = z.unknown().transform((v, ctx): { lat: string; lng: str
   return r.value ? { lat: formatE6(r.value.latE6), lng: formatE6(r.value.lngE6) } : null;
 });
 
+/** 보증금 · 월 차임 · 매매가 below this (but above 0) are almost certainly a typo (만원 단위로 적은 값 등) → 400 */
+export const MIN_PRICE_WON = 10_000;
+const PRICE_LABEL = { deposit: "보증금이", rent: "월 차임이", sale: "매매가가" } as const;
+/** zMoney + hard minimum: 0 (e.g. 보증금 없음) and null are fine; 1 – 9,999원 is rejected with a clear message */
+const zPrice = (key: keyof typeof PRICE_LABEL) =>
+  zMoney.superRefine((v, ctx) => {
+    if (v !== null && v > BigInt(0) && v < BigInt(MIN_PRICE_WON))
+      ctx.addIssue({ code: "custom", message: `${PRICE_LABEL[key]} 너무 작습니다 (${String(v)}원). 원 단위로 입력하세요 — 예: 50만 원 → 500000` });
+  });
+
 const int = (min: number, max: number) => z.number().int().min(min).max(max).nullable();
 
 /** area (㎡) — not money; up to 2 decimals, stored as Decimal(10,2) string */
@@ -89,9 +99,9 @@ export const legalPatchSchema = z
     areaM2: zArea,
     objType: z.enum(keys(OBJ_TYPES)).nullable(),
     dealType: z.enum(keys(DEAL_TYPES)).nullable(),
-    deposit: zMoney,
-    rent: zMoney,
-    sale: zMoney,
+    deposit: zPrice("deposit"),
+    rent: zPrice("rent"),
+    sale: zPrice("sale"),
     mgmtFee: zMoney,
     mgmtItems: text(200),
     floorsTotal: int(0, 300),

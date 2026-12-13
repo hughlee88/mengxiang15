@@ -505,6 +505,8 @@ export async function approvalQueue(actor: Actor, db: Db = getDb()) {
     owner: { kind: string; id: string | null; name: string | null }; missingCount: number; url: string;
     /** LISTING only: imported data awaits the ADMIN import review (approve blocked until completed) */
     needsImportReview?: boolean;
+    /** the zh-CN translation is published and up to date → customers (zh-CN) see it as soon as it is approved */
+    zhPublished: boolean;
   }[] = [];
   const userIds = new Set<string>();
   const agencyIds = new Set<string>();
@@ -533,17 +535,19 @@ export async function approvalQueue(actor: Actor, db: Db = getDb()) {
     items.push({
       type: c.type, id: r.id, ref: null, titleKo: c.i18n.find((x) => x.lang === "ko")?.title ?? null, status: r.status, submittedAt: r.submittedAt?.toISOString() ?? null,
       owner, missingCount: approvalMissing(c).length, url: `/api/content/${SLUG_OF[c.type]}/${r.id}`,
+      zhPublished: c.i18n.some((x) => x.lang === "zh_CN" && x.reviewStatus === "published" && x.sourceChangedAt === null && !!x.title.trim()),
     });
   }
   const listings = await db.listing.findMany({
     // pending listings + published / hidden listings whose imported data must be reviewed again (broker edits after review)
     where: { OR: [{ status: "pending" }, { importReview: "REQUIRED", status: { in: ["approved", "hidden"] } }] }, orderBy: [{ submittedAt: "asc" }, { id: "asc" }], take: 200,
-    select: { id: true, listingNo: true, status: true, submittedAt: true, officeId: true, importReview: true, office: { select: { name: true } }, i18n: { where: { lang: "ko" }, select: { title: true } } },
+    select: { id: true, listingNo: true, status: true, submittedAt: true, officeId: true, importReview: true, office: { select: { name: true } }, i18n: { where: { lang: { in: ["ko", "zh_CN"] } }, select: { lang: true, title: true, reviewStatus: true, sourceChangedAt: true } } },
   });
   for (const l of listings)
     items.push({
-      type: "LISTING", id: l.id, ref: l.listingNo, titleKo: l.i18n[0]?.title ?? null, status: l.status, submittedAt: l.submittedAt?.toISOString() ?? null,
+      type: "LISTING", id: l.id, ref: l.listingNo, titleKo: l.i18n.find((x) => x.lang === "ko")?.title ?? null, status: l.status, submittedAt: l.submittedAt?.toISOString() ?? null,
       owner: { kind: "OFFICE", id: l.officeId, name: l.office.name }, missingCount: -1, url: `/api/listings/${l.id}`, needsImportReview: l.importReview === "REQUIRED",
+      zhPublished: l.i18n.some((x) => x.lang === "zh_CN" && x.reviewStatus === "published" && x.sourceChangedAt === null && !!x.title.trim()),
     });
   items.sort((a, b) => (a.submittedAt ?? "").localeCompare(b.submittedAt ?? ""));
   const counts = Object.fromEntries([...CONTENT_TYPES, "LISTING"].map((t) => [t, items.filter((i) => i.type === t).length]));

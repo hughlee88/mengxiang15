@@ -29,7 +29,7 @@ import { hashIp } from "../tracking/ip";
 import { linkSellPhotos, sellPhotoLimits, sellPhotoViews } from "./sell-photos";
 import { isVisitorId, storeCandidates, type StoreCandidate } from "../tracking/scan";
 import {
-  allowedTransitions, canRecordFirstContact, checkPeople, checkStay, checkTransition, decideAttribution, maskWechat, stayDaysOf, INQUIRY_STATUSES,
+  allowedTransitions, allowedTransitionsFor, brokerCloseBlocked, canRecordFirstContact, contactMaskedFor, maskPhone, checkPeople, checkStay, checkTransition, decideAttribution, maskWechat, stayDaysOf, INQUIRY_STATUSES,
   type InquiryStatusValue,
 } from "./rules";
 
@@ -487,7 +487,7 @@ function itemView(actor: Actor, i: Inquiry, rel: Related, cutoff: Date, missing:
     overdue: i.status === "NEW" && i.firstResponseAt === null && i.createdAt <= cutoff,
     /** contract submission summary (UI: link to /admin/inquiries/:id/contract) */
     contractSubmission: sub ? { id: sub.id, status: sub.status, payable: sub.payable, updatedAt: sub.updatedAt.toISOString() } : null,
-    allowedTransitions: allowedTransitions(actor.role, i.status as InquiryStatusValue),
+    allowedTransitions: allowedTransitionsFor(actor.role, i.status as InquiryStatusValue, sub?.status),
     /** this account may record the first contact ("연락함") — platform side / agency, never BROKER (2026-12-10) */
     canMarkContacted: canRecordFirstContact(actor.role),
     /** TOUR routed to a travel agency (2026-12-09): the agency handles contact, money and the booking record */
@@ -597,6 +597,7 @@ export const INQUIRY_PII_FIELDS = ["wechatId", "name", "phone", "email"];
 
 async function detailView(db: DbLike, actor: Actor, i: Inquiry, now: Date) {
   const isAdmin = actor.role === "ADMIN";
+  const masked = contactMaskedFor(actor.role);
   const { cutoff } = await reminderCutoff(db, now);
   const missing = { days: await getSetting(db, "travel.resultMissingDays", now), today: todayKst(now) };
   const [history, attributions, assignments] = await Promise.all([
@@ -619,9 +620,13 @@ async function detailView(db: DbLike, actor: Actor, i: Inquiry, now: Date) {
   };
   return {
     ...itemView(actor, i, rel, cutoff, missing),
-    wechatId: i.wechatId,
+    /** BROKER: always masked ("wx****01"), never the full ID (owner decision 2026-12-13) */
+    wechatId: masked && i.wechatId ? maskWechat(i.wechatId) : i.wechatId,
     name: i.name,
-    phone: i.phone,
+    /** BROKER: masked ("***-****-5678") */
+    phone: masked && i.phone ? maskPhone(i.phone) : i.phone,
+    /** true: wechatId / phone above are masked (BROKER) — show them as plain text, no copy / call button */
+    contactMasked: masked,
     /** PARTNERSHIP e-mail contact (null otherwise) */
     email: i.email,
     message: i.note,
@@ -699,6 +704,11 @@ export async function patchInquiry(actor: Actor, id: string, body: unknown, ip: 
         throw t.code === "INVALID_TRANSITION"
           ? new ApiError(409, "INVALID_TRANSITION", "이 상태로 바꿀 수 없습니다.", { from: cur.status, to: b.status, allowed: allowedTransitions(actor.role, cur.status) })
           : forbidden("이 상태 변경 권한이 없습니다.", { from: cur.status, to: b.status });
+      if (b.status === "CLOSED" && actor.role === "BROKER") {
+        const sub = await tx.contractSubmission.findFirst({ where: { inquiryId: id, status: "SUBMITTED" }, select: { status: true } });
+        if (brokerCloseBlocked(actor.role, b.status, sub?.status))
+          throw new ApiError(409, "CONTRACT_AWAITING_CONFIRMATION", "계약서를 제출해 운영자 확인을 기다리는 문의는 종료할 수 없습니다. 운영자가 계약을 확인하거나 반려한 뒤에 처리하세요.");
+      }
       if ((b.status === "CONTACTED" || b.status === "NEW") && (cur.status === "CONTRACTED" || cur.status === "CLOSED") && (await hasConfirmedContract(tx, id)))
         throw new ApiError(409, "CONTRACT_CONFIRMED", "확인된 계약이 있는 문의입니다. 계약 또는 종료 상태만 쓸 수 있습니다.");
       if ((b.status === "CONTACTED" || b.status === "NEW") && (cur.status === "CONTRACTED" || cur.status === "CLOSED") && (await hasTravelBooking(tx, id)))

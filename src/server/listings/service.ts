@@ -140,8 +140,12 @@ export function listingSearchFilter(qRaw: string | undefined): Prisma.ListingWhe
   };
 }
 
-export async function listListings(actor: Actor, q: { sec?: "rent" | "estate"; status?: ListingStatus; officeId?: string; q?: string; take?: number; cursor?: string }) {
+/** 번역 검수 대기: no published, up-to-date zh-CN translation (customers read zh-CN, so it is not fully public yet) */
+export const ZH_TODO_FILTER: Prisma.ListingWhereInput = { NOT: { i18n: { some: { lang: "zh_CN", reviewStatus: "published", sourceChangedAt: null } } } };
+
+export async function listListings(actor: Actor, q: { sec?: "rent" | "estate"; status?: ListingStatus; officeId?: string; q?: string; zh?: "todo"; take?: number; cursor?: string }) {
   const filters: Prisma.ListingWhereInput = {};
+  if (q.zh === "todo") Object.assign(filters, ZH_TODO_FILTER);
   if (q.sec) filters.sec = q.sec;
   if (q.status) filters.status = q.status;
   if (q.officeId) filters.officeId = q.officeId;
@@ -163,8 +167,11 @@ export async function listListings(actor: Actor, q: { sec?: "rent" | "estate"; s
   return {
     items: page.map(toStaffListingRow),
     nextCursor: rows.length > take ? page[page.length - 1]!.id : null,
-    rentCount,
-    rentMax,
+    /** platform-wide totals: ADMIN only (brokers must not see other offices' numbers) — null for everyone else */
+    rentCount: actor.role === "ADMIN" ? rentCount : null,
+    rentMax: actor.role === "ADMIN" ? rentMax : null,
+    /** the platform-wide rent cap is reached (new rent listings are refused) — safe to show to anyone */
+    rentFull: rentCount >= rentMax,
   };
 }
 

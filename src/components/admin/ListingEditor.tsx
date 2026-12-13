@@ -135,6 +135,26 @@ function EditorBody({
   const adminReviewEdit = me.role === "ADMIN" && l.importReview === "REQUIRED";
   const koEditable = can("i18n:original");
   const anyEditable = editableFieldGroups.length > 0 || koEditable;
+  /** unsaved edits in this form (승인 요청 waits for a save; leaving the page asks first) */
+  const dirty =
+    JSON.stringify(vals) !== JSON.stringify(init) ||
+    JSON.stringify(prop) !== JSON.stringify(propInit) ||
+    ko.title !== (l.i18n.ko?.title ?? "") || ko.desc !== (l.i18n.ko?.desc ?? "") || ko.tags !== (l.i18n.ko?.tags ?? []).join(", ");
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+  /** 거래 형태 decides which price items apply: 매매 → 매매가; otherwise 보증금·월 차임. A filled-in value always shows. */
+  const priceHidden = (key: string) => {
+    const deal = vals.legal.dealType;
+    if (!deal || (vals.legal[key] ?? "") !== "") return false;
+    return deal === "SALE" ? key === "deposit" || key === "rent" : key === "sale";
+  };
 
   async function save() {
     setErr(null);
@@ -274,7 +294,7 @@ function EditorBody({
       <LegalConfirmBanner l={l} role={me.role} onChange={onChange} />
       {report && <ImportReportView r={report} onClose={() => setReport(null)} />}
 
-      <StatusPanel l={l} role={me.role} onChange={onChange} />
+      <StatusPanel l={l} role={me.role} onChange={onChange} dirty={dirty} onSave={save} saving={saving} />
 
       <ImportReviewPanel l={l} role={me.role} onChange={onChange} />
 
@@ -365,7 +385,7 @@ function EditorBody({
           </p>
         )}
         <div className="grid2">
-          {LEGAL_FIELDS.filter((f) => building || !f.buildingOnly).map((f) => input("legal", f.key, f.ko, f.type, can("legal"), f.options))}
+          {LEGAL_FIELDS.filter((f) => (building || !f.buildingOnly) && !priceHidden(f.key)).map((f) => input("legal", f.key, f.ko, f.type, can("legal"), f.options))}
         </div>
         <h3>중개사무소 · 개업공인중개사 <span className="lock">사무소 정보 (읽기 전용)</span></h3>
         <div className="grid2">
@@ -402,6 +422,7 @@ function EditorBody({
         <section className="asec" style={{ position: "sticky", bottom: 0, zIndex: 5 }}>
           <div className="acts-row">
             <button className="mini pri" onClick={save} disabled={saving} style={{ minWidth: 120 }}>{saving ? "저장 중…" : "저장"}</button>
+            {dirty && !saving && <span className="fine" role="status">저장하지 않은 변경이 있습니다</span>}
             {ok && <span className="msg-ok" role="status">{ok}</span>}
           </div>
           {err instanceof FormErr ? <div className="missing" role="alert">{err.message}</div> : <ErrorBox error={err} />}
@@ -422,7 +443,17 @@ function EditorBody({
   );
 }
 
-function StatusPanel({ l, role, onChange }: { l: StaffListing; role: string; onChange: (l: StaffListing) => void }) {
+function StatusPanel({
+  l, role, onChange, dirty, onSave, saving,
+}: {
+  l: StaffListing;
+  role: string;
+  onChange: (l: StaffListing) => void;
+  /** unsaved edits in the form below: 승인 요청 is disabled until they are saved (the request would not include them) */
+  dirty: boolean;
+  onSave: () => void;
+  saving: boolean;
+}) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
@@ -440,7 +471,8 @@ function StatusPanel({ l, role, onChange }: { l: StaffListing; role: string; onC
     try {
       const next = await api<StaffListing>(`/api/listings/${l.id}/transition`, { method: "POST", json: { action, ...(action === "reject" ? { reason } : {}) } });
       onChange(next);
-      setMsg(`${label} 처리했습니다.`);
+      const zhPublished = next.i18n["zh-CN"]?.reviewStatus === "published" && !next.i18n["zh-CN"]?.stale;
+      setMsg(action === "approve" || action === "unhide" ? (zhPublished ? `${label} 처리했습니다. 고객 화면에 공개됩니다.` : `${label} 처리했습니다. 중국어 번역 검수가 끝나면 고객 화면에 공개됩니다.`) : `${label} 처리했습니다.`);
     } catch (e) {
       setErr(e);
     }
@@ -467,7 +499,12 @@ function StatusPanel({ l, role, onChange }: { l: StaffListing; role: string; onC
   // unhide only needs the import review (legal confirmation is checked on submit / approve)
   const blockList = s === "pending" ? approveBlock : s === "hidden" && l.importReview === "REQUIRED" ? approveBlock.slice(0, 1) : [];
   if (role === "BROKER") {
-    if (s === "draft") buttons.push(<button key="submit" className="mini acc" disabled={busy} onClick={() => act("submit", "승인 요청")}>승인 요청(제출)</button>);
+    if (s === "draft")
+      buttons.push(
+        <button key="submit" className="mini acc" disabled={busy || dirty} aria-describedby={dirty ? "submit-dirty" : undefined} onClick={() => act("submit", "승인 요청")}>
+          승인 요청(제출)
+        </button>,
+      );
     if (s === "pending") buttons.push(<button key="wd" className="mini" disabled={busy} onClick={() => act("withdraw", "회수")}>요청 회수</button>);
     if (s === "approved" || s === "hidden") buttons.push(<button key="wd" className="mini" disabled={busy} onClick={() => act("withdraw", "공개 중단")}>공개 중단하고 작성 중으로</button>);
     if (s === "draft") buttons.push(<button key="del" className="mini" disabled={busy} onClick={remove}>삭제</button>);
@@ -495,7 +532,8 @@ function StatusPanel({ l, role, onChange }: { l: StaffListing; role: string; onC
       );
   }
   const blocked = l.missingLegal.length > 0;
-  const showMissing = blocked && !(err instanceof ApiErr && (err.code === "LEGAL_INCOMPLETE" || err.code === "TERMS_INCOMPLETE"));
+  // LEGAL_INCOMPLETE already lists every missing item; TERMS_INCOMPLETE (승인 요청) lists only the 임대 조건 → keep the full list
+  const showMissing = blocked && !(err instanceof ApiErr && err.code === "LEGAL_INCOMPLETE");
 
   return (
     <section className="asec" aria-labelledby="s-status">
@@ -507,6 +545,12 @@ function StatusPanel({ l, role, onChange }: { l: StaffListing; role: string; onC
       </p>
       {l.rejectReason && <div className="missing">반려 사유: {l.rejectReason}</div>}
       {buttons.length > 0 ? <div className="acts-row">{buttons}</div> : <p className="fine">이 계정에서 할 수 있는 상태 변경이 없습니다.</p>}
+      {role === "BROKER" && s === "draft" && dirty && (
+        <div id="submit-dirty" className="missing" style={{ background: "var(--warn)", color: "var(--warnInk)" }}>
+          <b>먼저 저장하세요.</b> 저장하지 않은 변경이 있어 승인 요청을 할 수 없습니다.{" "}
+          <button type="button" className="mini pri" disabled={saving} onClick={onSave}>{saving ? "저장 중…" : "지금 저장"}</button>
+        </div>
+      )}
       {role === "ADMIN" && blockList.length > 0 && (
         <div id="ap-block" className="missing" style={{ background: "var(--warn)", color: "var(--warnInk)" }}>
           <b>지금은 {s === "pending" ? "승인" : "다시 공개"}할 수 없습니다</b>
@@ -514,7 +558,7 @@ function StatusPanel({ l, role, onChange }: { l: StaffListing; role: string; onC
         </div>
       )}
       {role === "BROKER" && s === "draft" && l.legalConfirmation.required && <p className="fine">승인 요청 전에 위의 &lsquo;법정 항목 확인 완료&rsquo;를 눌러 주세요.</p>}
-      {showMissing && <MissingList items={l.missingLegal} title={role === "ADMIN" ? "승인 불가 · 미입력 법정 표시 항목·필수 임대 조건" : "공개(승인) 전에 채워야 할 법정 표시 항목·필수 임대 조건"} />}
+      {showMissing && <MissingList live={false} items={l.missingLegal} title={role === "ADMIN" ? "승인 불가 · 미입력 법정 표시 항목·필수 임대 조건" : "공개(승인) 전에 채워야 할 법정 표시 항목·필수 임대 조건"} />}
       {!blocked && <p className="fine">법정 표시 항목{l.sec === "rent" ? "·필수 임대 조건" : ""}이 모두 입력되어 있습니다.</p>}
       {msg && <p className="msg-ok" role="status">{msg}</p>}
       <ErrorBox error={err} />
