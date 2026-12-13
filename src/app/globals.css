@@ -25,6 +25,22 @@ a{color:inherit}
 .sp{flex:1}
 .ib{width:44px;height:44px;border:0;background:none;border-radius:50%;display:grid;place-items:center;flex:none;color:inherit;text-decoration:none}
 .ib svg{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:1.8}
+/* 济州生活 button at the right end of the top bar (owner 2026-12-13): 44px tap area, pill inside */
+.lifebtn{flex:none;display:inline-flex;align-items:center;min-height:44px;padding:0 4px;text-decoration:none;color:inherit}
+.lifebtn span{display:inline-block;padding:6px 10px;color:var(--brand);border:1px solid currentColor;border-radius:999px;font:700 .8125rem/1.1 system-ui,sans-serif;white-space:nowrap}
+.lifebtn[aria-current] span{background:var(--brand);color:var(--bg);border-color:var(--brand)}
+@media (max-width:359px){.bar{padding-left:8px}.logo{gap:5px}.lifebtn{padding:0 2px}.lifebtn span{padding:5px 7px}.bar>.ib{width:40px}}
+/* 济州生活 list (/[locale]/life) */
+.life-list{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:10px}
+.life-card{background:var(--card);border-radius:14px;padding:12px 14px}
+.life-card h2{font-size:1rem;margin:0 0 6px;line-height:1.35}
+.life-card p{margin:0 0 8px;line-height:1.6;white-space:pre-line}
+.life-meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;font-size:.8125rem}
+.life-meta a{color:var(--brand);text-decoration:none;min-height:32px;display:inline-flex;align-items:center}
+.life-meta a[aria-current]{font-weight:700;text-decoration:underline}
+.life-meta time{margin-left:auto;color:var(--soft)}
+.life-tagbar{display:flex;gap:10px;align-items:center;margin:4px 0}
+.life-tagbar a{color:var(--brand)}
 .shh-t{flex:1;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* language: one compact button (中 / 한 ▾) → small menu */
 .langs{position:relative;flex:none}

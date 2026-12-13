@@ -12,14 +12,14 @@ import { CONTENT_TYPE_KO, contentSlugsFor } from "./labels";
 export type ShellPage =
   | "listings" | "properties" | "editor" | "upload" | "contract" | "inquiries" | "stores" | "store" | "content" | "approvals" | "agencies" | "settings"
   | "settlement" | "mysettlement" | "orders" | "commerce" | "ads" | "stats" | "commerceown" | "outbox" | "accounts" | "archive" | "password"
-  | "travelbookings" | "suppliers" | "partnerchanges" | "myinfo";
+  | "travelbookings" | "suppliers" | "partnerchanges" | "myinfo" | "lifenews";
 
 export type NavGroupKey = "estate" | "consult" | "content" | "partners" | "commerce" | "ops" | "mine";
 
 export const NAV_GROUPS: readonly { key: NavGroupKey; label: string; hint: string }[] = [
   { key: "estate", label: "부동산", hint: "매물·자료·부동산 정산" },
   { key: "consult", label: "상담", hint: "상담 관리·알림 발송함" },
-  { key: "content", label: "상품·콘텐츠", hint: "쇼핑·관광지·여행·제휴상점, 매물·콘텐츠 승인" },
+  { key: "content", label: "상품·콘텐츠", hint: "쇼핑·관광지·여행·제휴상점, 제주 생활 소식, 매물·콘텐츠 승인" },
   { key: "partners", label: "거래처", hint: "QR 매장·여행사·상품공급자·판매자·계정" },
   { key: "commerce", label: "주문·정산", hint: "주문·쇼핑 정산·여행사 수수료·광고비" },
   { key: "ops", label: "운영", hint: "통계·설정·원본 보관" },
@@ -71,6 +71,7 @@ export function navItemsFor(me: NavUser, flags: NavFlags = {}): NavItem[] {
       key: "content", label: supplier ? contentSlugsFor(me.role).map((x) => CONTENT_TYPE_KO[x]).join("·") : "콘텐츠", href: contentHome(me.role), pages: ["content"], group: "content",
       title: supplier ? undefined : "쇼핑 상품·관광지·여행 상품·제휴 상점",
     },
+    p.has("life_news:manage") && { key: "lifenews", label: "제주 생활 소식", href: "/admin/life-news", pages: ["lifenews"], group: "content", title: "고객 화면 济州生活 소식 쓰기·숨기기·삭제" },
     p.has("content:approve") && { key: "approvals", label: "승인 대기", href: "/admin/approvals", pages: ["approvals"], group: "content", title: "매물·콘텐츠 승인 대기" },
     p.has("inquiry:read") && { key: "inquiries", label: me.role === "AGENCY" ? "예약 문의" : "상담 관리", href: "/admin/inquiries", pages: ["inquiries", "contract"], group: "consult" },
     p.has("travel_booking:read") && me.role === "AGENCY" && { key: "travelbookings-own", label: "예약 실적·수수료", href: "/admin/travel-bookings", pages: ["travelbookings"], group: "mine" },

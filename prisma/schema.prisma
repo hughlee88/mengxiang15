@@ -2619,3 +2619,25 @@ model SellRequestPhoto {
   @@index([inquiryId, createdAt])
   @@map("sell_request_photos")
 }
+
+/// 제주 생활 소식 (owner decision 2026-12-13): short notices for Chinese residents of Jeju, written by ADMIN only — title,
+/// body (≤ 200 characters) and hashtags in Korean, plus the Chinese version shown on zh-CN pages (ADMIN types it or
+/// fills it with the machine translator and checks it). Shown on /[locale]/life newest first while not hidden; a post
+/// without its Chinese title/body cannot be shown. Hide (reversible) or delete (audit keeps the last content).
+model LifeNews {
+  id        String   @id @default(cuid())
+  titleKo   String   @map("title_ko")
+  bodyKo    String   @map("body_ko")
+  tagsKo    String[] @default([]) @map("tags_ko")
+  titleZh   String   @default("") @map("title_zh")
+  bodyZh    String   @default("") @map("body_zh")
+  tagsZh    String[] @default([]) @map("tags_zh")
+  hidden    Boolean  @default(false)
+  createdBy String?  @map("created_by")
+  updatedBy String?  @map("updated_by")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([hidden, createdAt])
+  @@map("life_news")
+}

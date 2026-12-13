@@ -37,7 +37,8 @@ describe("staff navigation", () => {
   /** 2026-12-13 거래처 변경 요청: ADMIN gets the queue, partners (STORE / BROKER / AGENCY / SELLER) get 내 정보 */
   const MY_INFO = "내 정보 /admin/my-info";
   const AFTER: Partial<Record<keyof typeof BEFORE, string[]>> = {
-    ADMIN: [...BEFORE.ADMIN.slice(0, 7), "상품공급자·판매자 /admin/suppliers", ...BEFORE.ADMIN.slice(7, 8), "거래처 변경 요청 /admin/partner-changes", ...BEFORE.ADMIN.slice(8)],
+    // + 2026-12-13 제주 생활 소식 (상품·콘텐츠, after 콘텐츠)
+    ADMIN: [...BEFORE.ADMIN.slice(0, 3), "제주 생활 소식 /admin/life-news", ...BEFORE.ADMIN.slice(3, 7), "상품공급자·판매자 /admin/suppliers", ...BEFORE.ADMIN.slice(7, 8), "거래처 변경 요청 /admin/partner-changes", ...BEFORE.ADMIN.slice(8)],
     BROKER: [...BEFORE.BROKER, MY_INFO],
     STORE: [...BEFORE.STORE, MY_INFO],
     AGENCY: [...BEFORE.AGENCY.slice(0, 3), MY_INFO, ...BEFORE.AGENCY.slice(3)],
@@ -63,7 +64,7 @@ describe("staff navigation", () => {
     expect(m.groups.map((g) => [g.label, g.items.map((i) => i.label)])).toEqual([
       ["부동산", ["매물 관리", "자료 올리기", "부동산 정산"]],
       ["상담", ["상담 관리", "알림 발송함"]],
-      ["상품·콘텐츠", ["콘텐츠", "승인 대기"]],
+      ["상품·콘텐츠", ["콘텐츠", "제주 생활 소식", "승인 대기"]],
       ["거래처", ["QR 매장", "여행사", "상품공급자·판매자", "거래처 변경 요청", "사무소·직원 계정"]],
       ["주문·정산", ["주문", "쇼핑·여행 정산", "여행사 실적·수수료", "광고비"]],
       ["운영", ["설정", "통계", "원본 보관"]],

@@ -127,6 +127,8 @@ export const ACTIONS = [
   "partner_info:request_own",
   /** 거래처 변경 요청 queue: approve (applied then) / reject with a reason, full account reveal (PII-logged) — ADMIN */
   "partner_change:review",
+  /** 제주 생활 소식 (owner decision 2026-12-13): write, translate, hide, delete the customer 济州生活 posts — ADMIN */
+  "life_news:manage",
   /** DB 백업 내려받기 (pg_dump -Fc; contains all personal data — PII-logged, rate-limited) — ADMIN */
   "db:backup",
 ] as const;

@@ -31,12 +31,12 @@ const BOTTOM = [
 const EXPLORE = ["tour", "ad"] as const;
 
 /**
- * Slim sticky top bar (logo · language · account) + fixed bottom tab bar. Server component.
+ * Slim sticky top bar (logo · language · account · 济州生活) + fixed bottom tab bar. Server component.
  * The person icon opens /me (마이페이지); /me sends guests — and everyone while the `mypage` flag is off — to login.
  * Rendered as a fragment: the bottom bar is a sibling of <header> so its position:fixed never depends on the
  * sticky header, and `.bnav ~ .foot` reserves room for it at the end of the page.
  */
-export function Header({ locale, active }: { locale: Locale; active: TabKey | null }) {
+export function Header({ locale, active }: { locale: Locale; active: TabKey | "life" | null }) {
   const tr = translator(locale);
   const explore = active === "tour" || active === "ad";
   return (
@@ -50,6 +50,10 @@ export function Header({ locale, active }: { locale: Locale; active: TabKey | nu
           <LangMenu locale={locale} />
           <Link className="ib" href={`/${locale}/me`} prefetch={false} aria-label={tr("nav.account")}>
             <IconUser />
+          </Link>
+          {/* owner decision 2026-12-13: 济州生活 (제주 생활 소식) at the right end of the top bar */}
+          <Link className="lifebtn" href={`/${locale}/life`} prefetch={false} aria-current={active === "life" ? "page" : undefined}>
+            <span>{tr("nav.life")}</span>
           </Link>
         </div>
         {explore && (
