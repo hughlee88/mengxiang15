@@ -65,6 +65,9 @@ d("제주 생활 소식 (DB)", () => {
     expect(s7.imageUrl).toMatch(/^\/api\/public\/life-news\/lifenews_sample_07\/image\?v=/);
     const o = await L.lifeNewsImageObject("lifenews_sample_07", { publicOnly: true });
     expect(o.builtin).toBe("/life-news/sample-07-phones.png");
+    // sample 06 keeps its text and gains a picture
+    expect(samples.find((x) => x.id === "lifenews_sample_06")?.imageUrl).toMatch(/^\/api\/public\/life-news\/lifenews_sample_06\/image\?v=/);
+    expect((await L.lifeNewsImageObject("lifenews_sample_06", { publicOnly: true })).builtin).toBe("/life-news/sample-06-cleanhouse.png");
     const { existsSync } = await import("node:fs");
     expect(Object.values(L.LIFE_NEWS_BUILTIN_IMAGES).every((f) => existsSync(path.join(process.cwd(), "public", f)))).toBe(true);
     const ko = await L.listLifeNewsPublic("ko", { tag: "체류" });

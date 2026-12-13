@@ -146,6 +146,7 @@ export async function deleteLifeNews(actor: Actor, id: string, ip?: string, db: 
  */
 export const LIFE_NEWS_BUILTIN_IMAGES: Record<string, string> = {
   "builtin:sample-07-phones.png": "/life-news/sample-07-phones.png",
+  "builtin:sample-06-cleanhouse.png": "/life-news/sample-06-cleanhouse.png",
 };
 const isBuiltin = (k: string) => k.startsWith("builtin:");
 
