@@ -365,7 +365,12 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
     try {
       if (!item) {
         const r = await api<{ item: StaffContent; warnings: string[] }>(`/api/content/${slug}`, { method: "POST", json: body });
+        // empty the "new" form before leaving it: the app keeps this screen in memory, and the next
+        // '새 … 등록' must start blank (it showed the item just registered → risk of registering it twice)
         clearFormDraft(draftKey);
+        setVals(init);
+        setKo(initKo);
+        setBusy(false);
         router.replace(`/admin/content/${slug}/${r.item.id}?new=1`);
         return true;
       }
