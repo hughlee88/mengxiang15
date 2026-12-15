@@ -165,8 +165,10 @@ function toApi(f: FieldDef, v: string): unknown {
 }
 
 interface KoVals { title: string; desc: string; tags: string; extra: Record<string, string> }
-const koOf = (c: StaffContent | null): KoVals => ({
-  title: c?.i18n.ko?.title ?? "", desc: c?.i18n.ko?.desc ?? "", tags: (c?.i18n.ko?.tags ?? []).join(", "), extra: { ...(c?.i18n.ko?.extra ?? {}) },
+/** every extra item of the type is present (empty = ""), so unsaved-change detection and the device draft see them */
+const koOf = (type: ContentType, c: StaffContent | null): KoVals => ({
+  title: c?.i18n.ko?.title ?? "", desc: c?.i18n.ko?.desc ?? "", tags: (c?.i18n.ko?.tags ?? []).join(", "),
+  extra: { ...Object.fromEntries(CONTENT_EXTRA_FIELDS[type].map((f) => [f.key, ""])), ...(c?.i18n.ko?.extra ?? {}) },
 });
 
 /** Editor for /admin/content/:slug/:id (id "new" = create). */
@@ -203,7 +205,7 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
   const interpreter = me.role === "INTERPRETER";
   const canWrite = !interpreter && (admin || !!item || canCreate(me, slug));
   const init = useMemo(() => valsOf(type, item), [type, item]);
-  const initKo = useMemo(() => koOf(item), [item]);
+  const initKo = useMemo(() => koOf(type, item), [type, item]);
   // unsaved input kept on this device comes back (left the screen / page reloaded / remounted) — see form-draft.ts
   const draftKey = `content.${slug}.${item?.id ?? "new"}`;
   const [first] = useState(() => restoreFormDraft(draftKey, { vals: init, ko: initKo }));

@@ -81,7 +81,8 @@ export function restoreFormDraft<T>(key: string, base: T, now = Date.now()): { s
   const nowBase = flatten(base);
   let restored = 0;
   for (const [p, v] of Object.entries(cur)) {
-    // only fields this form still has, typed over a value that is still the server value
+    // only fields this form still has, typed over a value that is still the server value (editors keep every field
+    // in their state, empty ones as "" — see koOf in ContentEditor)
     if (!(p in nowBase) || !(p in was)) continue;
     if (v !== was[p] && was[p] === nowBase[p]) {
       setPath(state, p, v);
