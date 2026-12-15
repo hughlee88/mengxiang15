@@ -191,7 +191,7 @@ export type ImportParts = z.infer<typeof importFromSchema>["parts"];
 
 export const listingCreateSchema = listingPatchSchema.extend({
   sec: z.enum(["rent", "estate"]),
-  ptype: z.enum(["apt", "house", "officetel", "shop", "land"]).nullable().optional(),
+  ptype: z.enum(["apt", "house", "officetel", "shop", "accommodation", "land"]).nullable().optional(),
 });
 
 /** Validate est keys/types for the listing's ptype (demo estFor). Merges onto the existing est object. */

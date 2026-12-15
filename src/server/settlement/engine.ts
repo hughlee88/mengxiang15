@@ -76,7 +76,7 @@ const HOUSING_OBJ = new Set(["APT", "HOUSE", "MULTIPLEX", "MULTI_HOUSEHOLD"]);
 /** 숙박시설 is not housing → 그 외 (주택 외 중개대상물) */
 const OTHER_OBJ = new Set(["SHOP", "ACCOMMODATION", "LAND"]);
 const HOUSING_PTYPE = new Set(["apt", "house"]);
-const OTHER_PTYPE = new Set(["shop", "land"]);
+const OTHER_PTYPE = new Set(["shop", "accommodation", "land"]);
 
 export interface PropertyFacts {
   objType: string | null;

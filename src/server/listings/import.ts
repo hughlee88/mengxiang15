@@ -72,7 +72,7 @@ export type MediaSkipReason = "NOT_READY" | "FLAGGED" | "CATEGORY_NOT_ALLOWED" |
  */
 export function planMediaCopy(
   source: readonly MediaPlanInput[],
-  target: { sec: "rent" | "estate"; ptype: "apt" | "house" | "officetel" | "shop" | "land" | null },
+  target: { sec: "rent" | "estate"; ptype: "apt" | "house" | "officetel" | "shop" | "accommodation" | "land" | null },
   existing: Partial<Record<string, number>>,
   scope: ImportScope,
   interiorMedia: boolean,

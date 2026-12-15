@@ -16,7 +16,7 @@ const isArea = (v: unknown): v is RentArea => typeof v === "string" && (AREA_KEY
 const PTYPE_KEYS = Object.keys(PROPERTY_TYPES) as PropertyType[];
 const isPtype = (v: unknown): v is PropertyType => typeof v === "string" && (PTYPE_KEYS as string[]).includes(v);
 
-/** 房产 tab filters: 公寓 / 独栋住宅 / 商住公寓 / 商铺 / 土地 and area — links (?ptype=&area=) */
+/** 房产 tab filters: 公寓 / 独栋住宅 / 商住公寓 / 商铺 / 住宿设施 / 土地 and area — links (?ptype=&area=) */
 export function EstateChips({ locale, ptype, area }: { locale: Locale; ptype: string | null; area: string | null }) {
   const tr = translator(locale);
   const pt = isPtype(ptype) ? ptype : null;

@@ -5,7 +5,7 @@
  */
 
 export type ListingSec = "rent" | "estate";
-export type PropertyType = "apt" | "house" | "officetel" | "shop" | "land";
+export type PropertyType = "apt" | "house" | "officetel" | "shop" | "accommodation" | "land";
 /** contracted = 계약 완료(비공개): off customer screens, approval + translations kept (relist → approved) */
 export type ListingStatus = "draft" | "pending" | "approved" | "hidden" | "contracted";
 export type RentArea = "nohyeong" | "yeon" | "gujeju" | "other";
@@ -31,6 +31,7 @@ export const PROPERTY_TYPES: Record<PropertyType, Label> = {
   house: { ko: "단독주택", zh: "独栋住宅" },
   officetel: { ko: "오피스텔", zh: "商住公寓" },
   shop: { ko: "상가", zh: "商铺" },
+  accommodation: { ko: "숙박시설", zh: "住宿设施" },
   land: { ko: "토지", zh: "土地" },
 };
 
@@ -192,15 +193,15 @@ export const EST_FIELDS: Record<"common" | "house" | "land", readonly EstFieldDe
   ],
 };
 
-/** demo estFor() — only for sec=estate */
+/** demo estFor() — only for sec=estate. 숙박시설 is sold with its land and building → the same items as 단독주택 */
 export function estFieldsFor(l: { ptype?: PropertyType | null }): readonly EstFieldDef[] {
-  return l.ptype === "house" ? EST_FIELDS.house : l.ptype === "land" ? EST_FIELDS.land : EST_FIELDS.common;
+  return l.ptype === "house" || l.ptype === "accommodation" ? EST_FIELDS.house : l.ptype === "land" ? EST_FIELDS.land : EST_FIELDS.common;
 }
 
 /** demo blank(): default 중개대상물 종류 / 거래 형태 for a new listing */
 export function defaultLegalFor(sec: ListingSec, ptype?: PropertyType | null): { objType: ObjType; dealType: DealType } {
   const objType: ObjType =
-    ptype === "land" ? "LAND" : ptype === "apt" ? "APT" : ptype === "house" ? "HOUSE" : ptype === "officetel" ? "OFFICETEL" : ptype === "shop" ? "SHOP" : "MULTI_HOUSEHOLD";
+    ptype === "land" ? "LAND" : ptype === "apt" ? "APT" : ptype === "house" ? "HOUSE" : ptype === "officetel" ? "OFFICETEL" : ptype === "shop" ? "SHOP" : ptype === "accommodation" ? "ACCOMMODATION" : "MULTI_HOUSEHOLD";
   return { objType, dealType: sec === "rent" ? "MONTHLY" : "SALE" };
 }
 

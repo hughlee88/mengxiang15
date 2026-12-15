@@ -52,6 +52,7 @@ enum PropertyType {
   house
   officetel
   shop
+  accommodation // 숙박시설 (2026-12-15)
   land
 }
 
