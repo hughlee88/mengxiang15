@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -20,6 +20,7 @@ import { CopyNo } from "./CopyNo";
 import { RawSection } from "./RawSection";
 import { StaleBadge, TranslationPanel } from "./TranslationPanel";
 import { FlashProvider, useFlash } from "./flash";
+import { clearDraft, restoreDraft, saveDraft, type DraftState } from "./listing-draft";
 import { useMe } from "./StaffShell";
 import { PropertyBadge, PropertySection, propertyFormOf, propertyPatch, type PropertyForm } from "./PropertySection";
 import { ImportPanel, ImportReportView, ImportReviewPanel, LegalConfirmBanner, type ImportReport } from "./ImportPanels";
@@ -116,10 +117,14 @@ function EditorBody({
   const groups = new Set(l.editableGroups);
   const can = (g: string) => groups.has(g as never);
   const init = useMemo(() => initVals(l), [l]);
-  const [vals, setVals] = useState(init);
   const propInit = useMemo(() => propertyFormOf(l.property), [l.property]);
-  const [prop, setProp] = useState<PropertyForm>(propInit);
-  const [ko, setKo] = useState({ title: l.i18n.ko?.title ?? "", desc: l.i18n.ko?.desc ?? "", tags: (l.i18n.ko?.tags ?? []).join(", ") });
+  const koInit = useMemo(() => ({ title: l.i18n.ko?.title ?? "", desc: l.i18n.ko?.desc ?? "", tags: (l.i18n.ko?.tags ?? []).join(", ") }), [l.i18n.ko]);
+  // unsaved input kept on this device comes back (left for 자료 올리기 / page reloaded / remounted) — see listing-draft.ts
+  const [first] = useState(() => restoreDraft(l.id, { vals: init, prop: propInit, ko: koInit }));
+  const [vals, setVals] = useState(first.state.vals);
+  const [prop, setProp] = useState<PropertyForm>(first.state.prop as PropertyForm);
+  const [ko, setKo] = useState(first.state.ko);
+  const [restoredCount, setRestoredCount] = useState(first.restored);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<unknown>(null);
   const [ok, setOk] = useFlash("editor");
@@ -139,7 +144,41 @@ function EditorBody({
   const dirty =
     JSON.stringify(vals) !== JSON.stringify(init) ||
     JSON.stringify(prop) !== JSON.stringify(propInit) ||
-    ko.title !== (l.i18n.ko?.title ?? "") || ko.desc !== (l.i18n.ko?.desc ?? "") || ko.tags !== (l.i18n.ko?.tags ?? []).join(", ");
+    ko.title !== koInit.title || ko.desc !== koInit.desc || ko.tags !== koInit.tags;
+  // keep a copy of unsaved input on this device (dropped once nothing is unsaved)
+  useEffect(() => {
+    if (dirty) saveDraft(l.id, { vals: init, prop: propInit, ko: koInit } as DraftState, { vals, prop, ko } as DraftState);
+    else clearDraft(l.id);
+  }, [dirty, vals, prop, ko, init, propInit, koInit, l.id]);
+  function discardRestored() {
+    clearDraft(l.id);
+    setVals(init);
+    setProp(propInit);
+    setKo(koInit);
+    setRestoredCount(0);
+  }
+  // moving to another screen inside the app (자료 올리기, menu, 목록) with unsaved input: save first or stay.
+  // (beforeunload below only covers closing / reloading the browser page.)
+  const router = useRouter();
+  const saveRef = useRef<() => Promise<boolean>>(async () => true);
+  useEffect(() => {
+    if (!dirty) return;
+    const onClick = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const a = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!a || a.target === "_blank" || a.hasAttribute("download")) return;
+      const to = new URL(a.href, window.location.href);
+      if (to.origin !== window.location.origin || (to.pathname === window.location.pathname && to.search === window.location.search)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!window.confirm("입력한 내용을 아직 저장하지 않았습니다.\n\n[확인] 저장하고 이동합니다.\n[취소] 이 화면에 머뭅니다.")) return;
+      void saveRef.current().then((saved) => {
+        if (saved) router.push(to.pathname + to.search + to.hash);
+      });
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, [dirty, router]);
   useEffect(() => {
     if (!dirty) return;
     const warn = (e: BeforeUnloadEvent) => {
@@ -156,7 +195,8 @@ function EditorBody({
     return deal === "SALE" ? key === "deposit" || key === "rent" : key === "sale";
   };
 
-  async function save() {
+  /** true when everything is saved (or there was nothing to save) */
+  async function save(): Promise<boolean> {
     setErr(null);
     setOk(null);
     const patch: Record<string, unknown> = {};
@@ -191,17 +231,18 @@ function EditorBody({
       }
     } catch (e) {
       setErr(e);
-      return;
+      return false;
     }
     const koTags = ko.tags.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
     const koChanged = koEditable && (ko.title !== (l.i18n.ko?.title ?? "") || ko.desc !== (l.i18n.ko?.desc ?? "") || koTags.join("\u0000") !== (l.i18n.ko?.tags ?? []).join("\u0000"));
     if (!Object.keys(patch).length && !koChanged) {
+      clearDraft(l.id);
       setOk("바뀐 내용이 없습니다.");
-      return;
+      return true;
     }
     if (koTags.length > 8) {
       setErr(new FormErr("태그는 8개까지 입력할 수 있습니다."));
-      return;
+      return false;
     }
     setSaving(true);
     try {
@@ -210,6 +251,7 @@ function EditorBody({
       if (Object.keys(patch).length) next = await api<StaffListing>(`/api/listings/${l.id}`, { method: "PATCH", json: patch });
       if (koChanged) next = await api<StaffListing>(`/api/listings/${l.id}/i18n/ko`, { method: "PUT", json: { title: ko.title, desc: ko.desc, tags: koTags } });
       setSaving(false);
+      clearDraft(l.id);
       onChange(next);
       const msgs = [next.status !== before ? `저장했습니다. 법정 항목·조건·외부 링크가 바뀌어 다시 승인 대기(${STATUS_KO[next.status]})로 바뀌었습니다.` : "저장했습니다."];
       if ((patch.property || patch.propertyId) && next.property) {
@@ -218,11 +260,14 @@ function EditorBody({
       }
       if (me.role === "ADMIN" && (patch.legal || patch.est) && next.legalConfirmation.required) msgs.push("법정 항목을 고쳐 공인중개사가 다시 확인해야 합니다.");
       setOk(msgs.join(" "));
+      return true;
     } catch (e) {
       setSaving(false);
       setErr(e);
+      return false;
     }
   }
+  saveRef.current = save;
 
   function input(grp: "legal" | "terms" | "est", key: string, label: string, type: string, editable: boolean, options?: readonly string[]) {
     const id = `f-${grp}-${key}`;
@@ -293,6 +338,15 @@ function EditorBody({
 
       <LegalConfirmBanner l={l} role={me.role} onChange={onChange} />
       {report && <ImportReportView r={report} onClose={() => setReport(null)} />}
+
+      {restoredCount > 0 && dirty && (
+        <div className="newmsg" role="status">
+          <b>저장하지 않았던 입력 {restoredCount}개를 되살렸습니다.</b> 내용을 확인한 뒤 아래 &lsquo;저장&rsquo;을 누르세요.
+          <div className="acts-row" style={{ marginTop: 6 }}>
+            <button className="mini" type="button" onClick={() => { if (window.confirm("되살린 입력을 버리고 저장된 내용으로 돌아갈까요?")) discardRestored(); }}>되살린 입력 버리기</button>
+          </div>
+        </div>
+      )}
 
       <StatusPanel l={l} role={me.role} onChange={onChange} dirty={dirty} onSave={save} saving={saving} />
 
@@ -421,7 +475,7 @@ function EditorBody({
       {anyEditable && (
         <section className="asec" style={{ position: "sticky", bottom: 0, zIndex: 5 }}>
           <div className="acts-row">
-            <button className="mini pri" onClick={save} disabled={saving} style={{ minWidth: 120 }}>{saving ? "저장 중…" : "저장"}</button>
+            <button className="mini pri" onClick={() => void save()} disabled={saving} style={{ minWidth: 120 }}>{saving ? "저장 중…" : "저장"}</button>
             {dirty && !saving && <span className="fine" role="status">저장하지 않은 변경이 있습니다</span>}
             {ok && <span className="msg-ok" role="status">{ok}</span>}
           </div>
@@ -599,7 +653,7 @@ function NewListingNotice({ no }: { no: string }) {
       <b>물건 번호 {no}가 발급되었습니다. 이 번호로 사진·영상을 올려 주세요.</b>
       <div className="acts-row">
         <Link className="mini pri" href={`/admin/upload?no=${encodeURIComponent(no)}`}>자료 올리기 ({no})</Link>
-        <span className="fine">아래에서 기본 정보와 법정 표시 항목을 계속 입력할 수 있습니다.</span>
+        <span className="fine">아래에서 기본 정보와 법정 표시 항목을 입력하고 <b>&lsquo;저장&rsquo;</b>을 누른 뒤 자료를 올리면 편합니다. 저장하지 않고 자료 올리기로 가면 먼저 저장할지 묻습니다.</span>
       </div>
     </div>
   );
