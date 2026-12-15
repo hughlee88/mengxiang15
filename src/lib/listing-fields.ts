@@ -9,7 +9,7 @@ export type PropertyType = "apt" | "house" | "officetel" | "shop" | "land";
 /** contracted = 계약 완료(비공개): off customer screens, approval + translations kept (relist → approved) */
 export type ListingStatus = "draft" | "pending" | "approved" | "hidden" | "contracted";
 export type RentArea = "nohyeong" | "yeon" | "gujeju" | "other";
-export type ObjType = "APT" | "HOUSE" | "MULTIPLEX" | "MULTI_HOUSEHOLD" | "OFFICETEL" | "SHOP" | "LAND";
+export type ObjType = "APT" | "HOUSE" | "MULTIPLEX" | "MULTI_HOUSEHOLD" | "OFFICETEL" | "SHOP" | "ACCOMMODATION" | "LAND";
 export type DealType = "MONTHLY" | "JEONSE" | "SALE" | "LEASE";
 export type Direction = "S" | "SE" | "SW" | "E" | "W" | "N" | "NE" | "NW";
 export type DefectLevel = "severe" | "moderate" | "minor";
@@ -41,6 +41,7 @@ export const OBJ_TYPES: Record<ObjType, Label> = {
   MULTI_HOUSEHOLD: { ko: "다가구(원룸)", zh: "多户住宅（单间）" },
   OFFICETEL: { ko: "오피스텔", zh: "商住公寓" },
   SHOP: { ko: "상가", zh: "商铺" },
+  ACCOMMODATION: { ko: "숙박시설", zh: "住宿设施" },
   LAND: { ko: "토지", zh: "土地" },
 };
 

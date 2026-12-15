@@ -87,6 +87,7 @@ enum ObjType {
   MULTI_HOUSEHOLD // 다가구(원룸)
   OFFICETEL // 오피스텔
   SHOP // 상가
+  ACCOMMODATION // 숙박시설 (2026-12-15) — fee class: 그 외
   LAND // 토지
 }
 

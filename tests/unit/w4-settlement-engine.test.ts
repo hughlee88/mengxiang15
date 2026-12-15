@@ -191,6 +191,7 @@ describe("rent conversion: ×100, below the threshold ×70; 연세", () => {
 describe("property classes", () => {
   it("HOUSING: 아파트·단독·다세대·다가구; OFFICETEL only when qualified; OTHER: 상가·토지·unqualified officetel", () => {
     for (const objType of ["APT", "HOUSE", "MULTIPLEX", "MULTI_HOUSEHOLD"]) expect(resolvePropertyClass({ objType, ptype: null }, null)).toBe("HOUSING");
+    for (const objType of ["SHOP", "ACCOMMODATION", "LAND"]) expect(resolvePropertyClass({ objType, ptype: null }, null)).toBe("OTHER");
     expect(resolvePropertyClass({ objType: "OFFICETEL", ptype: null }, true)).toBe("OFFICETEL");
     expect(resolvePropertyClass({ objType: "OFFICETEL", ptype: null }, false)).toBe("OTHER");
     expect(resolvePropertyClass({ objType: "OFFICETEL", ptype: null }, null)).toBe("OTHER");

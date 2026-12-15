@@ -66,14 +66,15 @@ export function pct(bp: number): string {
   return frac ? `${whole}.${frac}%` : `${whole}%`;
 }
 
-const CLASS_KO: Record<FeePropertyClass, string> = { HOUSING: "주택", OFFICETEL: "오피스텔(주거용 요건 충족)", OTHER: "그 외(토지·상가·오피스텔 등)" };
+const CLASS_KO: Record<FeePropertyClass, string> = { HOUSING: "주택", OFFICETEL: "오피스텔(주거용 요건 충족)", OTHER: "그 외(토지·상가·숙박시설·오피스텔 등)" };
 const DEAL_KO: Record<FeeDealKind, string> = { SALE: "매매·교환", LEASE: "임대차" };
 export const SIDE_KO: Record<FeeSide, string> = { TENANT: "임차인 측", LANDLORD: "임대인 측", BUYER: "매수인 측", SELLER: "매도인 측", AD_FEE: "광고료" };
 
 // ───────────────────────────── property class ─────────────────────────────
 
 const HOUSING_OBJ = new Set(["APT", "HOUSE", "MULTIPLEX", "MULTI_HOUSEHOLD"]);
-const OTHER_OBJ = new Set(["SHOP", "LAND"]);
+/** 숙박시설 is not housing → 그 외 (주택 외 중개대상물) */
+const OTHER_OBJ = new Set(["SHOP", "ACCOMMODATION", "LAND"]);
 const HOUSING_PTYPE = new Set(["apt", "house"]);
 const OTHER_PTYPE = new Set(["shop", "land"]);
 
