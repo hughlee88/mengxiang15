@@ -14,6 +14,8 @@ import { api } from "./api";
 import { CoordsField, type CoordsStatus } from "./CoordsField";
 import { ContentMedia } from "./ContentMedia";
 import { ContentTranslation } from "./ContentTranslation";
+import { clearFormDraft, restoreFormDraft, saveFormDraft } from "./form-draft";
+import { useUnsavedGuard } from "./useUnsavedGuard";
 import { ErrorBox, MissingList } from "./ErrorBox";
 import { FeeSplitPanel } from "./FeeSplitPanel";
 import { warnsText } from "./warnings";
@@ -202,8 +204,23 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
   const canWrite = !interpreter && (admin || !!item || canCreate(me, slug));
   const init = useMemo(() => valsOf(type, item), [type, item]);
   const initKo = useMemo(() => koOf(item), [item]);
-  const [vals, setVals] = useState(init);
-  const [ko, setKo] = useState(initKo);
+  // unsaved input kept on this device comes back (left the screen / page reloaded / remounted) — see form-draft.ts
+  const draftKey = `content.${slug}.${item?.id ?? "new"}`;
+  const [first] = useState(() => restoreFormDraft(draftKey, { vals: init, ko: initKo }));
+  const [vals, setVals] = useState(first.state.vals);
+  const [ko, setKo] = useState(first.state.ko);
+  const [restoredCount, setRestoredCount] = useState(first.restored);
+  const dirty = JSON.stringify(vals) !== JSON.stringify(init) || JSON.stringify(ko) !== JSON.stringify(initKo);
+  useEffect(() => {
+    if (dirty) saveFormDraft(draftKey, { vals: init, ko: initKo }, { vals, ko });
+    else clearFormDraft(draftKey);
+  }, [dirty, draftKey, vals, ko, init, initKo]);
+  function discardRestored() {
+    clearFormDraft(draftKey);
+    setVals(init);
+    setKo(initKo);
+    setRestoredCount(0);
+  }
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<unknown>(null);
   const [ok, setOk] = useFlash("content");
@@ -300,12 +317,17 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
   const used = type === "SHOP_ITEM" && vals.cond === "USED";
   const defectMissing = used && !ko.extra.defect?.trim();
 
-  async function save() {
+  /** true when everything is saved (or there was nothing to save) */
+  async function save(): Promise<boolean> {
+    const fail = (e: unknown) => {
+      setErr(e);
+      return false;
+    };
     setErr(null);
     setOk(null);
     setWarn(null);
-    if (newOnly && vals.cond === "USED") return setErr(new FormErr(`${SHOP_CATEGORIES.beauty.ko} 분류는 새 상품만 등록할 수 있습니다. 상태를 '새 상품'으로 바꾸세요.`));
-    if (defectMissing) return setErr(new FormErr("중고 상품은 하자 설명을 입력해야 합니다. 하자가 없으면 '없음'이라고 적어 주세요."));
+    if (newOnly && vals.cond === "USED") return fail(new FormErr(`${SHOP_CATEGORIES.beauty.ko} 분류는 새 상품만 등록할 수 있습니다. 상태를 '새 상품'으로 바꾸세요.`));
+    if (defectMissing) return fail(new FormErr("중고 상품은 하자 설명을 입력해야 합니다. 하자가 없으면 '없음'이라고 적어 주세요."));
     const body: Record<string, unknown> = {};
     try {
       for (const f of fields) {
@@ -322,10 +344,10 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
       }
       if (salesMode) Object.assign(body, salesModeBody());
     } catch (e) {
-      return setErr(e);
+      return fail(e);
     }
     const tagList = ko.tags.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
-    if (tagList.length > 8) return setErr(new FormErr("태그는 8개까지 입력할 수 있습니다."));
+    if (tagList.length > 8) return fail(new FormErr("태그는 8개까지 입력할 수 있습니다."));
     const koPatch: Record<string, unknown> = {};
     if (ko.title !== initKo.title) koPatch.title = ko.title.trim();
     if (ko.desc !== initKo.desc) koPatch.desc = ko.desc;
@@ -334,25 +356,34 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
     for (const f of extraDefs) if ((ko.extra[f.key] ?? "") !== (initKo.extra[f.key] ?? "")) ex[f.key] = ko.extra[f.key]?.trim() || null;
     if (Object.keys(ex).length) koPatch.extra = ex;
     if (Object.keys(koPatch).length) body.ko = koPatch;
-    if (item && !Object.keys(body).length) return setOk("바뀐 내용이 없습니다.");
+    if (item && !Object.keys(body).length) {
+      clearFormDraft(draftKey);
+      setOk("바뀐 내용이 없습니다.");
+      return true;
+    }
     setBusy(true);
     try {
       if (!item) {
         const r = await api<{ item: StaffContent; warnings: string[] }>(`/api/content/${slug}`, { method: "POST", json: body });
+        clearFormDraft(draftKey);
         router.replace(`/admin/content/${slug}/${r.item.id}?new=1`);
-        return;
+        return true;
       }
       const before = item.status;
       const r = await api<{ item: StaffContent; warnings: string[] }>(`/api/content/${slug}/${item.id}`, { method: "PATCH", json: body });
       setBusy(false);
       if (r.warnings.length) setWarn(warnsText(r.warnings));
       setOk(r.item.status !== before ? `저장했습니다. 공개된 내용을 고쳐 다시 승인 대기(${STATUS_KO[r.item.status]})로 바뀌었습니다.` : "저장했습니다.");
+      clearFormDraft(draftKey);
       onChange(r.item);
+      return true;
     } catch (e) {
       setBusy(false);
-      setErr(e);
+      return fail(e);
     }
   }
+  // leaving with unsaved input: browser close/reload prompt + "저장하고 이동할까요?" for in-app links
+  useUnsavedGuard(dirty, () => save());
 
   const title = item?.i18n.ko?.title || item?.i18n["zh-CN"]?.title || (item ? "(제목 없음)" : `새 ${CONTENT_TYPE_KO[slug]}`);
   const dis = !canWrite;
@@ -422,7 +453,16 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
         </div>
       </div>
 
-      {item && <StatusPanel slug={slug} item={item} onChange={onChange} />}
+      {restoredCount > 0 && dirty && (
+        <div className="newmsg" role="status">
+          <b>저장하지 않았던 입력 {restoredCount}개를 되살렸습니다.</b> 내용을 확인한 뒤 아래 &lsquo;{item ? "저장" : "등록"}&rsquo;을 누르세요.
+          <div className="acts-row" style={{ marginTop: 6 }}>
+            <button className="mini" type="button" onClick={() => { if (window.confirm("되살린 입력을 버리고 저장된 내용으로 돌아갈까요?")) discardRestored(); }}>되살린 입력 버리기</button>
+          </div>
+        </div>
+      )}
+
+      {item && <StatusPanel slug={slug} item={item} onChange={onChange} dirty={dirty} />}
 
       <section className="asec" aria-labelledby="c-fields">
         <h2 id="c-fields">{CONTENT_TYPE_KO[slug]} 정보</h2>
@@ -467,7 +507,8 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
       {canWrite && (
         <section className="asec" style={{ position: "sticky", bottom: 0, zIndex: 5 }}>
           <div className="acts-row">
-            <button className="mini pri" onClick={save} disabled={busy} style={{ minWidth: 120 }}>{busy ? "저장 중…" : item ? "저장" : "등록 (작성 중으로 저장)"}</button>
+            <button className="mini pri" onClick={() => void save()} disabled={busy} style={{ minWidth: 120 }}>{busy ? "저장 중…" : item ? "저장" : "등록 (작성 중으로 저장)"}</button>
+            {dirty && !busy && <span className="fine" role="status">저장하지 않은 변경이 있습니다</span>}
             {ok && <span className="msg-ok" role="status">{ok}</span>}
           </div>
           {warn && <div className="missing" role="alert">{warn}</div>}
@@ -484,7 +525,8 @@ function Body({ slug, item, onChange }: { slug: ContentSlug; item: StaffContent 
 }
 
 /** status + actions: 승인 요청 / 되돌리기 (owner) · 승인 / 반려(사유) / 숨김 / 다시 공개 (ADMIN) */
-function StatusPanel({ slug, item, onChange }: { slug: string; item: StaffContent; onChange: (c: StaffContent) => void }) {
+/** dirty: the form below has unsaved edits → 승인 요청 / 승인 wait for a save (they would act on the saved version) */
+function StatusPanel({ slug, item, onChange, dirty }: { slug: string; item: StaffContent; onChange: (c: StaffContent) => void; dirty: boolean }) {
   const me = useMe();
   const admin = item.canApprove;
   const owner = !admin && me.role !== "INTERPRETER";
@@ -543,14 +585,17 @@ function StatusPanel({ slug, item, onChange }: { slug: string; item: StaffConten
       )}
       <div className="acts-row">
         {owner && s === "draft" && (
-          <button className="mini acc" disabled={busy || mustFill.length > 0} aria-describedby={mustFill.length ? "c-submit-h" : undefined} onClick={() => act("submit", "승인을 요청했습니다. 운영자가 확인하면 공개됩니다.")}>승인 요청</button>
+          <button className="mini acc" disabled={busy || dirty || mustFill.length > 0} aria-describedby={dirty ? "c-dirty-h" : mustFill.length ? "c-submit-h" : undefined} onClick={() => act("submit", "승인을 요청했습니다. 운영자가 확인하면 공개됩니다.")}>승인 요청</button>
         )}
         {owner && s === "draft" && mustFill.length > 0 && <span className="fine" id="c-submit-h">위 항목을 채우고 저장하면 승인 요청을 할 수 있습니다.</span>}
-        {admin && (s === "draft" || s === "pending") && <button className="mini acc" disabled={busy} onClick={() => act("approve", "승인했습니다. 고객 화면에 공개됩니다.")}>승인 (공개)</button>}
+        {admin && (s === "draft" || s === "pending") && <button className="mini acc" disabled={busy || dirty} aria-describedby={dirty ? "c-dirty-h" : undefined} onClick={() => act("approve", "승인했습니다. 고객 화면에 공개됩니다.")}>승인 (공개)</button>}
         {admin && s === "approved" && <button className="mini" disabled={busy} onClick={() => act("hide", "숨겼습니다.")}>숨김</button>}
         {admin && s === "hidden" && <button className="mini pri" disabled={busy} onClick={() => act("unhide", "다시 공개했습니다.")}>다시 공개</button>}
         {(owner || admin) && me.role !== "INTERPRETER" && s !== "draft" && <button className="mini" disabled={busy} onClick={() => act("withdraw", "작성 중으로 되돌렸습니다.")}>{s === "pending" ? "승인 요청 취소" : "작성 중으로 되돌리기"}</button>}
       </div>
+      {dirty && (s === "draft" || (admin && s === "pending")) && (
+        <p className="fine warnt" id="c-dirty-h" style={{ margin: "6px 0 0" }}>아래에 저장하지 않은 변경이 있습니다. 먼저 &lsquo;저장&rsquo;을 누르면 {admin ? "승인" : "승인 요청"}할 수 있습니다.</p>
+      )}
       {admin && s === "pending" && (
         <div className="acts-row" style={{ marginTop: 10, alignItems: "end" }}>
           <label htmlFor="c-reject" style={{ flex: "1 1 260px" }}>

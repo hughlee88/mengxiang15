@@ -56,11 +56,11 @@ describe("listing draft", () => {
     expect(restoreDraft("L3", base()).restored).toBe(0);
     saveDraft("L4", base(), cur, Date.now() - DRAFT_MAX_AGE_MS - 1000);
     expect(restoreDraft("L4", base()).restored).toBe(0);
-    expect(mem.has("m15.listing-draft.L4")).toBe(false);
+    expect(mem.has("m15.draft.listing.L4")).toBe(false);
   });
 
   it("a broken stored value is ignored", () => {
-    mem.set("m15.listing-draft.L5", "{not json");
+    mem.set("m15.draft.listing.L5", "{not json");
     expect(restoreDraft("L5", base()).restored).toBe(0);
   });
 });

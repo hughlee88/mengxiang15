@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -21,6 +21,7 @@ import { RawSection } from "./RawSection";
 import { StaleBadge, TranslationPanel } from "./TranslationPanel";
 import { FlashProvider, useFlash } from "./flash";
 import { clearDraft, restoreDraft, saveDraft, type DraftState } from "./listing-draft";
+import { useUnsavedGuard } from "./useUnsavedGuard";
 import { useMe } from "./StaffShell";
 import { PropertyBadge, PropertySection, propertyFormOf, propertyPatch, type PropertyForm } from "./PropertySection";
 import { ImportPanel, ImportReportView, ImportReviewPanel, LegalConfirmBanner, type ImportReport } from "./ImportPanels";
@@ -157,37 +158,8 @@ function EditorBody({
     setKo(koInit);
     setRestoredCount(0);
   }
-  // moving to another screen inside the app (자료 올리기, menu, 목록) with unsaved input: save first or stay.
-  // (beforeunload below only covers closing / reloading the browser page.)
-  const router = useRouter();
-  const saveRef = useRef<() => Promise<boolean>>(async () => true);
-  useEffect(() => {
-    if (!dirty) return;
-    const onClick = (e: MouseEvent) => {
-      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-      const a = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
-      if (!a || a.target === "_blank" || a.hasAttribute("download")) return;
-      const to = new URL(a.href, window.location.href);
-      if (to.origin !== window.location.origin || (to.pathname === window.location.pathname && to.search === window.location.search)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (!window.confirm("입력한 내용을 아직 저장하지 않았습니다.\n\n[확인] 저장하고 이동합니다.\n[취소] 이 화면에 머뭅니다.")) return;
-      void saveRef.current().then((saved) => {
-        if (saved) router.push(to.pathname + to.search + to.hash);
-      });
-    };
-    document.addEventListener("click", onClick, true);
-    return () => document.removeEventListener("click", onClick, true);
-  }, [dirty, router]);
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = "";
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
+  // leaving with unsaved input: browser close/reload prompt + "저장하고 이동할까요?" for in-app links (useUnsavedGuard)
+  useUnsavedGuard(dirty, () => save());
   /** 거래 형태 decides which price items apply: 매매 → 매매가; otherwise 보증금·월 차임. A filled-in value always shows. */
   const priceHidden = (key: string) => {
     const deal = vals.legal.dealType;
@@ -267,7 +239,6 @@ function EditorBody({
       return false;
     }
   }
-  saveRef.current = save;
 
   function input(grp: "legal" | "terms" | "est", key: string, label: string, type: string, editable: boolean, options?: readonly string[]) {
     const id = `f-${grp}-${key}`;
