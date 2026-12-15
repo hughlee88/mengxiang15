@@ -8,13 +8,14 @@ import {
   type PropertyType, type RentArea,
 } from "@/lib/listing-fields";
 import { formatWon } from "@/lib/money";
+import { isPublicMedia } from "@/lib/media-public";
 import type { toStaffListing } from "@/server/listings/serialize";
 import type { propertySuggestions } from "@/server/properties/service";
 import { api, ApiErr } from "./api";
 import { CoordsField, coordsToApi } from "./CoordsField";
 import { formatPoint } from "@/lib/geo";
 import { ErrorBox, MissingList } from "./ErrorBox";
-import { CONTRACT_CLOSE_CONFIRM, RELIST_CONFIRM, SEC_KO, STATUS_KO, fmtDateTime } from "./labels";
+import { CONTRACT_CLOSE_CONFIRM, NO_MEDIA_CONFIRM, RELIST_CONFIRM, SEC_KO, STATUS_KO, fmtDateTime } from "./labels";
 import { MediaManager } from "./MediaManager";
 import { CopyNo } from "./CopyNo";
 import { RawSection } from "./RawSection";
@@ -468,6 +469,9 @@ function EditorBody({
   );
 }
 
+/** status actions that put the listing on the customer screen */
+const PUBLISH_ACTIONS = new Set(["approve", "unhide", "relist"]);
+
 function StatusPanel({
   l, role, onChange, dirty, onSave, saving,
 }: {
@@ -489,6 +493,8 @@ function StatusPanel({
     setErr(null);
     setMsg(null);
     if (action === "close_contract" && !window.confirm(CONTRACT_CLOSE_CONFIRM)) return;
+    // ADMIN publishing a listing with no customer-visible photo/video → confirm first (owner decision 2026-12-15)
+    if (role === "ADMIN" && noMedia && PUBLISH_ACTIONS.has(action) && !window.confirm(NO_MEDIA_CONFIRM)) return;
     if (action === "relist" && !window.confirm(RELIST_CONFIRM)) return;
     if (action === "reject" && !reason.trim()) {
       setErr(new ApiErr(400, "REASON_REQUIRED", "반려 사유를 입력하세요."));
@@ -520,6 +526,8 @@ function StatusPanel({
   }
 
   const s = l.status;
+  /** no photo/video customers would see (broker originals are not promoted yet, or all flagged / still processing) */
+  const noMedia = !l.media.some(isPublicMedia);
   const buttons: React.ReactNode[] = [];
   /** reasons the ADMIN cannot approve now (server: IMPORT_REVIEW_REQUIRED / LEGAL_NOT_CONFIRMED) */
   const approveBlock: string[] = [];
@@ -592,6 +600,12 @@ function StatusPanel({
         <div id="submit-dirty" className="missing" style={{ background: "var(--warn)", color: "var(--warnInk)" }}>
           <b>먼저 저장하세요.</b> 저장하지 않은 변경이 있어 승인 요청을 할 수 없습니다.{" "}
           <button type="button" className="mini pri" disabled={saving} onClick={onSave}>{saving ? "저장 중…" : "지금 저장"}</button>
+        </div>
+      )}
+      {role === "ADMIN" && noMedia && s !== "draft" && (
+        <div id="no-media" className="missing" style={{ background: "var(--warn)", color: "var(--warnInk)" }}>
+          <b>고객 화면에 나올 사진·영상이 없습니다.</b> 공인중개사가 올린 사진은 위 &lsquo;원본 자료&rsquo;에서 분류를 고르고
+          &lsquo;매물 사진으로 등록&rsquo;을 눌러야 고객 화면에 나옵니다.{s === "pending" ? " 사진 없이 승인하면 확인을 한 번 더 묻습니다." : ""}
         </div>
       )}
       {role === "ADMIN" && blockList.length > 0 && (

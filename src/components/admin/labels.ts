@@ -5,6 +5,9 @@ export const STATUS_KO: Record<string, string> = { draft: "작성 중", pending:
 export const CONTRACT_CLOSE_CONFIRM =
   "이 매물을 '계약 완료(비공개)'로 내릴까요?\n고객 화면(목록·상세·검색·찜)에서 바로 사라집니다. 승인과 번역은 그대로 남아, 나중에 '다시 공개'를 누르면 다시 승인받지 않고 공개됩니다.";
 export const RELIST_CONFIRM = "이 매물을 다시 공개할까요?\n승인과 번역이 그대로 유지된 채 고객 화면에 바로 나옵니다.";
+/** ADMIN approves / re-publishes a listing that has no customer-visible photo or video (owner decision 2026-12-15) */
+export const NO_MEDIA_CONFIRM =
+  "이 매물에는 고객 화면에 나올 사진·영상이 하나도 없습니다.\n(공인중개사가 올린 사진은 '원본 자료'에서 '매물 사진으로 등록'을 눌러야 고객 화면에 나옵니다.)\n\n[확인] 사진 없이 그대로 진행합니다.\n[취소] 돌아가서 사진을 먼저 등록합니다.";
 export const REVIEW_KO: Record<string, string> = { draft: "번역 초안", reviewed: "검수 완료", published: "공개" };
 export const SOURCE_KO: Record<string, string> = { original: "원문", machine: "자동 번역", human: "사람 번역" };
 /** change-password screen (forced after an operator-set password, or self-service from the header) */
